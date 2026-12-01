@@ -801,7 +801,7 @@ describe("budgets and atomicity", () => {
   it("enforces per-operation unit limits", () => {
     const ps = makeService({ maxUnitsPerOperation: 64 });
     const result = ps.protectText("s", `call ${KEY1} now`);
-    expect(result).toEqual({ ok: false, reason: "operation_limit" });
+    expect(result).toMatchObject({ ok: false, reason: "operation_limit", limit: { kind: "units" } });
   });
 
   it("refuses oversized text expansion with operation_limit before building or rescanning output", () => {
@@ -819,7 +819,7 @@ describe("budgets and atomicity", () => {
     if (!created.ok) return;
     const payload = Array.from({ length: 40 }, () => "Q").join(" ");
     expect(payload).toHaveLength(79);
-    expect(created.protectText("s", payload)).toEqual({ ok: false, reason: "operation_limit" });
+    expect(created.protectText("s", payload)).toMatchObject({ ok: false, reason: "operation_limit", limit: { kind: "units" } });
   });
 
   it("rolls back the text transaction refused by the protect pre-allocation guard", () => {
@@ -831,7 +831,7 @@ describe("budgets and atomicity", () => {
     expect(created.ok).toBe(true);
     if (!created.ok) return;
     const oversized = Array.from({ length: 40 }, () => "Q").join(" ");
-    expect(created.protectText("a", oversized)).toEqual({ ok: false, reason: "operation_limit" });
+    expect(created.protectText("a", oversized)).toMatchObject({ ok: false, reason: "operation_limit", limit: { kind: "units" } });
     // The refused operation must not commit its staged session or
     // capacity: with maxSessions 1 a fresh session still fits.
     const fresh = created.protectText("b", "Q");
@@ -855,7 +855,7 @@ describe("budgets and atomicity", () => {
     expect(created.ok).toBe(true);
     if (!created.ok) return;
     expect(created.protectJson("s", ["x".repeat(35), "Q"]))
-      .toEqual({ ok: false, reason: "operation_limit" });
+      .toMatchObject({ ok: false, reason: "operation_limit", limit: { kind: "units" } });
   });
 
   it("rolls back the JSON transaction refused by the protect pre-allocation guard", () => {
@@ -867,7 +867,7 @@ describe("budgets and atomicity", () => {
     expect(created.ok).toBe(true);
     if (!created.ok) return;
     expect(created.protectJson("a", ["x".repeat(35), "Q"]))
-      .toEqual({ ok: false, reason: "operation_limit" });
+      .toMatchObject({ ok: false, reason: "operation_limit", limit: { kind: "units" } });
     // "a" never committed (maxSessions 1).
     const fresh = created.protectJson("b", "Q");
     expect(fresh.ok).toBe(true);
@@ -916,7 +916,7 @@ describe("budgets and atomicity", () => {
     expect(token).toBeTruthy();
     const repeated = Array.from({ length: 30 }, () => token).join(" ");
     const restored = created.restoreText("s", repeated);
-    expect(restored).toEqual({ ok: false, reason: "operation_limit" });
+    expect(restored).toMatchObject({ ok: false, reason: "operation_limit", limit: { kind: "units" } });
   });
 
   it("refuses oversized restore expansion before materializing it", () => {
@@ -939,7 +939,7 @@ describe("budgets and atomicity", () => {
     // operation_limit. A join-then-check implementation would complete the
     // loop and report malformed_token instead.
     expect(created.restoreText("s", `${repeated} ${MALFORMED_TOKEN}`))
-      .toEqual({ ok: false, reason: "operation_limit" });
+      .toMatchObject({ ok: false, reason: "operation_limit", limit: { kind: "units" } });
     // Without budget pressure the malformed token is still reported.
     expect(created.restoreText("s", `ok ${MALFORMED_TOKEN}`))
       .toEqual({ ok: false, reason: "malformed_token" });
@@ -965,18 +965,18 @@ describe("budgets and atomicity", () => {
     // (a per-string-only check would report malformed_token here).
     const second = `${token} ${token} ${token} ${MALFORMED_TOKEN}`;
     expect(created.restoreJson("s", [token, second]))
-      .toEqual({ ok: false, reason: "operation_limit" });
+      .toMatchObject({ ok: false, reason: "operation_limit", limit: { kind: "units" } });
   });
 
   it("charges token-free restore output combined with the input", () => {
     const tight = makeService({ maxUnitsPerOperation: 10 });
-    expect(tight.restoreText("s", "abcdef")).toEqual({ ok: false, reason: "operation_limit" }); // 6+6 > 10
+    expect(tight.restoreText("s", "abcdef")).toMatchObject({ ok: false, reason: "operation_limit", limit: { kind: "units" } }); // 6+6 > 10
     const boundary = makeService({ maxUnitsPerOperation: 12 });
     expect(boundary.restoreText("s", "abcdef")).toEqual({ ok: true, text: "abcdef" }); // exact boundary
     // UTF-16 code-unit accounting: astral characters count two units each.
     const astral = makeService({ maxUnitsPerOperation: 12 });
     expect(astral.restoreText("s", "\u{1F600}".repeat(6)))
-      .toEqual({ ok: false, reason: "operation_limit" }); // 12 units in, 12 out
+      .toMatchObject({ ok: false, reason: "operation_limit", limit: { kind: "units" } }); // 12 units in, 12 out
     expect(astral.restoreText("s", "\u{1F600}".repeat(3)))
       .toEqual({ ok: true, text: "\u{1F600}".repeat(3) }); // 6 + 6 = 12
   });
@@ -1015,7 +1015,7 @@ describe("budgets and atomicity", () => {
     );
     expect(below.ok).toBe(true);
     if (!below.ok) return;
-    expect(below.protectText("s", MARKER)).toEqual({ ok: false, reason: "operation_limit" });
+    expect(below.protectText("s", MARKER)).toMatchObject({ ok: false, reason: "operation_limit", limit: { kind: "units" } });
   });
 
   it("roundtrips a shrinking scalar JSON string at the exact aggregate budget", () => {
@@ -1052,7 +1052,7 @@ describe("budgets and atomicity", () => {
     );
     expect(below.ok).toBe(true);
     if (!below.ok) return;
-    expect(below.protectJson("s", MARKER)).toEqual({ ok: false, reason: "operation_limit" });
+    expect(below.protectJson("s", MARKER)).toMatchObject({ ok: false, reason: "operation_limit", limit: { kind: "units" } });
   });
 
   it("aggregates JSON plaintext output charges across nodes exactly once", () => {
@@ -1060,13 +1060,13 @@ describe("budgets and atomicity", () => {
     const single = makeService({ maxUnitsPerOperation: 20 });
     expect(single.restoreJson("s", ["ab"])).toEqual({ ok: true, value: ["ab"] });
     const singleOver = makeService({ maxUnitsPerOperation: 19 });
-    expect(singleOver.restoreJson("s", ["ab"])).toEqual({ ok: false, reason: "operation_limit" });
+    expect(singleOver.restoreJson("s", ["ab"])).toMatchObject({ ok: false, reason: "operation_limit", limit: { kind: "units" } });
     // ["ab","cd"]: 8 + (8+2+2) + (8+2+2) = 32 — the second node's output
     // charge is what crosses 31, proving multi-node aggregation.
     const multi = makeService({ maxUnitsPerOperation: 32 });
     expect(multi.restoreJson("s", ["ab", "cd"])).toEqual({ ok: true, value: ["ab", "cd"] });
     const multiOver = makeService({ maxUnitsPerOperation: 31 });
-    expect(multiOver.restoreJson("s", ["ab", "cd"])).toEqual({ ok: false, reason: "operation_limit" });
+    expect(multiOver.restoreJson("s", ["ab", "cd"])).toMatchObject({ ok: false, reason: "operation_limit", limit: { kind: "units" } });
   });
 
   it("keeps unrelated sessions usable after another session hits a limit", () => {
@@ -1241,11 +1241,11 @@ describe("strict JSON operations", () => {
     const shallow = makeService({ maxDepth: 3 });
     expect(shallow.protectJson("s", { a: { b: { c: 1 } } }).ok).toBe(true);
     expect(shallow.protectJson("s", { a: { b: { c: { d: 1 } } } }))
-      .toEqual({ ok: false, reason: "operation_limit" });
+      .toMatchObject({ ok: false, reason: "operation_limit", limit: { kind: "depth" } });
 
     const tiny = makeService({ maxNodes: 5 });
     const wide = { p1: "a", p2: "b", p3: "c", p4: "d", p5: "e", p6: "f" };
-    expect(tiny.protectJson("s", wide)).toEqual({ ok: false, reason: "operation_limit" });
+    expect(tiny.protectJson("s", wide)).toMatchObject({ ok: false, reason: "operation_limit", limit: { kind: "nodes" } });
   });
 
   it("fails a whole restore when any nested string or key holds an unknown token", () => {

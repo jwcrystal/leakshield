@@ -2,6 +2,7 @@ import { types } from "node:util";
 import {
   containsTokenPrefix,
   createPseudonymizer,
+  type PseudonymFailure,
   type PseudonymFailureReason,
   type PseudonymizerService,
 } from "../decision/pseudonymization.js";
@@ -104,6 +105,23 @@ function prepareMaskError(reason: PseudonymFailureReason, config: GuardConfig): 
   if (reason !== "truncated_content") return marker;
   const maxChars = config.settings.max_chars;
   return `${marker} A string, before or after masking, exceeded settings.max_chars (${maxChars}). Raise settings.max_chars or split the content.`;
+}
+
+/** Content-free diagnostics for a refused prepare.mask: fixed counter names and
+ * UTF-16 character counts, never the refused text. */
+function maskFailureDetail(failure: PseudonymFailure, input: RecordLike): string {
+  const limit = failure.limit === undefined ? "" : ` limit=${failure.limit.kind} value=${failure.limit.value}`;
+  const sizes = (["system", "messages", "options", "tools"] as const)
+    .map((field) => {
+      if (input[field] === undefined) return `${field}=0`;
+      try {
+        return `${field}=${JSON.stringify(input[field])?.length ?? 0}`;
+      } catch {
+        return `${field}=?`;
+      }
+    })
+    .join(" ");
+  return `prepare.mask reason=${failure.reason}${limit} chars ${sizes}`;
 }
 
 /**
@@ -899,7 +917,10 @@ export function createGuardCore(
     // encoded-content detection.
     const protectTree = (input: RecordLike): RecordLike => {
       const masked = pseudonymizer.protectJsonForModel(sessionID, input);
-      if (!masked.ok) throw new Error(prepareMaskError(masked.reason, config));
+      if (!masked.ok) {
+        warnDegradation(maskFailureDetail(masked, input));
+        throw new Error(prepareMaskError(masked.reason, config));
+      }
       if (!isRecordLike(masked.value)) throw new Error(PROTECT_FAILED_ERROR);
       return masked.value as RecordLike;
     };

@@ -4,6 +4,10 @@ All notable changes are listed here.
 
 ## Unreleased
 
+### Fixed
+
+- A Responses request refused for an input item type LeakShield does not handle now names that type in the failure, so a drain refusal is attributable from the host log: a standard type appears as `[responses-item-type:item_reference]`, and any other `type` value — host-controlled text — only as a short digest and its length. This is diagnostics only; `item_reference` and the other unhandled item types still refuse, because they point at content this masker cannot see.
+
 ## 0.5.4 — 2026-12-01
 
 ### Fixed

@@ -158,7 +158,9 @@ describe("openai responses http.request wire mask", () => {
         input: [{ type: "item_reference", id: "rs_3" }],
       }),
     };
-    await expect(hook("session:http.request")(reference)).rejects.toThrow("[responses-item-type]");
+    await expect(hook("session:http.request")(reference)).rejects.toThrow(
+      "[responses-item-type:item_reference]",
+    );
 
     const mixed = {
       sessionID: "s",
@@ -169,6 +171,46 @@ describe("openai responses http.request wire mask", () => {
       }),
     };
     await expect(hook("session:http.request")(mixed)).rejects.toThrow("[responses-mixed-dialect]");
+  });
+
+  it("names a refused input item type without logging host text", async () => {
+    const { hook } = await arm();
+    const unknownType = "sk-live-host-payload";
+    const unknown = {
+      sessionID: "s",
+      kind: "primary",
+      request: responsesRequest({
+        model: "gpt-response",
+        input: [{ type: unknownType, id: "x_1" }],
+      }),
+    };
+    const unknownError = (await hook("session:http.request")(unknown).catch((e: unknown) => e)) as Error;
+    expect(unknownError.message).toMatch(/\[responses-item-type:unknown-[0-9a-f]{8}-len20\]/);
+    expect(unknownError.message).not.toContain(unknownType);
+
+    const missing = {
+      sessionID: "s",
+      kind: "primary",
+      request: responsesRequest({
+        model: "gpt-response",
+        input: [{ id: "x_2", content: "hi" }],
+      }),
+    };
+    await expect(hook("session:http.request")(missing)).rejects.toThrow(
+      "[responses-item-type:non-string-undefined]",
+    );
+
+    const numeric = {
+      sessionID: "s",
+      kind: "primary",
+      request: responsesRequest({
+        model: "gpt-response",
+        input: [{ type: 42, id: "x_3" }],
+      }),
+    };
+    await expect(hook("session:http.request")(numeric)).rejects.toThrow(
+      "[responses-item-type:non-string-number]",
+    );
   });
 
   it("passes compaction checkpoints verbatim and keeps configuration updates", async () => {

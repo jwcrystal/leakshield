@@ -29,6 +29,7 @@ true 要求 SDK 使用 OpenCode 注入的 `options.fetch`，以 request-scoped H
 Wire 模式的 wrapper 把自身拒絕表示為 **本地 HTTP 400 錯誤回覆**，附 `error.code: "leakshield_transport_refusal"` 與不含原值的 WARN；被拒請求不外送。Hook-only 沒有此 wrapper 或傳輸 admission。真正網路錯誤、abort 與 provider 回覆不改，也不捏造 provider 成功。
 
 Responses easy-input 可省略 `type: "message"`，不擅自補 type。
+Responses 輸入中未處理的 item 型別會以 `[responses-item-type:<型別>]` 拒絕，讓失敗可歸因。`item_reference` 與各 tool-call／output 家族維持拒絕，因為它們指向本遮罩層沒看過的 provider 端內容；非標準的 `type` 值只以短雜湊與長度表示，不記錄原文。
 
 ## 回覆端復原
 

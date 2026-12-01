@@ -20,7 +20,7 @@ import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
 import { createGuardCore, PROTECT_FAILED_ERROR, type GuardCore } from "../../core/session-guard.js";
 import { containsTokenPrefix, createPseudonymizer } from "../../decision/pseudonymization.js";
-import type { GuardConfig } from "../../types.js";
+import { DEFAULT_MAX_BODY_BYTES, type GuardConfig } from "../../types.js";
 
 export const DEFAULT_PROXY_HOST = "127.0.0.1";
 export const DEFAULT_PROXY_PORT = 8787;
@@ -159,7 +159,7 @@ function headersCarryFinding(headers: Headers, unsafe: Unsafe): boolean {
  * well keeps that guarantee independent of the core and lets an oversized or
  * non-JSON body be refused before the core reads it.
  */
-async function canonicalJsonBody(request: Request): Promise<string | null> {
+async function canonicalJsonBody(request: Request, limit: number): Promise<string | null> {
   if (request.body === null) return null;
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -168,7 +168,7 @@ async function canonicalJsonBody(request: Request): Promise<string | null> {
     const step = await reader.read();
     if (step.done) break;
     total += step.value.byteLength;
-    if (total > MAX_BODY_BYTES) {
+    if (total > limit) {
       void reader.cancel().catch(() => {});
       return null;
     }
@@ -259,7 +259,7 @@ export function createClaudeCodeProxy(options: ClaudeCodeProxyOptions): ClaudeCo
       return response === null ? anthropicError(502, UPSTREAM_UNREACHABLE) : relay(response, method);
     }
 
-    const body = await canonicalJsonBody(request).catch(() => null);
+    const body = await canonicalJsonBody(request, options.config.settings.max_body_bytes ?? DEFAULT_MAX_BODY_BYTES).catch(() => null);
     if (body === null) return refuse(method, route, UNREADABLE_BODY);
 
     if (route === "count_tokens") {

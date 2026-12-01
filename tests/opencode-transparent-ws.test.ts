@@ -247,7 +247,7 @@ describe("Responses-family WebSocket hooks", () => {
   it("caps UTF-8 frame/channel buffers and reports failures without frame contents", async () => {
     const { call, route, handshake, send, receive } = await arm();
     await handshake();
-    const huge = { ...route, frame: JSON.stringify({ type: "response.create", input: "中".repeat(1_400_000) }) };
+    const huge = { ...route, frame: JSON.stringify({ type: "response.create", input: "中".repeat(2_800_000) }) };
     await expect(call("send", huge)).rejects.toThrow("oversized WebSocket buffer");
     await handshake();
     await send({ type: "response.create", input: EMAIL });

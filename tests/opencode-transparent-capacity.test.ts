@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTransparentSessionGuard } from "../src/adapters/opencode/transparent.js";
+import { GuardConfigSchema } from "../src/config/loader.js";
 import type { GuardConfig } from "../src/types.js";
 
 const EMAIL = "capacity-canary@example.org";
@@ -44,13 +45,17 @@ function eventStream() {
   };
 }
 
-async function arm(wireProtection = false, events?: Pick<ReturnType<typeof eventStream>, "subscribe">) {
+async function arm(
+  wireProtection = false,
+  events?: Pick<ReturnType<typeof eventStream>, "subscribe">,
+  guardConfig: GuardConfig = config,
+) {
   const hooks = new Map<string, (event: any) => unknown>();
   const hook = (domain: string) => async (name: string, fn: (event: any) => unknown) => {
     hooks.set(`${domain}:${name}`, fn);
     return { dispose: async () => {} };
   };
-  const guard = createTransparentSessionGuard(config, "block", wireProtection);
+  const guard = createTransparentSessionGuard(guardConfig, "block", wireProtection);
   guards.push(guard);
   await guard.setup({
     session: { hook: hook("session") }, tool: { hook: hook("tool") }, aisdk: { hook: hook("aisdk") },
@@ -103,7 +108,7 @@ describe("transparent request budgets and mapping lifecycle", () => {
     const { hooks, route, prepare, restore } = await arm();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const token = await prepare("oversized");
-    const event = { ...route, sessionID: "oversized", system: [EMAIL], options: {}, messages: Array.from({ length: 500 }, () => ({
+    const event = { ...route, sessionID: "oversized", system: [EMAIL], options: {}, messages: Array.from({ length: 1000 }, () => ({
       role: "user", content: [{ type: "text", text: "This is ordinary context text. ".repeat(334) }],
     })) };
     const before = JSON.stringify(event);
@@ -115,6 +120,18 @@ describe("transparent request budgets and mapping lifecycle", () => {
     expect(diagnostic).toContain("chars system=");
     expect(diagnostic).not.toContain(EMAIL);
     expect(await restore("oversized", token)).toBe(EMAIL);
+  });
+
+  it("honors a configured per-operation budget", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const tight = GuardConfigSchema.parse({ settings: { max_operation_units: 1024 * 1024 } });
+    const { hooks, route } = await arm(false, undefined, tight);
+    const event = { ...route, sessionID: "tight", system: [], options: {}, messages: Array.from({ length: 6 }, () => ({
+      role: "user", content: [{ type: "text", text: "x".repeat(150000) }],
+    })) };
+    await expect(Promise.resolve().then(() => hooks.get("session:context")!(event)))
+      .rejects.toThrow("[stage=prepare.mask reason=operation_limit]");
+    expect(warn.mock.calls.flat().join(" ")).toContain("limit=units");
   });
 
   it("handles a node-heavy request without dropping its sensitive content", async () => {

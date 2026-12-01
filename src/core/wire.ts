@@ -56,6 +56,8 @@ export interface TransportMaskingService {
   protectJsonForModel(sessionID: string, value: unknown): PseudonymJsonResult;
   restoreText(sessionID: string, text: string): PseudonymTextResult;
   restoreTextForDisplay(sessionID: string, text: string): PseudonymTextResult;
+  /** Request body and WS frame byte cap. Response reads keep the fixed cap. */
+  readonly maxBodyBytes: number;
   /** Non-committing sensitivity detection: no mapping, no mutation. */
   detectSensitive(text: string): boolean;
   /**
@@ -136,7 +138,7 @@ function refusal(code: string): string {
  * bound, and a code-unit cap would allow up to ~4× the stated bytes for
  * multi-byte text. Each cap is charged BEFORE the value is accumulated.
  */
-const MAX_BODY_BYTES = 4 * 1024 * 1024;
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 // SSE framing and original-event retention caps live in the shared recovery
 // stream; protocol adapters only own their bounded text/channel state.
 /** A single choice's held-back content channel. */
@@ -320,12 +322,12 @@ async function readCappedBytes(
 
 /** Decodes a declared request coding under the scanner's byte cap. zlib
  * enforces the cap while inflating, so a small body cannot expand past it. */
-async function decodeRequestBody(bytes: Uint8Array, encoding: string): Promise<string> {
+async function decodeRequestBody(bytes: Uint8Array, encoding: string, limit: number): Promise<string> {
   const zlib = (await import("node:zlib")) as unknown as Record<string, unknown>;
   const decompress = zlib[REQUEST_BODY_DECODERS[encoding]] as Decompress | undefined;
   if (typeof decompress !== "function") throw new Error(refusal("body-encoding"));
   const decoded = await new Promise<Buffer>((resolve, reject) => {
-    decompress(bytes, { maxOutputLength: MAX_BODY_BYTES }, (error, result) => {
+    decompress(bytes, { maxOutputLength: limit }, (error, result) => {
       if (error) reject(error);
       else resolve(result);
     });
@@ -339,15 +341,15 @@ async function decodeRequestBody(bytes: Uint8Array, encoding: string): Promise<s
 /** Reads a request body as text, decoding a declared content-coding. `decoded`
  * tells the caller the original compressed Request cannot be the forwarded
  * one, even when the scanned serialization equals the text. */
-async function readRequestBody(request: Request): Promise<{ text: string; decoded: boolean }> {
+async function readRequestBody(request: Request, limit: number): Promise<{ text: string; decoded: boolean }> {
   const encoding = (request.headers.get("content-encoding") ?? "").trim().toLowerCase();
   if (encoding === "" || encoding === "identity") {
-    return { text: await readCappedText(request, MAX_BODY_BYTES, refusal("body-cap")), decoded: false };
+    return { text: await readCappedText(request, limit, refusal("body-cap")), decoded: false };
   }
   if (!REQUEST_BODY_ENCODINGS.has(encoding)) throw new Error(refusal("body-encoding"));
-  const bytes = await readCappedBytes(request, MAX_BODY_BYTES, refusal("body-cap"));
+  const bytes = await readCappedBytes(request, limit, refusal("body-cap"));
   if (bytes.byteLength === 0) return { text: "", decoded: true };
-  return { text: await decodeRequestBody(bytes, encoding), decoded: true };
+  return { text: await decodeRequestBody(bytes, encoding, limit), decoded: true };
 }
 
 /** Visits every numeric value in a strict-JSON tree. */
@@ -835,7 +837,7 @@ export async function remaskChatCompletionsRequest(
   // for arbitrary content, so a bodyless request has no verifiable boundary.
   if (request.body === null) throw new Error(refusal("body-missing"));
 
-  const { text: raw, decoded } = await readRequestBody(request);
+  const { text: raw, decoded } = await readRequestBody(request, service.maxBodyBytes);
   if (raw.length === 0) throw new Error(refusal("body-empty"));
 
   let body: unknown;
@@ -1152,7 +1154,7 @@ export async function remaskAnthropicMessagesRequest(
   inspectTransportMetadata(service, sessionID, request);
   if (request.body === null) throw new Error(refusal("body-missing"));
 
-  const { text: raw, decoded } = await readRequestBody(request);
+  const { text: raw, decoded } = await readRequestBody(request, service.maxBodyBytes);
   if (raw.length === 0) throw new Error(refusal("body-empty"));
 
   let body: unknown;
@@ -1391,7 +1393,7 @@ export async function remaskResponsesRequest(
   inspectTransportMetadata(service, sessionID, request);
   if (request.body === null) throw new Error(refusal("body-missing"));
 
-  const { text: raw, decoded } = await readRequestBody(request);
+  const { text: raw, decoded } = await readRequestBody(request, service.maxBodyBytes);
   if (raw.length === 0) throw new Error(refusal("body-empty"));
 
   let body: unknown;
@@ -1535,7 +1537,7 @@ export async function restoreChatCompletionsResponse(
 /** Passes an unrestorable response through, degrading (WARN) when it carries a placeholder. */
 async function passThroughIfTokenBearing(response: Response): Promise<Response> {
   if (response.body === null) return response;
-  const raw = await readCappedText(response, MAX_BODY_BYTES, UNSUPPORTED_RESPONSE);
+  const raw = await readCappedText(response, MAX_RESPONSE_BYTES, UNSUPPORTED_RESPONSE);
   if (containsTokenPrefix(raw)) warnDegradation("response body carries an unplaceable placeholder; kept literal");
   return response;
 }
@@ -1545,7 +1547,7 @@ async function restoreJsonResponse(
   sessionID: string,
   response: Response,
 ): Promise<Response> {
-  const raw = await readCappedText(response, MAX_BODY_BYTES, UNSUPPORTED_RESPONSE);
+  const raw = await readCappedText(response, MAX_RESPONSE_BYTES, UNSUPPORTED_RESPONSE);
   if (raw.length === 0) return response;
   let body: unknown;
   try {
@@ -1926,7 +1928,7 @@ async function restoreAnthropicJsonResponse(
   sessionID: string,
   response: Response,
 ): Promise<Response> {
-  const raw = await readCappedText(response, MAX_BODY_BYTES, UNSUPPORTED_RESPONSE);
+  const raw = await readCappedText(response, MAX_RESPONSE_BYTES, UNSUPPORTED_RESPONSE);
   if (raw.length === 0) return response;
   let body: unknown;
   try {
@@ -2354,7 +2356,7 @@ async function restoreResponsesJsonResponse(
   sessionID: string,
   response: Response,
 ): Promise<Response> {
-  const raw = await readCappedText(response, MAX_BODY_BYTES, UNSUPPORTED_RESPONSE);
+  const raw = await readCappedText(response, MAX_RESPONSE_BYTES, UNSUPPORTED_RESPONSE);
   if (raw.length === 0) return response;
   let body: unknown;
   try {

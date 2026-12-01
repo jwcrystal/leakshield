@@ -40,7 +40,7 @@ import {
   collectNearMissLetters,
   createInertPositionCheck,
 } from "./tool-restore-policy.js";
-import type { GuardConfig } from "../types.js";
+import { DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_OPERATION_UNITS, type GuardConfig } from "../types.js";
 
 export type RecordLike = { [key: string]: unknown };
 
@@ -134,15 +134,15 @@ const MAX_TRACKED_SESSIONS = 4096;
 /**
  * The core's small standalone defaults are not a whole model-history budget.
  * Match its mapping-session ceiling to the guard's existing bookkeeping cap.
- * HTTP bodies and WS frames are already capped at 4 MiB; allow 8 Mi UTF-16
- * units of combined input/output work for assembled requests. The node cap
- * bounds schema-heavy histories independently. Per-string scanner bounds,
+ * HTTP bodies and WS frames default to 8 MiB; allow 16 Mi UTF-16 units of
+ * combined input/output work for assembled requests. Both are configurable
+ * within bounds. The node cap bounds schema-heavy histories independently. Per-string scanner bounds,
  * depth and aggregate mapping-byte/entry caps remain unchanged.
  */
 const TRANSPARENT_LIMITS = {
   maxSessions: MAX_TRACKED_SESSIONS,
   maxNodes: 100000,
-  maxUnitsPerOperation: 8 * 1024 * 1024,
+  maxUnitsPerOperation: DEFAULT_MAX_OPERATION_UNITS,
 };
 
 // ─── Structural validation ───────────────────────────────────────────────────
@@ -481,7 +481,10 @@ export function createGuardCore(
   dialect: { anthropicThinking?: "refuse" | "mask" } = {},
   hostToolPolicy?: HostToolPolicy,
 ): GuardCore | null {
-  const created = createPseudonymizer(config, TRANSPARENT_LIMITS);
+  const created = createPseudonymizer(config, {
+    ...TRANSPARENT_LIMITS,
+    maxUnitsPerOperation: config.settings.max_operation_units ?? TRANSPARENT_LIMITS.maxUnitsPerOperation,
+  });
   if (!created.ok) return null;
   const pseudonymizer: PseudonymizerService = created;
 
@@ -747,6 +750,7 @@ export function createGuardCore(
       pseudonymizer.isStructuralIdentifierSafe(sid, text, "transport"),
     attachmentsPolicy,
     anthropicThinking: dialect.anthropicThinking ?? "refuse",
+    maxBodyBytes: config.settings.max_body_bytes ?? DEFAULT_MAX_BODY_BYTES,
   };
   const webSocket = createResponsesWebSocketAdapter(transportService, wireProtection, hasProtectedContext);
   /** Release only an explicitly deleted session; persisted rows keep their TTL. */

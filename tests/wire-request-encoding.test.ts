@@ -27,6 +27,7 @@ async function sendToCapture(
   path: string,
   request: Request,
   fetchImpl?: typeof fetch,
+  guardConfig: typeof config = config,
 ): Promise<{ response: Response; received: Received[] }> {
   const received: Received[] = [];
   const server = createServer(async (req, res) => {
@@ -46,7 +47,7 @@ async function sendToCapture(
     if (address === null || typeof address === "string") throw new Error("missing loopback address");
     const baseUrl = `http://127.0.0.1:${address.port}`;
     const guard = createPiGuard({
-      config,
+      config: guardConfig,
       fetchImpl: (fetchImpl ?? fetch) as typeof fetch,
     });
     guard.setSession("encoding-test");
@@ -68,6 +69,14 @@ function encoded(body: unknown, encoding: string): Request {
     method: "POST",
     headers: { "content-type": "application/json", "content-encoding": encoding },
     body: payload,
+  });
+}
+
+function plainJson(payload: unknown): Request {
+  return new Request("http://placeholder.invalid", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
   });
 }
 
@@ -133,11 +142,43 @@ describe.each(routes)("$api request content-coding", ({ api, path, body }) => {
     const request = new Request("http://placeholder.invalid", {
       method: "POST",
       headers: { "content-type": "application/json", "content-encoding": "gzip" },
-      body: gzipSync(Buffer.alloc(4 * 1024 * 1024 + 1, 0x61)),
+      body: gzipSync(Buffer.alloc(8 * 1024 * 1024 + 1, 0x61)),
     });
     const { response, received } = await sendToCapture(api, path, request);
     expect(response.status).toBe(400);
     expect(await response.text()).toContain("[body-cap]");
     expect(received).toHaveLength(0);
+  });
+});
+
+describe("request size limits", () => {
+  it("honors a configured request body cap", async () => {
+    const long = { model: "stub", messages: Array.from({ length: 100 }, () => ({
+      role: "user",
+      content: [{ type: "text", text: "x".repeat(12000) }],
+    })) };
+    const tight = { ...config, settings: { ...config.settings, max_body_bytes: 1024 * 1024 } };
+
+    const denied = await sendToCapture("openai-completions", "/v1/chat/completions", plainJson(long), undefined, tight);
+    expect(denied.response.status).toBe(400);
+    expect(await denied.response.text()).toContain("[body-cap]");
+    expect(denied.received).toHaveLength(0);
+
+    const allowed = await sendToCapture("openai-completions", "/v1/chat/completions", plainJson(long), undefined, config);
+    expect(allowed.response.status).toBe(200);
+    await allowed.response.text();
+    expect(allowed.received).toHaveLength(1);
+  });
+
+  it("forwards a body larger than the previous 4 MiB default", async () => {
+    const long = { model: "stub", messages: Array.from({ length: 30 }, () => ({
+      role: "user",
+      content: [{ type: "text", text: "x".repeat(150000) }],
+    })) };
+    const allowed = await sendToCapture("openai-completions", "/v1/chat/completions", plainJson(long), undefined, config);
+    expect(allowed.response.status).toBe(200);
+    await allowed.response.text();
+    expect(allowed.received).toHaveLength(1);
+    expect(allowed.received[0].body.length).toBeGreaterThan(4 * 1024 * 1024);
   });
 });

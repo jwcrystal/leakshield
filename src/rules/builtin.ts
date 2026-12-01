@@ -211,7 +211,9 @@ function issuedPlaceholderPassword(userinfo: string): boolean {
 function issuedPlaceholderAdoPassword(match: string): boolean {
   // The pattern's greedy middle can cover more than one password field. Only a
   // match with a single field can be exempted: an earlier plaintext field would
-  // otherwise pass next to the masked one.
+  // otherwise pass next to the masked one. Embedded or quoted `Password=` text
+  // also counts, so the overcount refuses conservatively instead of exempting a
+  // match that might hide another field.
   const fields = match.match(/(?:Password|Pwd)\s*=/gi);
   if (fields === null || fields.length !== 1) return false;
   const field = /(?:Password|Pwd)\s*=\s*([^;]*)$/i.exec(match);

@@ -101,6 +101,7 @@ describe("transparent request budgets and mapping lifecycle", () => {
 
   it("keeps a finite aggregate request budget and never publishes partial masking", async () => {
     const { hooks, route, prepare, restore } = await arm();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const token = await prepare("oversized");
     const event = { ...route, sessionID: "oversized", system: [EMAIL], options: {}, messages: Array.from({ length: 500 }, () => ({
       role: "user", content: [{ type: "text", text: "This is ordinary context text. ".repeat(334) }],
@@ -109,6 +110,10 @@ describe("transparent request budgets and mapping lifecycle", () => {
     await expect(Promise.resolve().then(() => hooks.get("session:context")!(event)))
       .rejects.toThrow("[stage=prepare.mask reason=operation_limit]");
     expect(JSON.stringify(event)).toBe(before);
+    const diagnostic = warn.mock.calls.flat().join(" ");
+    expect(diagnostic).toContain("prepare.mask reason=operation_limit limit=units value=");
+    expect(diagnostic).toContain("chars system=");
+    expect(diagnostic).not.toContain(EMAIL);
     expect(await restore("oversized", token)).toBe(EMAIL);
   });
 
@@ -124,6 +129,7 @@ describe("transparent request budgets and mapping lifecycle", () => {
 
   it.each(["nodes", "depth"])("retains the finite %s limit and refuses without partial mutation", async (limit) => {
     const { hooks, route } = await arm();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     let value: unknown = Array(100001).fill(true);
     if (limit === "depth") {
       value = true;
@@ -134,6 +140,7 @@ describe("transparent request budgets and mapping lifecycle", () => {
     await expect(Promise.resolve().then(() => hooks.get("session:context")!(event)))
       .rejects.toThrow("[stage=prepare.mask reason=operation_limit]");
     expect(JSON.stringify(event)).toBe(before);
+    expect(warn.mock.calls.flat().join(" ")).toContain(`prepare.mask reason=operation_limit limit=${limit} value=`);
   });
 
   it("admits more than 128 mapping sessions without losing old mappings or treating idle as deletion", async () => {

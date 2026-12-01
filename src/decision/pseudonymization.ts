@@ -75,9 +75,17 @@ export type PseudonymFailureReason =
   | "scanner_failure"
   | "internal_failure";
 
+/** Which per-operation counter tripped, and its value at the refusal. */
+export interface OperationLimitDetail {
+  readonly kind: "units" | "nodes" | "depth";
+  readonly value: number;
+}
+
 export interface PseudonymFailure {
   ok: false;
   reason: PseudonymFailureReason;
+  /** Present only with operation_limit; counts carry no content. */
+  limit?: OperationLimitDetail;
 }
 
 export type PseudonymTextResult = { ok: true; text: string } | PseudonymFailure;
@@ -233,8 +241,8 @@ const DEFAULT_LIMITS: PseudonymLimits = {
 
 // ─── Small helpers ───────────────────────────────────────────────────────────
 
-function fail(reason: PseudonymFailureReason): PseudonymFailure {
-  return { ok: false, reason };
+function fail(reason: PseudonymFailureReason, limit?: OperationLimitDetail): PseudonymFailure {
+  return limit === undefined ? { ok: false, reason } : { ok: false, reason, limit };
 }
 
 function isValidSessionId(value: unknown): value is string {
@@ -974,7 +982,7 @@ function protectStringTx(
     prospectiveUnits += staged.token.length - (staged.end - staged.start);
   }
   if (chargedUnits + prospectiveUnits > limits.maxUnitsPerOperation) {
-    return fail("operation_limit");
+    return fail("operation_limit", { kind: "units", value: chargedUnits + prospectiveUnits });
   }
 
   // Assemble the output once from checked pieces instead of repeated
@@ -1150,7 +1158,7 @@ function restoreStringTx(
   // exactly like the replacement path (budget 10 must refuse "abcdef").
   if (!containsTokenPrefix(text)) {
     if (chargedUnits + text.length > limits.maxUnitsPerOperation) {
-      return fail("operation_limit");
+      return fail("operation_limit", { kind: "units", value: chargedUnits + text.length });
     }
     return { ok: true, text };
   }
@@ -1159,7 +1167,7 @@ function restoreStringTx(
   let outputUnits = 0;
   const appendPiece = (piece: string): PseudonymFailure | null => {
     if (chargedUnits + outputUnits + piece.length > limits.maxUnitsPerOperation) {
-      return fail("operation_limit");
+      return fail("operation_limit", { kind: "units", value: chargedUnits + outputUnits + piece.length });
     }
     outputUnits += piece.length;
     pieces.push(piece);
@@ -1233,17 +1241,25 @@ function walkStrictJson(
   budget.nodes += 1;
   budget.units += NODE_OVERHEAD_UNITS;
   if (budget.nodes > limits.maxNodes || budget.units > limits.maxUnitsPerOperation) {
-    return fail("operation_limit");
+    return budget.nodes > limits.maxNodes
+      ? fail("operation_limit", { kind: "nodes", value: budget.nodes })
+      : fail("operation_limit", { kind: "units", value: budget.units });
   }
-  if (depth > limits.maxDepth) return fail("operation_limit");
+  if (depth > limits.maxDepth) {
+    return fail("operation_limit", { kind: "depth", value: depth });
+  }
 
   if (typeof value === "string") {
     budget.units += value.length;
-    if (budget.units > limits.maxUnitsPerOperation) return fail("operation_limit");
+    if (budget.units > limits.maxUnitsPerOperation) {
+      return fail("operation_limit", { kind: "units", value: budget.units });
+    }
     const transformed = transform(value);
     if (!transformed.ok) return transformed;
     budget.units += transformed.text.length;
-    if (budget.units > limits.maxUnitsPerOperation) return fail("operation_limit");
+    if (budget.units > limits.maxUnitsPerOperation) {
+      return fail("operation_limit", { kind: "units", value: budget.units });
+    }
     return { ok: true, value: transformed.text };
   }
   if (value === null || typeof value === "boolean") return { ok: true, value };
@@ -1267,7 +1283,7 @@ function walkStrictJson(
   if (Array.isArray(value)) {
     if (Object.getPrototypeOf(value) !== Array.prototype) return fail("unsafe_structure");
     const length = value.length;
-    if (length > limits.maxNodes) return fail("operation_limit");
+    if (length > limits.maxNodes) return fail("operation_limit", { kind: "nodes", value: length });
     const indexKeys = keys.filter((key) => key !== "length");
     if (indexKeys.length !== length) {
       return fail("unsafe_structure"); // sparse array and/or unexpected properties
@@ -1295,11 +1311,15 @@ function walkStrictJson(
   const seenKeys = new Set<string>();
   for (const key of keys as string[]) {
     budget.units += key.length;
-    if (budget.units > limits.maxUnitsPerOperation) return fail("operation_limit");
+    if (budget.units > limits.maxUnitsPerOperation) {
+      return fail("operation_limit", { kind: "units", value: budget.units });
+    }
     const transformedKey = transform(key);
     if (!transformedKey.ok) return transformedKey;
     budget.units += transformedKey.text.length;
-    if (budget.units > limits.maxUnitsPerOperation) return fail("operation_limit");
+    if (budget.units > limits.maxUnitsPerOperation) {
+      return fail("operation_limit", { kind: "units", value: budget.units });
+    }
     if (seenKeys.has(transformedKey.text)) return fail("key_collision");
     seenKeys.add(transformedKey.text);
     const item = walkStrictJson(
@@ -1405,13 +1425,15 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
   ): PseudonymTextResult => {
     if (!isValidSessionId(sessionId)) return fail("invalid_session");
     if (typeof text !== "string") return fail("invalid_input");
-    if (text.length > limits.maxUnitsPerOperation) return fail("operation_limit");
+    if (text.length > limits.maxUnitsPerOperation) {
+      return fail("operation_limit", { kind: "units", value: text.length });
+    }
     try {
       const tx = newTransaction(sessionId);
       const result = protectStringTx(tx, config, limits, text, text.length, preserveUnknownMarkers);
       if (!result.ok) return result;
       if (text.length + result.text.length > limits.maxUnitsPerOperation) {
-        return fail("operation_limit");
+        return fail("operation_limit", { kind: "units", value: text.length + result.text.length });
       }
       commitTransaction(tx);
       return result;
@@ -1432,7 +1454,9 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
   ): PseudonymTextResult => {
     if (!isValidSessionId(sessionId)) return fail("invalid_session");
     if (typeof text !== "string") return fail("invalid_input");
-    if (text.length > limits.maxUnitsPerOperation) return fail("operation_limit");
+    if (text.length > limits.maxUnitsPerOperation) {
+      return fail("operation_limit", { kind: "units", value: text.length });
+    }
     try {
       return restoreStringTx(
         registry.sessions.get(sessionId),

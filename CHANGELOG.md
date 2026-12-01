@@ -4,6 +4,8 @@ All notable changes are listed here.
 
 ## Unreleased
 
+## 0.5.2 — 2026-12-01
+
 ### Changed
 
 - Request body and per-operation masking limits are configurable in `settings`: `max_body_bytes` (default 8 MiB, 1–32 MiB) and `max_operation_units` (default 16 Mi units, 1–64 Mi units). The previous 4 MiB body cap and 8 Mi-unit operation budget refused long-session drains with `[body-cap]` and `operation_limit`; both defaults are raised, out-of-range values fail the config load, and response reads stay at 4 MiB.

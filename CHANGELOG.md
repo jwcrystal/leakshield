@@ -4,6 +4,10 @@ All notable changes are listed here.
 
 ## Unreleased
 
+### Fixed
+
+- The generic secret/password assignment rule no longer treats an issued placeholder as the assigned value. A replayed history with a masked assignment used to match across the token and refuse the turn with `token_overlap`; the placeholder is ignored because the value it replaced is already masked.
+
 ## 0.5.2 — 2026-12-01
 
 ### Changed

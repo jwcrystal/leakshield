@@ -139,6 +139,9 @@ const CONFIG_MEMBER = new RegExp(
 /** Longer values are not exempted; a real expression on one line is short. */
 const MAX_EXPRESSION_LENGTH = 256;
 
+/** Issued placeholder prefix. The value it replaced is already masked. */
+const ISSUED_TOKEN_PREFIX = /\[SGP[12]:/;
+
 function isCodeExpressionValue(match: string): boolean {
   const value = match.replace(/^[^:=]*[:=]\s*/, "");
   if (value.length > MAX_EXPRESSION_LENGTH) return false;
@@ -269,8 +272,9 @@ export const BUILTIN_RULES: Rule[] = [
     // (?!\$\{) 排除環境變數參照 ${VAR}；(?!\*) 排除遮罩值 ********
     pattern:
       /(?:password|passwd|secret|private_key|client_secret)\s*[:=]\s*(?:['"](?!\$\{)[^'"]{8,}['"]|(?!['"\$\*])\S{8,})/gi,
-    // 無引號值若是程式碼表達式（process.env.X、z.string()、config.secret）不算機密（#49）
-    validate: (match) => !isCodeExpressionValue(match),
+    // 無引號值若是程式碼表達式（process.env.X、z.string()、config.secret）不算機密（#49）；
+    // 已發出的 placeholder 不是機密值，重送歷史時再 match 會跨過 owned token 而拒絕整個回合。
+    validate: (match) => !isCodeExpressionValue(match) && !ISSUED_TOKEN_PREFIX.test(match),
   },
   {
     id: "url-userinfo",

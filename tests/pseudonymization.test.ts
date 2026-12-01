@@ -257,6 +257,22 @@ describe("token namespace and idempotence", () => {
     expect(created.protectText("s", `${first.text} plus ${KEY2}`))
       .toEqual({ ok: false, reason: "token_overlap" });
   });
+
+  it("does not treat its own placeholder as a generic-secret value", () => {
+    const created = createPseudonymizer(configWith({}));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const first = created.protectText("s", KEY1);
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(created.protectText("s", `password = ${first.text}`))
+      .toEqual({ ok: true, text: `password = ${first.text}` });
+    const literal = created.protectText("s2", ["password", "=", "hunter2hunter2secret"].join(" "));
+    expect(literal.ok).toBe(true);
+    if (!literal.ok) return;
+    expect(literal.text).not.toContain("hunter2hunter2secret");
+    expect(tokensIn(literal.text)).toHaveLength(1);
+  });
 });
 
 describe("issued-token epochs and interior overlaps (deterministic crypto)", () => {

@@ -267,7 +267,9 @@ describe("token namespace and idempotence", () => {
     if (!first.ok) return;
     const assign = (value: string): string => ["password", "=", value].join(" ");
     expect(created.protectText("s", assign(first.text))).toEqual({ ok: true, text: assign(first.text) });
-    expect(created.protectText("s", assign(`"${first.text}"`))).toEqual({ ok: true, text: assign(`"${first.text}"`) });
+    // A quoted value is ambiguous (a shell word can continue after the quote):
+    // it is not exempt and refuses as token_overlap instead.
+    expect(created.protectText("s", assign(`"${first.text}"`))).toEqual({ ok: false, reason: "token_overlap" });
     // A quoted placeholder followed by more text is one larger value.
     expect(created.protectText("s", assign(`"${first.text}"hunter2hunter2secret`)))
       .toEqual({ ok: false, reason: "token_overlap" });

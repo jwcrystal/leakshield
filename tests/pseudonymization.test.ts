@@ -268,6 +268,14 @@ describe("token namespace and idempotence", () => {
     const assign = (value: string): string => ["password", "=", value].join(" ");
     expect(created.protectText("s", assign(first.text))).toEqual({ ok: true, text: assign(first.text) });
     expect(created.protectText("s", assign(`"${first.text}"`))).toEqual({ ok: true, text: assign(`"${first.text}"`) });
+    // A quoted placeholder followed by more text is one larger value.
+    expect(created.protectText("s", assign(`"${first.text}"hunter2hunter2secret`)))
+      .toEqual({ ok: false, reason: "token_overlap" });
+    // The same value through Base64 decoding must not bypass the exemption either.
+    const encoded = Buffer.from(assign(`"${first.text}"hunter2hunter2secret`), "utf8").toString("base64");
+    const maskedEncoded = created.protectText("s", encoded);
+    expect(maskedEncoded.ok).toBe(true);
+    if (maskedEncoded.ok) expect(maskedEncoded.text).not.toBe(encoded);
     // Real credential text next to a placeholder is not exempt; the finding crosses the token.
     expect(created.protectText("s", assign(`${first.text}hunter2hunter2secret`)))
       .toEqual({ ok: false, reason: "token_overlap" });

@@ -263,6 +263,8 @@ describe("loadConfig() — zod 4 嚴格性", () => {
 
   const SETTINGS_DEFAULTS = {
     max_chars: 200000,
+    max_body_bytes: 8 * 1024 * 1024,
+    max_operation_units: 16 * 1024 * 1024,
     show_line_numbers: true,
     preview_length: 60,
     encoding_detection: false,
@@ -281,6 +283,22 @@ describe("loadConfig() — zod 4 嚴格性", () => {
   it("settings: {} 時內層預設值仍然生效", () => {
     expect(GuardConfigSchema.parse({ settings: {} }).settings).toEqual(SETTINGS_DEFAULTS);
     expect(load("settings: {}\n").settings).toEqual(SETTINGS_DEFAULTS);
+  });
+
+  it("接受範圍內的自訂上限，超出範圍則載入失敗（fail-closed）", () => {
+    const custom = GuardConfigSchema.parse({
+      settings: { max_body_bytes: 2 * 1024 * 1024, max_operation_units: 4 * 1024 * 1024 },
+    });
+    expect(custom.settings.max_body_bytes).toBe(2 * 1024 * 1024);
+    expect(custom.settings.max_operation_units).toBe(4 * 1024 * 1024);
+    for (const settings of [
+      { max_body_bytes: 1024 },
+      { max_body_bytes: 64 * 1024 * 1024 },
+      { max_operation_units: 512 },
+      { max_operation_units: 128 * 1024 * 1024 },
+    ]) {
+      expect(() => GuardConfigSchema.parse({ settings })).toThrow();
+    }
   });
 
   it("省略 nda_keywords 保留 4 個預設值；custom_rules: null 得到 []", () => {

@@ -112,6 +112,12 @@ custom_rules: []
 settings:
   # Maximum characters scanned per input.
   max_chars: 200000
+  # Request body and WebSocket frame byte cap for model transports (1–32 MiB).
+  # Response reads stay at 4 MiB.
+  max_body_bytes: 8388608
+  # Combined input+output UTF-16 units for one masking operation (1–64 Mi units).
+  # Raise both values when a very long session is refused with operation_limit.
+  max_operation_units: 16777216
   # Show line numbers in findings.
   show_line_numbers: true
   # Length of the masked preview shown for a finding.

@@ -58,7 +58,7 @@ The proxy keeps mappings in memory only. After a restart, assistant text in Clau
 - **Traffic that does not use the base URL.** WebFetch's domain safety check sends the hostname (without the path) straight to `api.anthropic.com`; set `skipWebFetchPreflight: true` in Claude Code settings to turn it off. Telemetry and error reporting, Bedrock/Vertex/Foundry providers, and Claude Code cloud sessions do not go through the proxy either.
 - **Server tools.** Claude Code's WebSearch puts `server_tool_use` and `web_search_tool_result` blocks into the history. The masker does not recognise them, so once a session has used WebSearch, its next requests are blocked. Other unrecognised block types are blocked the same way.
 - **Images and documents** are blocked unless the proxy runs with `--attachments allow`, which sends them unscanned.
-- **Large sessions.** A request body over 4 MiB is blocked.
+- **Large sessions.** A request body over the configured cap (default 8 MiB, `settings.max_body_bytes`) is blocked.
 - **Long-running proxy.** One proxy process tracks at most 4096 Claude Code sessions and never releases them, because Claude Code sends no session-end signal. After that every new session is blocked until the proxy is restarted.
 - **Your disk.** Claude Code's transcripts, logs and files keep the originals. The proxy protects the model boundary only.
 - **Signed thinking after a new detection.** If an earlier thinking block holds a value LeakShield now detects (for example after you add a rule), masking changes the signed text and Anthropic rejects the request.

@@ -9,7 +9,15 @@ import { parseCidr } from "../scanner/cidr.js";
 import { BUILTIN_RULE_IDS } from "../rules/builtin.js";
 import { customRulePattern } from "../rules/dynamic.js";
 import { plainObject } from "./plain-object.js";
-import type { GuardConfig } from "../types.js";
+import {
+  DEFAULT_MAX_BODY_BYTES,
+  DEFAULT_MAX_OPERATION_UNITS,
+  MAX_MAX_BODY_BYTES,
+  MAX_MAX_OPERATION_UNITS,
+  MIN_MAX_BODY_BYTES,
+  MIN_MAX_OPERATION_UNITS,
+  type GuardConfig,
+} from "../types.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -49,6 +57,8 @@ export const GuardConfigSchema = plainObject(z.object({
   custom_rules: z.array(CustomRuleSchema).max(MAX_CUSTOM_RULES).nullable().default([]).transform((v) => v ?? []),
   settings: plainObject(z.object({
     max_chars: z.number().int().positive().default(200000),
+    max_body_bytes: z.number().int().min(MIN_MAX_BODY_BYTES).max(MAX_MAX_BODY_BYTES).default(DEFAULT_MAX_BODY_BYTES),
+    max_operation_units: z.number().int().min(MIN_MAX_OPERATION_UNITS).max(MAX_MAX_OPERATION_UNITS).default(DEFAULT_MAX_OPERATION_UNITS),
     show_line_numbers: z.boolean().default(true),
     preview_length: z.number().int().positive().default(60),
     encoding_detection: z.boolean().default(false),

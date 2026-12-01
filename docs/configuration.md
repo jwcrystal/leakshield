@@ -14,6 +14,8 @@ Every key is optional. A key you leave out keeps its default; an unknown key is 
 | `private_domains` | none | Hostnames reported as MEDIUM. Case-insensitive substring match; a full hostname gives fewer false matches | — |
 | `custom_rules` | none | Your own regular expressions with a `description`, `pattern` and `severity` (`HIGH` by default) | [Custom Rules](#custom-rules) |
 | `settings.max_chars` | `200000` | Scan bound per input. The CLI scans the first `max_chars` characters; transparent mode refuses longer content instead of truncating it | — |
+| `settings.max_body_bytes` | `8388608` (8 MiB) | Request body and WebSocket frame byte cap for model transports (1–32 MiB). Response reads keep a fixed 4 MiB cap | — |
+| `settings.max_operation_units` | `16777216` (16 Mi units) | Combined input+output UTF-16 units for one protect/restore operation (1–64 Mi units). Raise both for a very long session | — |
 | `settings.show_line_numbers` | `true` | Include line and column in findings | — |
 | `settings.preview_length` | `60` | Length of the masked `safePreview` excerpt around the first finding | [Secret Preview Behavior](cli.md#secret-preview-behavior) |
 | `settings.encoding_detection` | `false` | Also decode Base64, URL and Hex text before scanning (the OpenCode plugin always enables it) | [Encoding Detection](cli.md#encoding-detection) |

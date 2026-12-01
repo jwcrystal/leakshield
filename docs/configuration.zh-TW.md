@@ -14,6 +14,8 @@
 | `private_domains` | 無 | 命中時回報 MEDIUM。不分大小寫的子字串比對；填完整 hostname 誤判較少 | — |
 | `custom_rules` | 無 | 自訂正規表示式，含 `description`、`pattern`、`severity`（預設 `HIGH`） | [自訂規則](#自訂規則) |
 | `settings.max_chars` | `200000` | 每筆輸入的掃描上限。CLI 掃描前 `max_chars` 個字元；transparent 模式遇到更長的內容會拒絕，不會截斷後送出 | — |
+| `settings.max_body_bytes` | `8388608`（8 MiB） | 模型傳輸的請求 body／WebSocket frame 上限（1–32 MiB）。回覆維持固定 4 MiB | — |
+| `settings.max_operation_units` | `16777216`（16 Mi units） | 單次遮罩／還原操作的輸入＋輸出合計 UTF-16 units（1–64 Mi units）。很長的 session 要兩個一起調 | — |
 | `settings.show_line_numbers` | `true` | 命中結果是否附上行號與欄位 | — |
 | `settings.preview_length` | `60` | 第一個命中周圍、已遮罩的 `safePreview` 摘錄長度 | [敏感資訊預覽行為](cli.zh-TW.md#敏感資訊預覽行為) |
 | `settings.encoding_detection` | `false` | 掃描前先解碼 Base64、URL、Hex 文字（OpenCode plugin 一律開啟） | [編碼檢測功能](cli.zh-TW.md#編碼檢測功能) |

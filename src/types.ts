@@ -26,12 +26,27 @@ export interface CustomRuleConfig {
   path?: string[];
 }
 
+/** Request body and WS frame cap bounds. The ceiling keeps a finite memory bound
+ * even when a config raises the default for long sessions. */
+export const MIN_MAX_BODY_BYTES = 1024 * 1024;
+export const MAX_MAX_BODY_BYTES = 32 * 1024 * 1024;
+export const DEFAULT_MAX_BODY_BYTES = 8 * 1024 * 1024;
+
+/** Combined input+output per-operation budget bounds. */
+export const MIN_MAX_OPERATION_UNITS = 1024 * 1024;
+export const MAX_MAX_OPERATION_UNITS = 64 * 1024 * 1024;
+export const DEFAULT_MAX_OPERATION_UNITS = 16 * 1024 * 1024;
+
 export interface GuardConfig {
   nda_keywords: string[];
   private_domains: string[];
   custom_rules: CustomRuleConfig[];
   settings: {
     max_chars: number;
+    /** Request body and WS frame byte cap for model transports. Response reads stay at 4 MiB. */
+    max_body_bytes: number;
+    /** Combined input+output UTF-16 units for one protect/restore operation. */
+    max_operation_units: number;
     show_line_numbers: boolean;
     preview_length: number;
     encoding_detection: boolean;

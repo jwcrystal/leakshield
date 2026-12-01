@@ -33,7 +33,11 @@ import { BUILTIN_RULE_IDS } from "../../rules/builtin.js";
 import { skippedCustomRules, customRuleBoundaries } from "../../rules/dynamic.js";
 import { allowlistSuppressions } from "../../scanner/allowlist.js";
 import { scanText } from "../../scanner/engine.js";
-import type { GuardConfig } from "../../types.js";
+import {
+  DEFAULT_MAX_BODY_BYTES,
+  DEFAULT_MAX_OPERATION_UNITS,
+  type GuardConfig,
+} from "../../types.js";
 
 export interface DoctorDeps {
   opencodeVersion(): string | null;
@@ -777,6 +781,12 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
       : validated.length > 1
         ? `Guard configs resolved for ${validated.length} entries.`
         : "Default guard config resolved.",
+  });
+  const guardSettings = guardConfig.settings;
+  checks.push({
+    id: "limits",
+    state: "ok",
+    detail: `Request body ${Math.round(((guardSettings?.max_body_bytes ?? DEFAULT_MAX_BODY_BYTES) / (1024 * 1024)) * 10) / 10} MiB, one masking operation ${Math.round((guardSettings?.max_operation_units ?? DEFAULT_MAX_OPERATION_UNITS) / (1024 * 1024))} Mi units of combined input+output. Raise them in settings for a long session.`,
   });
 
   // Custom rules the scanner skips (the ReDoS timing heuristic; uncompileable

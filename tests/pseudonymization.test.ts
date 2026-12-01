@@ -267,6 +267,17 @@ describe("token namespace and idempotence", () => {
     if (!first.ok) return;
     const assign = (value: string): string => ["password", "=", value].join(" ");
     expect(created.protectText("s", assign(first.text))).toEqual({ ok: true, text: assign(first.text) });
+    // JS-whitespace characters that shell keeps in the word are not boundaries.
+    for (const code of [0xa0, 0x0b, 0x0c]) {
+      const glue = String.fromCharCode(code);
+      expect(created.protectText("s", assign(`${first.text}${glue}hunter2hunter2secret`)))
+        .toEqual({ ok: false, reason: "token_overlap" });
+    }
+    expect(created.protectText("s", assign(`${first.text}\rhunter2hunter2secret`)))
+      .toEqual({ ok: false, reason: "token_overlap" });
+    // A space ends the shell word; CRLF is a line ending.
+    expect(created.protectText("s", `${assign(first.text)} next`)).toEqual({ ok: true, text: `${assign(first.text)} next` });
+    expect(created.protectText("s", `${assign(first.text)}\r\n`)).toEqual({ ok: true, text: `${assign(first.text)}\r\n` });
     // A quoted value is ambiguous (a shell word can continue after the quote):
     // it is not exempt and refuses as token_overlap instead.
     expect(created.protectText("s", assign(`"${first.text}"`))).toEqual({ ok: false, reason: "token_overlap" });

@@ -43,10 +43,10 @@ export interface GuardConfig {
   custom_rules: CustomRuleConfig[];
   settings: {
     max_chars: number;
-    /** Request body and WS frame byte cap for model transports. Response reads stay at 4 MiB. */
-    max_body_bytes: number;
-    /** Combined input+output UTF-16 units for one protect/restore operation. */
-    max_operation_units: number;
+    /** Request body and WS frame byte cap. Omitted uses DEFAULT_MAX_BODY_BYTES; response reads stay at 4 MiB. */
+    max_body_bytes?: number;
+    /** Combined input+output UTF-16 units for one protect/restore operation. Omitted uses DEFAULT_MAX_OPERATION_UNITS. */
+    max_operation_units?: number;
     show_line_numbers: boolean;
     preview_length: number;
     encoding_detection: boolean;

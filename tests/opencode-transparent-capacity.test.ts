@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTransparentSessionGuard } from "../src/adapters/opencode/transparent.js";
+import { GuardConfigSchema } from "../src/config/loader.js";
 import type { GuardConfig } from "../src/types.js";
 
 const EMAIL = "capacity-canary@example.org";
@@ -123,11 +124,11 @@ describe("transparent request budgets and mapping lifecycle", () => {
 
   it("honors a configured per-operation budget", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const tight: GuardConfig = { ...config, settings: { ...config.settings, max_operation_units: 2000 } };
+    const tight = GuardConfigSchema.parse({ settings: { max_operation_units: 1024 * 1024 } });
     const { hooks, route } = await arm(false, undefined, tight);
-    const event = { ...route, sessionID: "tight", system: [], options: {}, messages: [{
-      role: "user", content: [{ type: "text", text: "This is ordinary context text. ".repeat(48) }],
-    }] };
+    const event = { ...route, sessionID: "tight", system: [], options: {}, messages: Array.from({ length: 6 }, () => ({
+      role: "user", content: [{ type: "text", text: "x".repeat(150000) }],
+    })) };
     await expect(Promise.resolve().then(() => hooks.get("session:context")!(event)))
       .rejects.toThrow("[stage=prepare.mask reason=operation_limit]");
     expect(warn.mock.calls.flat().join(" ")).toContain("limit=units");

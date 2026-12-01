@@ -72,6 +72,14 @@ function encoded(body: unknown, encoding: string): Request {
   });
 }
 
+function plainJson(payload: unknown): Request {
+  return new Request("http://placeholder.invalid", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
 describe.each(routes)("$api request content-coding", ({ api, path, body }) => {
   it("scans a gzip body and forwards it as plain masked JSON", async () => {
     const { response, received } = await sendToCapture(api, path, encoded(body, "gzip"), (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -149,21 +157,28 @@ describe("request size limits", () => {
       role: "user",
       content: [{ type: "text", text: "x".repeat(12000) }],
     })) };
-    const plain = (payload: unknown): Request => new Request("http://placeholder.invalid", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
-    });
     const tight = { ...config, settings: { ...config.settings, max_body_bytes: 1024 * 1024 } };
 
-    const denied = await sendToCapture("openai-completions", "/v1/chat/completions", plain(long), undefined, tight);
+    const denied = await sendToCapture("openai-completions", "/v1/chat/completions", plainJson(long), undefined, tight);
     expect(denied.response.status).toBe(400);
     expect(await denied.response.text()).toContain("[body-cap]");
     expect(denied.received).toHaveLength(0);
 
-    const allowed = await sendToCapture("openai-completions", "/v1/chat/completions", plain(long), undefined, config);
+    const allowed = await sendToCapture("openai-completions", "/v1/chat/completions", plainJson(long), undefined, config);
     expect(allowed.response.status).toBe(200);
     await allowed.response.text();
     expect(allowed.received).toHaveLength(1);
+  });
+
+  it("forwards a body larger than the previous 4 MiB default", async () => {
+    const long = { model: "stub", messages: Array.from({ length: 30 }, () => ({
+      role: "user",
+      content: [{ type: "text", text: "x".repeat(150000) }],
+    })) };
+    const allowed = await sendToCapture("openai-completions", "/v1/chat/completions", plainJson(long), undefined, config);
+    expect(allowed.response.status).toBe(200);
+    await allowed.response.text();
+    expect(allowed.received).toHaveLength(1);
+    expect(allowed.received[0].body.length).toBeGreaterThan(4 * 1024 * 1024);
   });
 });

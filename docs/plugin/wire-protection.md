@@ -29,7 +29,7 @@ Bypass transports are **outside final-wire coverage**, not guaranteed blocked. C
 In wire mode, the wrapper represents its route/content refusals as a **local HTTP 400 error response**, with `error.code: "leakshield_transport_refusal"` and a content-free WARN. Rejected requests do not reach the network. Hook-only has no such wrapper or transport admission.
 
 SDKs can distinguish a refusal from a retryable network failure; genuine network errors, aborts and provider responses remain unchanged. Responses easy-input messages may omit `type: "message"`; recognized roles and supported content are masked without inserting a type into their wire body.
-An unhandled Responses input item type refuses with `[responses-item-type:<type>]`, so the failure is attributable. `item_reference` and the tool-call/output families stay refused because they point at provider-side content this masker has not seen; a non-standard `type` value appears only as a short digest and its length, never as text.
+An unhandled Responses input item type refuses with `[responses-item-type:<type>]`, so the failure is attributable. `item_reference` and the unhandled tool-call/output families stay refused because they point at provider-side content this masker has not seen — `function_call`, `custom_tool_call` and their outputs are still accepted. A non-standard `type` string appears only as a short digest and its length, and a non-string `type` only as its category, never as text.
 
 ## Reply-side recovery
 

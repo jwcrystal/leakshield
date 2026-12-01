@@ -175,42 +175,33 @@ describe("openai responses http.request wire mask", () => {
 
   it("names a refused input item type without logging host text", async () => {
     const { hook } = await arm();
+    const refused = async (type: unknown): Promise<Error> => {
+      const event = {
+        sessionID: "s",
+        kind: "primary",
+        request: responsesRequest({
+          model: "gpt-response",
+          input: [{ type, id: "x_1" }],
+        }),
+      };
+      return (await hook("session:http.request")(event).catch((e: unknown) => e)) as Error;
+    };
+
     const unknownType = "sk-live-host-payload";
-    const unknown = {
-      sessionID: "s",
-      kind: "primary",
-      request: responsesRequest({
-        model: "gpt-response",
-        input: [{ type: unknownType, id: "x_1" }],
-      }),
-    };
-    const unknownError = (await hook("session:http.request")(unknown).catch((e: unknown) => e)) as Error;
-    expect(unknownError.message).toMatch(/\[responses-item-type:unknown-[0-9a-f]{8}-len20\]/);
-    expect(unknownError.message).not.toContain(unknownType);
+    const unknown = await refused(unknownType);
+    expect(unknown.message).toMatch(/\[responses-item-type:unknown-[0-9a-f]{8}-len20\]$/);
+    expect(unknown.message).not.toContain(unknownType);
+    // The digest is stable per type, so a recurrence stays attributable.
+    expect((await refused(unknownType)).message).toBe(unknown.message);
 
-    const missing = {
-      sessionID: "s",
-      kind: "primary",
-      request: responsesRequest({
-        model: "gpt-response",
-        input: [{ id: "x_2", content: "hi" }],
-      }),
-    };
-    await expect(hook("session:http.request")(missing)).rejects.toThrow(
-      "[responses-item-type:non-string-undefined]",
-    );
-
-    const numeric = {
-      sessionID: "s",
-      kind: "primary",
-      request: responsesRequest({
-        model: "gpt-response",
-        input: [{ type: 42, id: "x_3" }],
-      }),
-    };
-    await expect(hook("session:http.request")(numeric)).rejects.toThrow(
-      "[responses-item-type:non-string-number]",
-    );
+    expect((await refused(undefined)).message).toMatch(/\[responses-item-type:non-string-undefined\]$/);
+    expect((await refused(null)).message).toMatch(/\[responses-item-type:non-string-null\]$/);
+    expect((await refused(42)).message).toMatch(/\[responses-item-type:non-string-number\]$/);
+    expect((await refused(true)).message).toMatch(/\[responses-item-type:non-string-boolean\]$/);
+    const SENTINEL = "SENTINEL-do-not-log-7f3a";
+    const objectType = await refused({ note: SENTINEL });
+    expect(objectType.message).toMatch(/\[responses-item-type:non-string-object\]$/);
+    expect(objectType.message).not.toContain(SENTINEL);
   });
 
   it("passes compaction checkpoints verbatim and keeps configuration updates", async () => {

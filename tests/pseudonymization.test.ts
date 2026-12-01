@@ -258,20 +258,23 @@ describe("token namespace and idempotence", () => {
       .toEqual({ ok: false, reason: "token_overlap" });
   });
 
-  it("does not treat its own placeholder as a generic-secret value", () => {
+  it("only exempts an assigned value that is exactly a placeholder", () => {
     const created = createPseudonymizer(configWith({}));
     expect(created.ok).toBe(true);
     if (!created.ok) return;
     const first = created.protectText("s", KEY1);
     expect(first.ok).toBe(true);
     if (!first.ok) return;
-    expect(created.protectText("s", `password = ${first.text}`))
-      .toEqual({ ok: true, text: `password = ${first.text}` });
-    const literal = created.protectText("s2", ["password", "=", "hunter2hunter2secret"].join(" "));
-    expect(literal.ok).toBe(true);
-    if (!literal.ok) return;
-    expect(literal.text).not.toContain("hunter2hunter2secret");
-    expect(tokensIn(literal.text)).toHaveLength(1);
+    const assign = (value: string): string => ["password", "=", value].join(" ");
+    expect(created.protectText("s", assign(first.text))).toEqual({ ok: true, text: assign(first.text) });
+    expect(created.protectText("s", assign(`"${first.text}"`))).toEqual({ ok: true, text: assign(`"${first.text}"`) });
+    // Real credential text next to a placeholder is not exempt; the finding crosses the token.
+    expect(created.protectText("s", assign(`${first.text}hunter2hunter2secret`)))
+      .toEqual({ ok: false, reason: "token_overlap" });
+    // A malformed prefix is not a placeholder.
+    const malformed = ["[", "SGP2:", "notatoken"].join("");
+    const masked = created.protectText("s2", assign(malformed));
+    expect(masked).toEqual({ ok: false, reason: "malformed_token" });
   });
 });
 

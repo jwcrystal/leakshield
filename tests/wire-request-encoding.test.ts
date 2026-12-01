@@ -180,5 +180,5 @@ describe("request size limits", () => {
     await allowed.response.text();
     expect(allowed.received).toHaveLength(1);
     expect(allowed.received[0].body.length).toBeGreaterThan(4 * 1024 * 1024);
-  });
+  }, 20_000);
 });

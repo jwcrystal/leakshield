@@ -139,8 +139,28 @@ const CONFIG_MEMBER = new RegExp(
 /** Longer values are not exempted; a real expression on one line is short. */
 const MAX_EXPRESSION_LENGTH = 256;
 
+function assignedValue(match: string): string {
+  return match.replace(/^[^:=]*[:=]\s*/, "");
+}
+
+/** A whole issued placeholder as an unquoted value. A quoted value is
+ * ambiguous (a shell word can continue after the closing quote), so it stays
+ * a finding and refuses as token_overlap rather than risking a hidden suffix. */
+const ISSUED_PLACEHOLDER_VALUE =
+  /^\[SGP(?:1:[0-9a-f]{32}-\d{8,12}|2:[A-Z][A-Z_]{0,31}-[a-z]{4}-[a-z]{4}-[a-z]{4})\]$/;
+
+function isIssuedPlaceholderValue(match: string, text: string, index: number): boolean {
+  if (!ISSUED_PLACEHOLDER_VALUE.test(assignedValue(match).trim())) return false;
+  // JS `\S` stops at some characters a shell keeps in the word (NBSP, VT, FF,
+  // lone CR). Only end-of-text, space, tab, LF and CRLF end the value.
+  const end = index + match.length;
+  const after = text[end];
+  if (after === undefined || after === " " || after === "\t" || after === "\n") return true;
+  return after === "\r" && text[end + 1] === "\n";
+}
+
 function isCodeExpressionValue(match: string): boolean {
-  const value = match.replace(/^[^:=]*[:=]\s*/, "");
+  const value = assignedValue(match);
   if (value.length > MAX_EXPRESSION_LENGTH) return false;
   if (value.startsWith("'") || value.startsWith('"')) return false;
   return (value.includes("(") && CODE_CHAIN.test(value)) || CONFIG_MEMBER.test(value);
@@ -269,8 +289,10 @@ export const BUILTIN_RULES: Rule[] = [
     // (?!\$\{) 排除環境變數參照 ${VAR}；(?!\*) 排除遮罩值 ********
     pattern:
       /(?:password|passwd|secret|private_key|client_secret)\s*[:=]\s*(?:['"](?!\$\{)[^'"]{8,}['"]|(?!['"\$\*])\S{8,})/gi,
-    // 無引號值若是程式碼表達式（process.env.X、z.string()、config.secret）不算機密（#49）
-    validate: (match) => !isCodeExpressionValue(match),
+    // 無引號值若是程式碼表達式（process.env.X、z.string()、config.secret）不算機密（#49）；
+    // 值「整個」是已發出的 placeholder 時才是已遮罩內容；混入其他文字仍要偵測（可能跨 token 而拒絕）。
+    validate: (match, context) =>
+      !isCodeExpressionValue(match) && !isIssuedPlaceholderValue(match, context.text, context.index),
   },
   {
     id: "url-userinfo",

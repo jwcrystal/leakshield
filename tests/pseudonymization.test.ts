@@ -257,6 +257,46 @@ describe("token namespace and idempotence", () => {
     expect(created.protectText("s", `${first.text} plus ${KEY2}`))
       .toEqual({ ok: false, reason: "token_overlap" });
   });
+
+  it("only exempts an assigned value that is exactly a placeholder", () => {
+    const created = createPseudonymizer(configWith({}));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const first = created.protectText("s", KEY1);
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    const assign = (value: string): string => ["password", "=", value].join(" ");
+    expect(created.protectText("s", assign(first.text))).toEqual({ ok: true, text: assign(first.text) });
+    // JS-whitespace characters that shell keeps in the word are not boundaries.
+    for (const code of [0xa0, 0x0b, 0x0c]) {
+      const glue = String.fromCharCode(code);
+      expect(created.protectText("s", assign(`${first.text}${glue}hunter2hunter2secret`)))
+        .toEqual({ ok: false, reason: "token_overlap" });
+    }
+    expect(created.protectText("s", assign(`${first.text}\rhunter2hunter2secret`)))
+      .toEqual({ ok: false, reason: "token_overlap" });
+    // A space ends the shell word; CRLF is a line ending.
+    expect(created.protectText("s", `${assign(first.text)} next`)).toEqual({ ok: true, text: `${assign(first.text)} next` });
+    expect(created.protectText("s", `${assign(first.text)}\r\n`)).toEqual({ ok: true, text: `${assign(first.text)}\r\n` });
+    // A quoted value is ambiguous (a shell word can continue after the quote):
+    // it is not exempt and refuses as token_overlap instead.
+    expect(created.protectText("s", assign(`"${first.text}"`))).toEqual({ ok: false, reason: "token_overlap" });
+    // A quoted placeholder followed by more text is one larger value.
+    expect(created.protectText("s", assign(`"${first.text}"hunter2hunter2secret`)))
+      .toEqual({ ok: false, reason: "token_overlap" });
+    // The same value through Base64 decoding must not bypass the exemption either.
+    const encoded = Buffer.from(assign(`"${first.text}"hunter2hunter2secret`), "utf8").toString("base64");
+    const maskedEncoded = created.protectText("s", encoded);
+    expect(maskedEncoded.ok).toBe(true);
+    if (maskedEncoded.ok) expect(maskedEncoded.text).not.toBe(encoded);
+    // Real credential text next to a placeholder is not exempt; the finding crosses the token.
+    expect(created.protectText("s", assign(`${first.text}hunter2hunter2secret`)))
+      .toEqual({ ok: false, reason: "token_overlap" });
+    // A malformed prefix is not a placeholder.
+    const malformed = ["[", "SGP2:", "notatoken"].join("");
+    const masked = created.protectText("s2", assign(malformed));
+    expect(masked).toEqual({ ok: false, reason: "malformed_token" });
+  });
 });
 
 describe("issued-token epochs and interior overlaps (deterministic crypto)", () => {

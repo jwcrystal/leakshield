@@ -4,6 +4,12 @@ All notable changes are listed here.
 
 ## Unreleased
 
+## 0.5.4 — 2026-12-01
+
+### Fixed
+
+- A replayed history whose password position of a URL, database URL or ADO connection string is already an issued placeholder no longer refuses the turn with `token_overlap`. `url-userinfo`, `db-connection` and `db-connection-ado` exempt the shape only when the password segment is exactly one issued placeholder; a quoted value, a suffix or any other continuation still refuses. The ADO exemption requires the match to carry a single password field, so an earlier plaintext field cannot pass next to the masked one, and the generic secret rule now treats a trailing `;` as the connection-string delimiter it matched.
+
 ## 0.5.3 — 2026-12-01
 
 ### Fixed

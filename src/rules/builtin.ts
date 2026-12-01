@@ -209,6 +209,11 @@ function issuedPlaceholderPassword(userinfo: string): boolean {
 
 /** The `Password=`/`Pwd=` field at the end of an ADO string, checked whole. */
 function issuedPlaceholderAdoPassword(match: string): boolean {
+  // The pattern's greedy middle can cover more than one password field. Only a
+  // match with a single field can be exempted: an earlier plaintext field would
+  // otherwise pass next to the masked one.
+  const fields = match.match(/(?:Password|Pwd)\s*=/gi);
+  if (fields === null || fields.length !== 1) return false;
   const field = /(?:Password|Pwd)\s*=\s*([^;]*)$/i.exec(match);
   return field !== null && ISSUED_PLACEHOLDER_VALUE.test(field[1].trim());
 }

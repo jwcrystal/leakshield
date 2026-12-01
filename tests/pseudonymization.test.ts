@@ -292,6 +292,9 @@ describe("token namespace and idempotence", () => {
       "https://" + token + ":hunter2hunter2secret@api.example.com/v1",
       ["Data Source=db.example.com", "Password=" + token + "hunter2hunter2secret", ""].join(";"),
       ["Data Source=db.example.com", "Password=\"" + token + "\"", ""].join(";"),
+      // An earlier plaintext password field must not be exempted by a later one.
+      ["Server=db.example.com", "Pwd=" + "plaintext-secret", "Pwd=" + token, ""].join(";"),
+      ["Server=db.example.com", "Pwd=" + "plaintext-secret", "Password=" + token, ""].join(";"),
       ["Server=db.example.com", "Pwd=" + token + "\u00a0tail", ""].join(";"),
     ];
     for (const text of refused) {

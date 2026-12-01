@@ -12,6 +12,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { createTransparentSessionGuard } from "../src/adapters/opencode/transparent.js";
 import { PSEUDONYM_TOKEN_PREFIX } from "../src/decision/pseudonymization.js";
@@ -165,7 +166,7 @@ function chatRequest(body: unknown, init: RequestInit = {}): Request {
       authorization: "Bearer test-key",
       ...((headers as Record<string, string>) ?? {}),
     },
-    body: typeof body === "string" ? body : JSON.stringify(body),
+    body: typeof body === "string" || body instanceof Uint8Array ? body : JSON.stringify(body),
     ...rest,
   });
 }
@@ -2005,34 +2006,32 @@ describe("transparent tool execution gate", () => {
 describe("transparent http.request wire mask", () => {
   it("remasks content and tool arguments while preserving transport controls", async () => {
     const { hook } = await arm();
-    const request = chatRequest(
-      {
-        model: "gpt-test",
-        temperature: 0.5,
-        stream: false,
-        messages: [
-          { role: "user", content: `hello ${KEY} and ${EMAIL}` },
-          {
-            role: "assistant",
-            content: null,
-            tool_calls: [
-              {
-                id: "call_1",
-                type: "function",
-                function: { name: "write", arguments: JSON.stringify({ path: `/tmp/${EMAIL}` }) },
-              },
-            ],
-          },
-        ],
-      },
-      {
-        headers: { "content-encoding": "gzip", "x-trace": "trace-1" },
-        credentials: "include",
-        mode: "cors",
-        redirect: "follow",
-        referrer: "about:client",
-      },
-    );
+    const payload = {
+      model: "gpt-test",
+      temperature: 0.5,
+      stream: false,
+      messages: [
+        { role: "user", content: `hello ${KEY} and ${EMAIL}` },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "call_1",
+              type: "function",
+              function: { name: "write", arguments: JSON.stringify({ path: `/tmp/${EMAIL}` }) },
+            },
+          ],
+        },
+      ],
+    };
+    const request = chatRequest(gzipSync(Buffer.from(JSON.stringify(payload))), {
+      headers: { "content-encoding": "gzip", "x-trace": "trace-1" },
+      credentials: "include",
+      mode: "cors",
+      redirect: "follow",
+      referrer: "about:client",
+    });
     const event = { sessionID: "session-1", kind: "primary", request };
     await hook("session:http.request")(event);
 

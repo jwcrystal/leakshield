@@ -20,6 +20,10 @@
  * - Transport metadata is inspected: decoded non-auth headers and query
  *   parameters, and numeric body values, must not scan as sensitive;
  *   legitimate authentication headers are preserved.
+ * - A declared request body coding (gzip, deflate, br, zstd) is decoded before
+ *   scanning, under the same byte cap; an unknown or undecodable coding
+ *   refuses rather than being scanned as text. A decoded request is forwarded
+ *   as plain JSON without the stale coding and length headers.
  * - The whole body is validated BEFORE any token is issued, then protected in
  *   ONE atomic transaction, so a rejected request commits no mapping or
  *   session capacity.
@@ -257,6 +261,93 @@ async function readCappedText(
   outBytes += byteLength(tail);
   if (outBytes > limit) throw new Error(failure);
   return out + tail;
+}
+
+/** Request-body codings this module can decode before scanning. A request
+ * declaring anything else is refused: compressed bytes are not scannable as
+ * text, and guessing their meaning would hide content from the scanner. */
+const REQUEST_BODY_ENCODINGS = new Set(["gzip", "deflate", "br", "zstd"]);
+
+/** zlib method per coding. zstd exists only on hosts built with it; a missing
+ * decoder refuses instead of forwarding an uninspected body. */
+const REQUEST_BODY_DECODERS: Record<string, string> = {
+  gzip: "gunzip",
+  deflate: "inflate",
+  br: "brotliDecompress",
+  zstd: "zstdDecompress",
+};
+
+type Decompress = (
+  data: Uint8Array,
+  options: { maxOutputLength: number },
+  callback: (error: Error | null, result: Buffer) => void,
+) => void;
+
+/** Reads the raw bytes of a cloned body, capped before accumulation. */
+async function readCappedBytes(
+  source: { clone(): { body: ReadableStream<Uint8Array> | null } },
+  limit: number,
+  failure: string,
+): Promise<Uint8Array> {
+  const clone = source.clone();
+  if (clone.body === null) return new Uint8Array(0);
+  const reader = clone.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    let step: ReadableStreamReadResult<Uint8Array>;
+    try {
+      step = await reader.read();
+    } catch {
+      throw new Error(failure);
+    }
+    if (step.done) break;
+    size += step.value.byteLength;
+    if (size > limit) {
+      void reader.cancel().catch(() => {});
+      throw new Error(failure);
+    }
+    chunks.push(step.value);
+  }
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+/** Decodes a declared request coding under the scanner's byte cap. zlib
+ * enforces the cap while inflating, so a small body cannot expand past it. */
+async function decodeRequestBody(bytes: Uint8Array, encoding: string): Promise<string> {
+  const zlib = (await import("node:zlib")) as unknown as Record<string, unknown>;
+  const decompress = zlib[REQUEST_BODY_DECODERS[encoding]] as Decompress | undefined;
+  if (typeof decompress !== "function") throw new Error(refusal("body-encoding"));
+  const decoded = await new Promise<Buffer>((resolve, reject) => {
+    decompress(bytes, { maxOutputLength: MAX_BODY_BYTES }, (error, result) => {
+      if (error) reject(error);
+      else resolve(result);
+    });
+  }).catch((error: unknown) => {
+    const code = (error as { code?: string } | null)?.code;
+    throw new Error(refusal(code === "ERR_BUFFER_TOO_LARGE" ? "body-cap" : "body-encoding"));
+  });
+  return new TextDecoder().decode(decoded);
+}
+
+/** Reads a request body as text, decoding a declared content-coding. `decoded`
+ * tells the caller the original compressed Request cannot be the forwarded
+ * one, even when the scanned serialization equals the text. */
+async function readRequestBody(request: Request): Promise<{ text: string; decoded: boolean }> {
+  const encoding = (request.headers.get("content-encoding") ?? "").trim().toLowerCase();
+  if (encoding === "" || encoding === "identity") {
+    return { text: await readCappedText(request, MAX_BODY_BYTES, refusal("body-cap")), decoded: false };
+  }
+  if (!REQUEST_BODY_ENCODINGS.has(encoding)) throw new Error(refusal("body-encoding"));
+  const bytes = await readCappedBytes(request, MAX_BODY_BYTES, refusal("body-cap"));
+  if (bytes.byteLength === 0) return { text: "", decoded: true };
+  return { text: await decodeRequestBody(bytes, encoding), decoded: true };
 }
 
 /** Visits every numeric value in a strict-JSON tree. */
@@ -677,12 +768,14 @@ function collectWireStructuralStrings(body: Record<string, unknown>): string[] {
 }
 
 /** Forwards exactly the value that was scanned. The original bytes are kept
- * only when they already are that serialization: a body that parses to
- * something else (a duplicate key keeps only its last occurrence, invalid
- * UTF-8 decodes to U+FFFD) would otherwise carry content the scanner never
- * saw. Keeping the original Request otherwise preserves its identity. */
-function forwardSerialized(request: Request, raw: string, serialized: string): Request {
-  if (serialized === raw && !raw.includes("\uFFFD")) return request;
+ * only when they already are that serialization and are not content-encoded: a
+ * body that parses to something else (a duplicate key keeps only its last
+ * occurrence, invalid UTF-8 decodes to U+FFFD) would otherwise carry content
+ * the scanner never saw. A decoded body is always rebuilt plain, because the
+ * original bytes are compressed and no longer match what was scanned. Keeping
+ * the original Request otherwise preserves its identity. */
+function forwardSerialized(request: Request, raw: string, serialized: string, decoded = false): Request {
+  if (!decoded && serialized === raw && !raw.includes("\uFFFD")) return request;
   const headers = new Headers(request.headers);
   headers.delete("content-encoding");
   // Let fetch frame the replacement body. An explicit length can also be
@@ -699,7 +792,8 @@ function forwardSerialized(request: Request, raw: string, serialized: string): R
  * whole body protected in a SINGLE transaction, so a rejected request commits
  * no mapping or session capacity. The original request is consumed only through
  * `clone()`; the ORIGINAL request object is returned only when its body already
- * is the canonical serialization of what was scanned. A rebuilt request inherits every transport control (method, url,
+ * is the canonical serialization of what was scanned and was not content-encoded.
+ * A rebuilt request inherits every transport control (method, url,
  * mode, credentials, cache, redirect, referrer, integrity, keepalive, signal,
  * authentication headers) and recomputes body headers.
  */
@@ -722,7 +816,7 @@ export async function remaskChatCompletionsRequest(
   // for arbitrary content, so a bodyless request has no verifiable boundary.
   if (request.body === null) throw new Error(refusal("body-missing"));
 
-  const raw = await readCappedText(request, MAX_BODY_BYTES, refusal("body-cap"));
+  const { text: raw, decoded } = await readRequestBody(request);
   if (raw.length === 0) throw new Error(refusal("body-empty"));
 
   let body: unknown;
@@ -823,7 +917,7 @@ export async function remaskChatCompletionsRequest(
   }
 
   const serialized = JSON.stringify(next);
-  return forwardSerialized(request, raw, serialized);
+  return forwardSerialized(request, raw, serialized, decoded);
 }
 
 // ─── Anthropic Messages request (wire dialect) ──────────────────────────────
@@ -1039,7 +1133,7 @@ export async function remaskAnthropicMessagesRequest(
   inspectTransportMetadata(service, sessionID, request);
   if (request.body === null) throw new Error(refusal("body-missing"));
 
-  const raw = await readCappedText(request, MAX_BODY_BYTES, refusal("body-cap"));
+  const { text: raw, decoded } = await readRequestBody(request);
   if (raw.length === 0) throw new Error(refusal("body-empty"));
 
   let body: unknown;
@@ -1085,7 +1179,7 @@ export async function remaskAnthropicMessagesRequest(
   }
 
   const serialized = JSON.stringify(next);
-  return forwardSerialized(request, raw, serialized);
+  return forwardSerialized(request, raw, serialized, decoded);
 }
 
 // ─── OpenAI Responses request (wire dialect) ────────────────────────────────
@@ -1278,7 +1372,7 @@ export async function remaskResponsesRequest(
   inspectTransportMetadata(service, sessionID, request);
   if (request.body === null) throw new Error(refusal("body-missing"));
 
-  const raw = await readCappedText(request, MAX_BODY_BYTES, refusal("body-cap"));
+  const { text: raw, decoded } = await readRequestBody(request);
   if (raw.length === 0) throw new Error(refusal("body-empty"));
 
   let body: unknown;
@@ -1347,7 +1441,7 @@ export async function remaskResponsesRequest(
   }
 
   const serialized = JSON.stringify(next);
-  return forwardSerialized(request, raw, serialized);
+  return forwardSerialized(request, raw, serialized, decoded);
 }
 
 function isRecordArgumentsString(item: Record<string, unknown>): boolean {

@@ -4,6 +4,10 @@ All notable changes are listed here.
 
 ## Unreleased
 
+### Fixed
+
+- A model request whose body declares `content-encoding: gzip`, `deflate`, `br` or `zstd` is decompressed within the existing byte cap before scanning, then forwarded as plain JSON with the stale coding and length headers removed. OpenCode 2.4.3 gzips request bodies sent to OpenCode endpoints (`opencode`/`opencode-go` on opencode.ai; `OPENCODE_DISABLE_GZIP=1` opts out), which used to be refused with `[body-json]` when a suspended session resumed. A body declaring an unknown or undecodable coding is refused with `[body-encoding]`, and one that inflates past the cap with `[body-cap]`.
+
 ## 0.5.0 — 2026-11-25
 
 ### Added

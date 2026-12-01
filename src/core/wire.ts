@@ -42,6 +42,7 @@
  *   Non-stream restoration failures are recovered by the session hook.
  */
 
+import { createHash } from "node:crypto";
 import {
   containsTokenPrefix,
   PSEUDONYM_TOKEN_PREFIXES,
@@ -128,8 +129,8 @@ const STREAM_BUFFER_LIMIT =
  * and user-facing errors. Existing substring assertions keep passing: the
  * base sentence is unchanged and the code is appended in brackets.
  */
-function refusal(code: string): string {
-  return `${UNSUPPORTED_REQUEST_BODY} [${code}]`;
+function refusal(code: string, detail?: string): string {
+  return `${UNSUPPORTED_REQUEST_BODY} [${detail === undefined ? code : `${code}:${detail}`}]`;
 }
 
 
@@ -1249,6 +1250,45 @@ function validateResponsesReasoningParts(parts: unknown): void {
   }
 }
 
+/**
+ * Standard Responses input item types this masker recognizes but still
+ * refuses (issue #148). Membership only lets the refusal name the type: an
+ * item reference or an unhandled tool-call output points at content the
+ * masker has not seen, so it cannot be placed or scanned and keeps refusing.
+ */
+const UNSUPPORTED_RESPONSES_ITEM_TYPES = new Set([
+  "item_reference",
+  "local_shell_call",
+  "local_shell_call_output",
+  "shell_call",
+  "shell_call_output",
+  "apply_patch_call",
+  "apply_patch_call_output",
+  "web_search_call",
+  "file_search_call",
+  "computer_call",
+  "computer_call_output",
+  "image_generation_call",
+  "code_interpreter_call",
+  "mcp_call",
+  "mcp_list_tools",
+  "mcp_approval_request",
+  "mcp_approval_response",
+]);
+
+/**
+ * Content-free label for a refused input item (issue #148): a standard
+ * protocol type is named as-is; anything else appears only as a short digest
+ * and its length, because an unhandled `type` string is host-controlled text
+ * that must not reach the log.
+ */
+function describeRefusedItemType(type: unknown): string {
+  if (typeof type !== "string") return `non-string-${type === null ? "null" : typeof type}`;
+  if (UNSUPPORTED_RESPONSES_ITEM_TYPES.has(type)) return type;
+  const digest = createHash("sha256").update(type).digest("hex").slice(0, 8);
+  return `unknown-${digest}-len${type.length}`;
+}
+
 function validateResponsesInputItem(item: unknown, allowAttachments: boolean): void {
   if (typeof item === "string") return;
   if (!isRecord(item)) throw new Error(refusal("responses-input-item"));
@@ -1314,8 +1354,9 @@ function validateResponsesInputItem(item: unknown, allowAttachments: boolean): v
       }
       return;
     default:
-      // item_reference / unknown: cannot verify or place.
-      throw new Error(refusal("responses-item-type"));
+      // item_reference / unknown: cannot verify or place. The refusal names
+      // the type (content-free) so a host-log failure is attributable.
+      throw new Error(refusal("responses-item-type", describeRefusedItemType(item.type)));
   }
 }
 

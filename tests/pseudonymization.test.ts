@@ -258,6 +258,53 @@ describe("token namespace and idempotence", () => {
       .toEqual({ ok: false, reason: "token_overlap" });
   });
 
+  it("accepts a credential shape whose password is an issued placeholder", () => {
+    // A token minted for the value alone, as a custom rule or an older rule set
+    // would leave it: the password position of a URL or connection string.
+    const secret = "hunter2-verysecret";
+    const created = createPseudonymizer(configWith({}, [{ description: "value-only", pattern: secret, severity: "HIGH" as const }]));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const seed = created.protectText("s", secret);
+    expect(seed.ok).toBe(true);
+    if (!seed.ok) return;
+    const issued = tokensIn(seed.text);
+    expect(issued).toHaveLength(1);
+    const token = issued[0];
+    const accepted = [
+      "https://alice:" + token + "@api.example.com/v1",
+      "postgres://alice:" + token + "@db.example.com:5432/app",
+      ["Data Source=db.example.com", "User Id=alice", "Password=" + token, ""].join(";"),
+      ["Server=db.example.com", "Pwd=" + token, ""].join(";"),
+    ];
+    for (const text of accepted) {
+      expect(created.protectText("s", text)).toEqual({ ok: true, text });
+      // The original secret is still recoverable from the replay.
+      expect(created.restoreText("s", text)).toEqual({ ok: true, text: text.split(token).join(secret) });
+    }
+    // Any other content in the password position is not exempt: the finding
+    // crosses the token, so the operation refuses instead of passing a suffix.
+    const refused = [
+      "https://alice:" + token + "hunter2hunter2secret@api.example.com/v1",
+      "https://alice:\"" + token + "\"@api.example.com/v1",
+      "postgres://alice:" + token + "x@db.example.com:5432/app",
+      "postgres://alice:" + token + "@evil@db.example.com:5432/app",
+      "https://" + token + ":hunter2hunter2secret@api.example.com/v1",
+      ["Data Source=db.example.com", "Password=" + token + "hunter2hunter2secret", ""].join(";"),
+      ["Data Source=db.example.com", "Password=\"" + token + "\"", ""].join(";"),
+      // An earlier plaintext password field must not be exempted by a later one.
+      ["Server=db.example.com", "Pwd=" + "plaintext-secret", "Pwd=" + token, ""].join(";"),
+      ["Server=db.example.com", "Pwd=" + "plaintext-secret", "Password=" + token, ""].join(";"),
+      ["Server=db.example.com", "Pwd=" + token + "\u00a0tail", ""].join(";"),
+    ];
+    for (const text of refused) {
+      expect(created.protectText("s", text)).toEqual({ ok: false, reason: "token_overlap" });
+    }
+    // A token outside a credential shape stays opaque and unchanged.
+    const plain = `please use ${token} here`;
+    expect(created.protectText("s", plain)).toEqual({ ok: true, text: plain });
+  });
+
   it("only exempts an assigned value that is exactly a placeholder", () => {
     const created = createPseudonymizer(configWith({}));
     expect(created.ok).toBe(true);

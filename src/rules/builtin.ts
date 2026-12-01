@@ -150,12 +150,17 @@ const ISSUED_PLACEHOLDER_VALUE =
   /^\[SGP(?:1:[0-9a-f]{32}-\d{8,12}|2:[A-Z][A-Z_]{0,31}-[a-z]{4}-[a-z]{4}-[a-z]{4})\]$/;
 
 function isIssuedPlaceholderValue(match: string, text: string, index: number): boolean {
-  if (!ISSUED_PLACEHOLDER_VALUE.test(assignedValue(match).trim())) return false;
+  // The unquoted value branch swallows a trailing `;` (`\S` includes it); in a
+  // connection string that semicolon is the field delimiter, not the value.
+  const value = assignedValue(match).replace(/;+$/, "").trim();
+  if (!ISSUED_PLACEHOLDER_VALUE.test(value)) return false;
   // JS `\S` stops at some characters a shell keeps in the word (NBSP, VT, FF,
-  // lone CR). Only end-of-text, space, tab, LF and CRLF end the value.
+  // lone CR). Only end-of-text, space, tab, LF, `;` and CRLF end the value.
   const end = index + match.length;
   const after = text[end];
   if (after === undefined || after === " " || after === "\t" || after === "\n") return true;
+  // `;` ends a shell word (command separator) and a connection-string field.
+  if (after === ";") return true;
   return after === "\r" && text[end + 1] === "\n";
 }
 
@@ -179,12 +184,40 @@ const PLACEHOLDER =
  * as in `mongodb://${user}:${pass}@host` or `postgres://<user>:<password>@…`.
  * `userinfo` runs from just after `://` to (and possibly including) the `@`.
  */
-function placeholderPassword(userinfo: string): boolean {
+function passwordPart(userinfo: string): string | undefined {
   const at = userinfo.lastIndexOf("@");
   const body = at === -1 ? userinfo : userinfo.slice(0, at);
   const colon = body.indexOf(":");
-  if (colon === -1) return false;
-  return PLACEHOLDER.test(body.slice(colon + 1));
+  return colon === -1 ? undefined : body.slice(colon + 1);
+}
+
+function placeholderPassword(userinfo: string): boolean {
+  const password = passwordPart(userinfo);
+  return password !== undefined && PLACEHOLDER.test(password);
+}
+
+/**
+ * The password part is exactly one issued placeholder: the secret it replaced
+ * is already masked, and the rule's own delimiter (`@` or `;`/end) ends the
+ * value. Any surrounding text, quoting, or continuation makes the segment
+ * differ from the token and stays a finding.
+ */
+function issuedPlaceholderPassword(userinfo: string): boolean {
+  const password = passwordPart(userinfo);
+  return password !== undefined && ISSUED_PLACEHOLDER_VALUE.test(password);
+}
+
+/** The `Password=`/`Pwd=` field at the end of an ADO string, checked whole. */
+function issuedPlaceholderAdoPassword(match: string): boolean {
+  // The pattern's greedy middle can cover more than one password field. Only a
+  // match with a single field can be exempted: an earlier plaintext field would
+  // otherwise pass next to the masked one. Embedded or quoted `Password=` text
+  // also counts, so the overcount refuses conservatively instead of exempting a
+  // match that might hide another field.
+  const fields = match.match(/(?:Password|Pwd)\s*=/gi);
+  if (fields === null || fields.length !== 1) return false;
+  const field = /(?:Password|Pwd)\s*=\s*([^;]*)$/i.exec(match);
+  return field !== null && ISSUED_PLACEHOLDER_VALUE.test(field[1].trim());
 }
 
 const UUID_SHAPE = /[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/g;
@@ -305,8 +338,9 @@ export const BUILTIN_RULES: Rule[] = [
     // 重掃造成二次方成長。
     pattern: /:\/\/[^\s/?#:]*:[^\s/?#]*@/gi,
     skipPrefix: 3,
-    // 密碼段是 ${…}／{{…}}／<…> 模板佔位時不是憑證（#49）
-    validate: (match) => !placeholderPassword(match),
+    // 密碼段是 ${…}／{{…}}／<…> 模板佔位時不是憑證（#49）；整個密碼段剛好是
+    // 已發出的 placeholder 時，憑證內容已遮罩（#154）。
+    validate: (match) => !placeholderPassword(match) && !issuedPlaceholderPassword(match),
   },
   {
     id: "jwt",
@@ -451,8 +485,12 @@ export const BUILTIN_RULES: Rule[] = [
     description: "資料庫連線字串（含密碼）",
     pattern:
       /(?:mongodb(?:\+srv)?|postgresql|postgres|mysql|redis|mssql):\/\/[^:\s]+:[^@\s]+@[^\s"']+/gi,
-    // 密碼段是模板佔位時不是憑證（#49）
-    validate: (match) => !placeholderPassword(match.slice(match.indexOf("://") + 3)),
+    // 密碼段是模板佔位時不是憑證（#49）；整個密碼段剛好是已發出的 placeholder
+    // 時，憑證內容已遮罩（#154）。
+    validate: (match) => {
+      const userinfo = match.slice(match.indexOf("://") + 3);
+      return !placeholderPassword(userinfo) && !issuedPlaceholderPassword(userinfo);
+    },
   },
   {
     id: "db-connection-ado",
@@ -462,6 +500,9 @@ export const BUILTIN_RULES: Rule[] = [
     // (?:[^;]+;)* 允許 Server 與 Password 之間存在任意數量的中間欄位
     pattern:
       /(?:Data Source|Server|Host)\s*=\s*[^;]+;(?:[^;]+;)*\s*(?:Password|Pwd)\s*=\s*[^;]+/gi,
+    // 密碼欄位整個值剛好是已發出的 placeholder 時，憑證內容已遮罩（#154）；
+    // 值前後有任何其他字元就不豁免。
+    validate: (match) => !issuedPlaceholderAdoPassword(match),
   },
 
   // ── 金融／網路 PII（regex 框形狀，validate 再驗校驗碼／可路由性）────────

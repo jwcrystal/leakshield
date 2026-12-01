@@ -445,6 +445,20 @@ function inspectTransportMetadata(
   request: Request,
 ): void {
   const url = new URL(request.url);
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    throw new Error(refusal("metadata-path-encoding"));
+  }
+  if (containsTokenPrefix(pathname)) {
+    if (!service.isTransportIdentifierSafe(sessionID, pathname)) {
+      throw new Error(refusal("metadata-path-token"));
+    }
+    warnDegradation("request path preserved with a literal placeholder");
+  } else if (service.transportDetectSensitive(pathname)) {
+    throw new Error(refusal("metadata-path-sensitive"));
+  }
   for (const [name, value] of url.searchParams) {
     if (containsTokenPrefix(name) || containsTokenPrefix(value)) {
       if (
@@ -461,6 +475,11 @@ function inspectTransportMetadata(
     }
   }
   for (const [name, value] of request.headers) {
+    const authentication = AUTH_HEADER_NAMES.has(name.toLowerCase());
+    // A literal placeholder in the value cannot exempt the header name.
+    if (!authentication && service.detectSensitive(name)) {
+      throw new Error(refusal("metadata-header-sensitive"));
+    }
     if (containsTokenPrefix(value)) {
       if (!service.isTransportIdentifierSafe(sessionID, value)) {
         throw new Error(refusal("metadata-header-token"));
@@ -468,8 +487,8 @@ function inspectTransportMetadata(
       warnDegradation("transport metadata preserved with a literal placeholder");
       continue;
     }
-    if (AUTH_HEADER_NAMES.has(name.toLowerCase())) continue;
-    if (service.detectSensitive(name) || service.transportDetectSensitive(value)) {
+    if (authentication) continue;
+    if (service.transportDetectSensitive(value)) {
       throw new Error(refusal("metadata-header-sensitive"));
     }
   }

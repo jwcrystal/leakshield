@@ -122,7 +122,8 @@ export interface SessionSeed {
 }
 
 export interface PseudonymizerService {
-  isTextSafe(text: string): boolean;
+  /** Transport scope excludes only the opt-in URL rule, retaining all other detectors. */
+  isTextSafe(text: string, scope?: "transport"): boolean;
   /**
    * Session-aware safety check for structural positions (identifiers,
    * transport metadata). Marker-shaped content is never unsafe per se:
@@ -130,7 +131,7 @@ export interface PseudonymizerService {
    * payloads scan as ordinary text. Unsafe only on a scanner finding (the
    * position cannot be masked or renamed) or a scanning failure.
    */
-  isStructuralIdentifierSafe(sessionId: string, text: string): boolean;
+  isStructuralIdentifierSafe(sessionId: string, text: string, scope?: "transport"): boolean;
   /**
    * Rebuilds a session from persisted mappings (W2/B3, decision
    * 2026-10-07-db-over-t2). All-or-nothing: on any failure the registry is
@@ -1331,6 +1332,17 @@ interface RegistryState {
 }
 
 function buildService(config: GuardConfig, limits: PseudonymLimits): PseudonymizerService {
+  // Disable the URL detector instead of removing URL text: a URL can also
+  // contain a credential, private domain, keyword or configured exact value.
+  // Both scopes use the same registry, so owned-marker exemptions stay local
+  // to the session that issued them.
+  const transportConfig: GuardConfig = {
+    ...config,
+    settings: {
+      ...config.settings,
+      rule_overrides: { ...config.settings.rule_overrides, url: false },
+    },
+  };
   const registry: RegistryState = {
     sessions: new Map(),
     epochs: new Set(),
@@ -1349,10 +1361,10 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
     outputStrings: [],
   });
 
-  const isTextSafe = (text: string): boolean => {
+  const isTextSafe = (text: string, scope?: "transport"): boolean => {
     if (typeof text !== "string" || text.length > limits.maxUnitsPerOperation) return false;
     try {
-      const result = scanForModelBoundary(text, config, []);
+      const result = scanForModelBoundary(text, scope === "transport" ? transportConfig : config, []);
       return result.ok && result.original.safe;
     } catch {
       return false;
@@ -1368,7 +1380,7 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
    * position cannot be protected without breaking the protocol) or a
    * scanning failure — P1, 2026-10-06b.
    */
-  const isStructuralIdentifierSafe = (sessionId: string, text: string): boolean => {
+  const isStructuralIdentifierSafe = (sessionId: string, text: string, scope?: "transport"): boolean => {
     if (typeof text !== "string" || text.length > limits.maxUnitsPerOperation) return false;
     if (!isValidSessionId(sessionId)) return false;
     try {
@@ -1379,7 +1391,7 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
         true,
       );
       if (!owned.ok) return false;
-      const scanned = scanForModelBoundary(text, config, owned.spans);
+      const scanned = scanForModelBoundary(text, scope === "transport" ? transportConfig : config, owned.spans);
       return scanned.ok && scanned.original.safe;
     } catch {
       return false;

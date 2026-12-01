@@ -40,7 +40,6 @@ import {
   createInertPositionCheck,
 } from "./tool-restore-policy.js";
 import type { GuardConfig } from "../types.js";
-import { BUILTIN_RULES } from "../rules/builtin.js";
 
 export type RecordLike = { [key: string]: unknown };
 
@@ -719,40 +718,15 @@ export function createGuardCore(
     for (const item of Object.values(value as RecordLike)) assertNumbersSafe(item);
   };
 
-  /**
-   * Field-aware transport exemption for the opt-in URL rule. Transport
-   * positions (request URL, query values, header values) are infrastructure:
-   * masking or refusing an endpoint URL would break every request once the
-   * URL rule is enabled. Neutralizing URL matches BEFORE the strict checks
-   * removes both the direct findings and the percent-decoding hazard windows
-   * that would otherwise re-surface the URL text — while non-URL secrets
-   * (e.g. an API key encoded in a query value outside a URL match) still
-   * refuse. Only active when the URL rule itself is enabled; body-content
-   * URLs are unaffected (they are masked like any other finding).
-   */
-  const urlRule = BUILTIN_RULES.find((rule) => rule.id === "url");
-  const urlRuleId = urlRule?.id;
-  const urlRuleOptIn = urlRule?.optIn === true;
-  const urlRuleActive =
-    urlRuleId !== undefined &&
-    (urlRuleId in (config.settings.rule_overrides ?? {})
-      ? config.settings.rule_overrides?.[urlRuleId] === true
-      : !urlRuleOptIn);
-  const neutralizeTransportUrls = (text: string): string => {
-    if (!urlRuleActive || urlRule === undefined) return text;
-    // Fresh RegExp per call: the shared rule pattern is stateful (/g).
-    return text.replace(new RegExp(urlRule.pattern.source, urlRule.pattern.flags), "url");
-  };
-
   const transportService: TransportMaskingService = {
     protectJsonForModel: (sid, value) => pseudonymizer.protectJsonForModel(sid, value),
     restoreText: (sid, text) => pseudonymizer.restoreText(sid, text),
     restoreTextForDisplay: (sid, text) => pseudonymizer.restoreTextForDisplay(sid, text),
     detectSensitive,
     isStructuralIdentifierSafe: (sid, text) => pseudonymizer.isStructuralIdentifierSafe(sid, text),
-    transportDetectSensitive: (text) => detectSensitive(neutralizeTransportUrls(text)),
+    transportDetectSensitive: (text) => !pseudonymizer.isTextSafe(text, "transport"),
     isTransportIdentifierSafe: (sid, text) =>
-      pseudonymizer.isStructuralIdentifierSafe(sid, neutralizeTransportUrls(text)),
+      pseudonymizer.isStructuralIdentifierSafe(sid, text, "transport"),
     attachmentsPolicy,
     anthropicThinking: dialect.anthropicThinking ?? "refuse",
   };

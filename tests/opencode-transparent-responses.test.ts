@@ -187,20 +187,27 @@ describe("openai responses http.request wire mask", () => {
       return (await hook("session:http.request")(event).catch((e: unknown) => e)) as Error;
     };
 
+    const BASE =
+      "LeakShield blocked the request because its body is unsupported or could not be identified.";
     const unknownType = "sk-live-host-payload";
     const unknown = await refused(unknownType);
-    expect(unknown.message).toMatch(/\[responses-item-type:unknown-[0-9a-f]{8}-len20\]$/);
+    // The whole message is pinned: a leaked prefix cannot hide before the label.
+    const prefix = `${BASE} [responses-item-type:unknown-`;
+    expect(unknown.message.startsWith(prefix)).toBe(true);
+    expect(unknown.message.slice(prefix.length)).toMatch(/^[0-9a-f]{8}-len20\]$/);
     expect(unknown.message).not.toContain(unknownType);
     // The digest is stable per type, so a recurrence stays attributable.
     expect((await refused(unknownType)).message).toBe(unknown.message);
 
-    expect((await refused(undefined)).message).toMatch(/\[responses-item-type:non-string-undefined\]$/);
-    expect((await refused(null)).message).toMatch(/\[responses-item-type:non-string-null\]$/);
-    expect((await refused(42)).message).toMatch(/\[responses-item-type:non-string-number\]$/);
-    expect((await refused(true)).message).toMatch(/\[responses-item-type:non-string-boolean\]$/);
+    expect((await refused(undefined)).message).toBe(
+      `${BASE} [responses-item-type:non-string-undefined]`,
+    );
+    expect((await refused(null)).message).toBe(`${BASE} [responses-item-type:non-string-null]`);
+    expect((await refused(42)).message).toBe(`${BASE} [responses-item-type:non-string-number]`);
+    expect((await refused(true)).message).toBe(`${BASE} [responses-item-type:non-string-boolean]`);
     const SENTINEL = "SENTINEL-do-not-log-7f3a";
     const objectType = await refused({ note: SENTINEL });
-    expect(objectType.message).toMatch(/\[responses-item-type:non-string-object\]$/);
+    expect(objectType.message).toBe(`${BASE} [responses-item-type:non-string-object]`);
     expect(objectType.message).not.toContain(SENTINEL);
   });
 

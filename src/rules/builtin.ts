@@ -90,6 +90,28 @@ function twBusinessNoValid(raw: string): boolean {
   return raw[6] === "7" && (sum - 9) % 5 === 0;
 }
 
+/**
+ * 台灣身分證字號：字母轉兩位數後，依權重 1,9,8,7,6,5,4,3,2,1,1 加總，必須被 10 整除。
+ * 字母值不是字母順序（I=34、O=35、W=32、X=30、Y=31、Z=33），所以用查表而不是算術推導。
+ * 檢查碼只證明號碼格式自洽，不代表實際核發。
+ */
+const TW_ID_LETTER_VALUES: Readonly<Record<string, number>> = {
+  A: 10, B: 11, C: 12, D: 13, E: 14, F: 15, G: 16, H: 17,
+  I: 34, J: 18, K: 19, L: 20, M: 21, N: 22, O: 35, P: 23,
+  Q: 24, R: 25, S: 26, T: 27, U: 28, V: 29, W: 32, X: 30,
+  Y: 31, Z: 33,
+};
+
+function twIdValid(raw: string): boolean {
+  if (raw.length !== 10) return false;
+  const letter = TW_ID_LETTER_VALUES[raw[0]];
+  if (letter === undefined) return false;
+  const weights = [1, 9, 8, 7, 6, 5, 4, 3, 2, 1, 1];
+  let sum = Math.floor(letter / 10) * weights[0] + (letter % 10) * weights[1];
+  for (let i = 0; i < 9; i++) sum += Number(raw[i + 1]) * weights[i + 2];
+  return sum % 10 === 0;
+}
+
 /** 僅公共可路由 IPv4 視為敏感；私有／回環／鏈路本地／CGNAT／保留段不命中（config 常見值）。 */
 function publicIPv4(raw: string): boolean {
   const octets = raw.split(".").map(Number);
@@ -449,8 +471,9 @@ export const BUILTIN_RULES: Rule[] = [
     type: "PII_ID_TW",
     severity: "HIGH",
     description: "台灣身份證字號",
-    // 加上 word boundary 避免擷取較長字串的片段
+    // 加上 word boundary 避免擷取較長字串的片段；形狀相符後仍須通過檢查碼。
     pattern: /\b[A-Z][12]\d{8}\b/g,
+    validate: twIdValid,
   },
   {
     id: "passport-mrz",

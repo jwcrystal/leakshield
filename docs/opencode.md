@@ -53,7 +53,15 @@ See [Wire protection](plugin/wire-protection.md) for both levels.
 { "package": "/absolute/path/to/leakshield/dist", "options": { "mode": "redact", "deidentify": true } }
 ```
 
-Attachments: transparent mode supports an `attachments` policy (plural; `attachment` is not recognized). **`"block"` (default)** omits media/file parts at content hooks and replaces them with a notice; the model cannot read those omitted images. Final wire protection also refuses residual wire attachment parts; hook-first does not inspect late-added attachments. **`"allow"`** sends attachments through unscanned and appends a visible notice part — an explicit decision that you vouch for their content (`"allow"` requires `mode: "transparent"`). In block/redact modes attachments are blocked as before. Existing conversations can replay originals, subject to the [restart limitations](plugin/transparent-mode.md#restart-limitation); starting a new conversation is not a substitute for verifying recovery. The plugin protects OpenCode model requests only, not other AI clients or local tools.
+### Images and attachments
+
+In transparent mode, `attachments` decides what happens to a media/file part (an image, a PDF, an attached file):
+
+- **`"block"` (default):** the part is replaced with a visible omission notice and the turn continues. The model cannot read the attachment, but the request is not refused. Since 0.5.7 this also holds when a session replays an image in a compaction or a later turn. Residual: final wire protection still refuses an attachment that reaches the wire after the content hooks; see `PARTIAL` above.
+- **`"allow"`:** the part is sent through **unscanned** and a visible notice is appended. This is an explicit decision that you vouch for the attachment's content; it requires `mode: "transparent"`.
+- In `block` / `redact` modes attachments are refused, not replaced.
+
+How to adjust: add `"attachments": "allow"` to the plugin options (plural key; `attachment` is not recognised). Keep `"block"` when you cannot vouch for the bytes. Existing conversations can replay originals, subject to the [restart limitations](plugin/transparent-mode.md#restart-limitation); starting a new conversation is not a substitute for verifying recovery. The plugin protects OpenCode model requests only, not other AI clients or local tools.
 
 OpenCode currently logs and skips modules that fail before their plugin factory can run, such as a missing package or JavaScript syntax error. After installation or upgrade, run a smoke test with a synthetic key matching `sk-` followed by at least 20 letters or digits and verify that LeakShield replaces the message before using real sensitive data.
 

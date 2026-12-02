@@ -2,7 +2,7 @@
 
 日期：2026-12-02
 範圍：`address-tw`、`address-en`、`bic-swift`（皆為 opt-in builtin）
-測試：`tests/pii-address-bic.test.ts`（48 tests）；全套 81 files／2191 tests
+測試：`tests/pii-address-bic.test.ts`（48 tests）；全套 82 files／2201 tests
 
 ## 方法
 

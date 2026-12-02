@@ -88,7 +88,7 @@
 - **BIC/SWIFT**：確定做 `optIn` built-in。8 碼要求 `SWIFT`／`BIC` label；11 碼有數字可裸，全字母需 label；兩者驗 ISO 3166 國碼。無 checksum。
 - **逐國 ID／稅號**：不做 built-in；只補美國 EIN／駕照的 label-gated `custom_rules` 範例。
 - **FP gate**：合成語料 ＋ repo corpus；硬門檻是 repo corpus 0 個未解釋命中、每一筆 FP／FN 人工檢視；precision／recall 只作報告基線（低於 0.95／0.85 需書面理由），不當自動 gate。
-- 已實作：`src/rules/builtin.ts` 的 `address-tw`／`address-en`／`bic-swift`；`tests/pii-address-bic.test.ts` 48 tests；FP 修正見 `docs/evidence/2026-12-02-address-bic-fp.md`。全套 81 files／2191 tests passed。
+- 已實作：`src/rules/builtin.ts` 的 `address-tw`／`address-en`／`bic-swift`；`tests/pii-address-bic.test.ts` 48 tests；FP 修正見 `docs/evidence/2026-12-02-address-bic-fp.md`。全套 82 files／2201 tests passed。
 - BIC 的 11 碼全字母形式（例如 `PLACEHOLDER`）要求標籤；有數字才可裸。這是 FP gate 抓到後收緊的。
 
 ### P2：組織 ID 與美國 label-gated 範例

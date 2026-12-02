@@ -1,7 +1,7 @@
 # PII 偵測覆蓋與 Rehydra／gitleaks 對照：討論整理
 
 日期：2026-12-02
-狀態：討論整理；P0 已實作（2026-12-02），P1–P4 尚未實作
+狀態：討論整理；P0 已實作並通過 review，與本文件同一個 PR；P1–P4 尚未實作
 基線：LeakShield 0.5.7
 
 ## 1. 結論
@@ -159,7 +159,7 @@
 
 ## 9. 下一步
 
-1. P0：已實作 `id-tw` checksum（`src/rules/builtin.ts`、`tests/tw-id-checksum.test.ts`、兩份 README）；待 commit／review。
+1. P0：已實作 `id-tw` checksum（`src/rules/builtin.ts`、`tests/tw-id-checksum.test.ts`、兩份 README），並通過 `openai/gpt-6.1-sol#high` review；與本文件同一個 PR。
 2. P1：先量 BIC／address-en 的 FP，再決定是否出貨。
 3. P2：只補 `custom_rules` 範例與文件。P3：先補範例與文件；`address-tw`／`address-en` 的 built-in 化延後，需先量 FP 並經 owner 確認。
 4. P4：NER spike，不進正式程式碼。

@@ -600,6 +600,22 @@ describe("transparent outbound request snapshots", () => {
     expect((livePart!.media as HostMedia).inline()).toBe("aGVsbG8=");
   });
 
+  it("block masks a root field shaped like an attachment instead of reinserting it", async () => {
+    const { hook } = await arm();
+    const event = requestEvent();
+    const email = ["alice", "@", "example.com"].join("");
+    // A bare object shaped like an attachment is not a part slot. Its key
+    // rewrite forces whole-field publication; the live object must not come
+    // back, or the masked email and key would return with it.
+    event.options = { type: "file", note: `contact ${email}`, [AWS_KEY]: "owned" };
+
+    await expect(hook("session:context")(event)).resolves.toBeUndefined();
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(email);
+    expect(serialized).not.toContain(AWS_KEY);
+    expect(serialized).toMatch(TOKEN_RE);
+  });
+
   it("still refuses a toJSON-bearing host object outside an attachment part", async () => {
     const { hook } = await arm();
     const event = requestEvent();

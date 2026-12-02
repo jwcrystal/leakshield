@@ -808,15 +808,24 @@ export function createGuardCore(
   /**
    * Puts the live attachment instances back into a protected projection that
    * must replace its field (masking renamed an object key, so the live
-   * container cannot be mutated in place). Attachment parts are opaque, and
-   * the projection holds only their JSON form; forwarding that would drop
-   * host methods the protocol serializer calls.
+   * container cannot be mutated in place). Only allow-mode attachment part
+   * slots are eligible: the projection holds their JSON form, and forwarding
+   * that would drop host methods the protocol serializer calls. A bare object
+   * shaped like an attachment (a root field, say) is not a slot and must stay
+   * fully masked.
    */
   const keepLiveAttachments = (live: unknown, published: unknown): unknown => {
-    if (isAttachmentPart(live)) return live;
     if (Array.isArray(live) && Array.isArray(published)) {
       for (let index = 0; index < published.length && index < live.length; index++) {
-        published[index] = keepLiveAttachments(live[index], published[index]);
+        if (
+          attachmentsPolicy === "allow" &&
+          isAttachmentPart(live[index]) &&
+          isAttachmentPart(published[index])
+        ) {
+          published[index] = live[index];
+        } else {
+          published[index] = keepLiveAttachments(live[index], published[index]);
+        }
       }
       return published;
     }

@@ -181,7 +181,7 @@ mapping 預設只在行程存活期間有效：resume 後的舊 placeholder 維�
 - pi 自己的請求不管載入順序都會被守到。比 LeakShield 先載入的 extension 可能握有原始 fetch（或用它建立的 client），送出的請求不會被遮罩；比它晚載入的會看到 guard。把 LeakShield 排第一就排除前一種情況。
 - 三種 wire API 以外的 provider 一律拒絕，不嘗試保護。
 - 換模型會在 `model_select` 套用，`before_agent_start` 再讀一次，`input`（run 開始前的最後一個 hook）再讀一次。`before_agent_start` 不能取消 run，所以如果某條路徑三個事件都沒觸發，就只能靠請求當下的 fetch guard；不支援的 API 一旦知道模型就拒絕，而這樣漏掉、又屬於非 fetch 傳輸的請求無法取消。
-- 圖片與附件在此 adapter 採 LeakShield 的 `block` 政策，會被替換而不是轉送。
+- 圖片與附件會被擋：帶有附件的請求會被拒絕，不會改寫或轉送。此 adapter 沒有 `allow` 模式；需要圖片的流程請改用 OpenCode（`attachments: "allow"`）或 Claude Code（`--attachments allow`）。
 - 這是模型邊界控制，不是 OS 出口防火牆。任何本機行程（包含使用者 shell）仍可直接送出資料；OpenCode plugin 的範圍相同，OS 層出口屬於部署問題，不是 host adapter 的缺口。
 - 互動式 TUI 顯示不在這次實機驗證範圍；print mode 與 wire 腳本已涵蓋傳輸。
 

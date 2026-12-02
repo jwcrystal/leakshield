@@ -57,7 +57,7 @@ LeakShield 透過本機 proxy 保護 Claude Code。Claude Code 把模型請求�
 - **工具執行。** 目前沒有工具閘門。`tool_use` input 裡的 placeholder 不會還原，所以模型若把 placeholder 寫進 Bash 指令或檔案編輯，工具收到的是 placeholder 而不是原值。你看到的是還原後的助理文字，不是還原後的工具參數。透過 Claude Code hooks 在工具執行時還原是另一張 issue。
 - **不走 base URL 的流量。** WebFetch 的網域安全檢查會把 hostname（不含路徑）直接送到 `api.anthropic.com`；在 Claude Code 設定中設 `skipWebFetchPreflight: true` 可關閉。遙測與錯誤回報、Bedrock／Vertex／Foundry provider、Claude Code 雲端 session 也都不經過 proxy。
 - **Server tools。** Claude Code 的 WebSearch 會把 `server_tool_use` 與 `web_search_tool_result` block 放進歷史。遮罩器不認得這些 block，所以 session 用過 WebSearch 之後，接下來的請求都會被擋。其他不認得的 block 類型也一樣。
-- **圖片與文件**：預設 `block` 會拒絕整個請求（`API Error: 400 … [anthropic-content-block-type]`），不會默默丟掉；以 `--attachments allow` 啟動 proxy 才會原樣、未掃描轉送。
+- **圖片**：預設 `block` 會拒絕整個請求（`API Error: 400 … [anthropic-content-block-type]`），不會默默丟掉；以 `--attachments allow` 啟動 proxy 才會原樣、未掃描轉送圖片。**Document block**（例如 PDF）兩種政策都會拒絕。
 - **大型 session。** 超過設定的請求 body 上限（預設 8 MiB，`settings.max_body_bytes`）會被擋。
 - **長時間執行的 proxy。** 一個 proxy 程序最多追蹤 4096 個 Claude Code session，且不會釋放，因為 Claude Code 不會送出 session 結束的訊號。超過之後，新的 session 都會被擋，直到重啟 proxy。
 - **本機磁碟。** Claude Code 的 transcript、日誌與檔案仍保有原值。Proxy 只保護模型邊界。

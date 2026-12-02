@@ -724,7 +724,25 @@ describe("responses attachments allow: wire image format", () => {
     const { hook } = await arm(baseConfig, "block");
     const event = { sessionID: "session-1", kind: "primary", request: responsesRequest(imageBody) };
     await expect(hook("session:http.request")(event)).rejects.toThrow(
-      /responses-content-part:attachment; policy=block; to allow: Claude Code --attachments allow/,
+      /responses-content-part:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow"/,
+    );
+  });
+
+  it("block refuses an input_image inside a tool output with the same hint", async () => {
+    const { hook } = await arm(baseConfig, "block");
+    const body = {
+      model: "gpt-test",
+      input: [
+        {
+          type: "function_call_output",
+          call_id: "call-1",
+          output: [{ type: "input_image", image_url: "data:image/png;base64,aGVsbG8=" }],
+        },
+      ],
+    };
+    const event = { sessionID: "session-1", kind: "primary", request: responsesRequest(body) };
+    await expect(hook("session:http.request")(event)).rejects.toThrow(
+      /responses-content-part:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow"/,
     );
   });
 

@@ -411,28 +411,34 @@ describe("anthropic attachments allow: wire image format", () => {
     const { hook } = await arm(baseConfig, "block");
     const event = { sessionID: "session-1", kind: "primary", request: anthropicRequest(imageBody) };
     await expect(hook("session:http.request")(event)).rejects.toThrow(
-      /anthropic-content-block-type:attachment; policy=block; to allow: Claude Code --attachments allow/,
+      /anthropic-content-block-type:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow"/,
     );
   });
 
-  it("allow passes Anthropic document blocks through unscanned", async () => {
-    const { hook } = await arm(baseConfig, "allow");
-    const documentBody = {
-      ...imageBody,
+  it("block refuses an image inside a tool_result with the same hint", async () => {
+    const { hook } = await arm(baseConfig, "block");
+    const body = {
+      model: "claude-test",
+      max_tokens: 16,
       messages: [
         {
           role: "user",
           content: [
-            { type: "text", text: "summarise this document" },
-            { type: "document", source: { type: "base64", media_type: "application/pdf", data: "aGVsbG8=" } },
+            {
+              type: "tool_result",
+              tool_use_id: "tool-1",
+              content: [
+                { type: "text", text: "see attached" },
+                { type: "image", source: { type: "base64", media_type: "image/png", data: "aGVsbG8=" } },
+              ],
+            },
           ],
         },
       ],
     };
-    const { wireBody } = await wire(hook, documentBody);
-    const blocks = (wireBody.messages as Array<{ content: Array<Record<string, unknown>> }>)[0].content;
-    expect(blocks).toHaveLength(2);
-    expect(blocks[1].type).toBe("document");
-    expect(JSON.stringify(blocks[1])).toContain("aGVsbG8=");
+    const event = { sessionID: "session-1", kind: "primary", request: anthropicRequest(body) };
+    await expect(hook("session:http.request")(event)).rejects.toThrow(
+      /anthropic-tool-result-part:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow"/,
+    );
   });
 });

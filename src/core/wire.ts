@@ -504,7 +504,7 @@ const OPAQUE_ATTACHMENT_SENTINEL = "__sg_opaque_attachment";
 /**
  * Internal + wire-serialized attachment part types. Beyond the host's own
  * media/file records this includes what the provider serializers actually
- * emit on the wire: image_url (Chat Completions), image/document (Anthropic
+ * emit on the wire: image_url (Chat Completions), image (Anthropic
  * Messages), input_image/input_file (Responses). Under the "allow" policy
  * every one of these passes as an opaque, unscanned leaf in all dialects.
  */
@@ -513,7 +513,6 @@ const ATTACHMENT_PART_TYPES = new Set([
   "file",
   "image_url",
   "image",
-  "document",
   "input_image",
   "input_file",
 ]);

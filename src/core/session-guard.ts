@@ -310,6 +310,11 @@ const ATTACHMENT_PLACEHOLDER_TEXT =
 const ATTACHMENT_ALLOW_NOTICE_TEXT =
   "[leakshield: attachment(s) allowed through unscanned per configuration — the user vouches for their content]";
 
+/** A media/file part slot: opaque to masking (dropped or passed unscanned). */
+function isAttachmentPart(item: unknown): boolean {
+  return isRecordLike(item) && (item.type === "media" || item.type === "file");
+}
+
 /**
  * Applies the attachment policy to a live event field.
  * "block": media/file parts in part arrays become omission-notice text parts
@@ -327,13 +332,11 @@ function applyAttachmentPolicy(
   if (value === null || typeof value !== "object") return false;
   if (seen.has(value)) return false;
   seen.add(value);
-  const isAttachment = (item: unknown): boolean =>
-    isRecordLike(item) && (item.type === "media" || item.type === "file");
   let changed = false;
   if (Array.isArray(value)) {
     for (let index = 0; index < value.length; index++) {
       const item = value[index];
-      if (isAttachment(item)) {
+      if (isAttachmentPart(item)) {
         if (policy === "block") {
           value[index] = { type: "text", text: ATTACHMENT_PLACEHOLDER_TEXT };
           changed = true;
@@ -348,7 +351,7 @@ function applyAttachmentPolicy(
   const record = value as RecordLike;
   for (const key of Object.keys(record)) {
     const item = record[key];
-    if (isAttachment(item)) {
+    if (isAttachmentPart(item)) {
       // Not a parts-array slot: unexpected shape, fail closed.
       throw new Error(PROTECT_FAILED_ERROR);
     }
@@ -802,6 +805,40 @@ export function createGuardCore(
     }
   };
 
+  /**
+   * Puts the live attachment instances back into a protected projection that
+   * must replace its field (masking renamed an object key, so the live
+   * container cannot be mutated in place). Only allow-mode attachment part
+   * slots are eligible: the projection holds their JSON form, and forwarding
+   * that would drop host methods the protocol serializer calls. A bare object
+   * shaped like an attachment (a root field, say) is not a slot and must stay
+   * fully masked.
+   */
+  const keepLiveAttachments = (live: unknown, published: unknown): unknown => {
+    if (Array.isArray(live) && Array.isArray(published)) {
+      for (let index = 0; index < published.length && index < live.length; index++) {
+        if (
+          attachmentsPolicy === "allow" &&
+          isAttachmentPart(live[index]) &&
+          isAttachmentPart(published[index])
+        ) {
+          published[index] = live[index];
+        } else {
+          published[index] = keepLiveAttachments(live[index], published[index]);
+        }
+      }
+      return published;
+    }
+    if (isRecordLike(live) && isRecordLike(published)) {
+      for (const key of Object.keys(published)) {
+        if (!(key in live)) continue;
+        published[key] = keepLiveAttachments(live[key], published[key]);
+      }
+      return published;
+    }
+    return published;
+  };
+
   /** True when two JSON values have identical key/array structure. */
   const sameStructure = (a: unknown, b: unknown): boolean => {
     if (Array.isArray(a) || Array.isArray(b)) {
@@ -845,6 +882,13 @@ export function createGuardCore(
         const descriptor = Object.getOwnPropertyDescriptor(value, key);
         if (descriptor === undefined || !("value" in descriptor)) throw new Error(PROTECT_FAILED_ERROR);
         const item = descriptor.value;
+        // Attachment parts are opaque: block replaces the whole part, allow
+        // passes it unscanned. Nothing inside them is ever published leaf by
+        // leaf, so a host class there (v2 wraps image bytes in a `Media`
+        // instance whose prototype has toJSON) is not a JSON-projection
+        // hazard. Refusing it failed compaction and any turn replaying an
+        // image.
+        if (isAttachmentPart(item)) continue;
         if (typeof item === "string" && descriptor.writable !== true) {
           throw new Error(PROTECT_FAILED_ERROR);
         }
@@ -878,7 +922,16 @@ export function createGuardCore(
     for (const field of ["system", "messages", "options", "tools"] as const) {
       if (field in event) {
         assertWritableDataProperty(event, field);
-        assertPublishable(event[field], new WeakSet());
+        try {
+          assertPublishable(event[field], new WeakSet());
+        } catch (error) {
+          // Content-free: the field is enough to tell a host-shape refusal
+          // (class instance/toJSON/frozen) from a masking refusal next time.
+          if (error instanceof Error && error.message === PROTECT_FAILED_ERROR) {
+            warnDegradation(`prepare.publish field=${field}`);
+          }
+          throw error;
+        }
       }
     }
     const allowFound =
@@ -949,7 +1002,7 @@ export function createGuardCore(
         const before = plain[field];
         const after = value[field];
         if (sameStructure(before, after)) publishInPlace(event[field], after);
-        else event[field] = after;
+        else event[field] = keepLiveAttachments(event[field], after);
       }
     } catch {
       throw new Error(PROTECT_FAILED_ERROR);

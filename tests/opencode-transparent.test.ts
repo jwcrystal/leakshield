@@ -46,6 +46,7 @@ const phoneConfig: GuardConfig = {
 
 const PROTECT_FAILED = "LeakShield blocked a model request because it could not be masked safely.";
 const INIT_FAILED = "LeakShield initialization failed";
+const AWS_KEY = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
 const ATTRIBUTION_FAILED = "LeakShield blocked a response because it could not be matched to a request.";
 const UNSUPPORTED_ROUTE = "LeakShield blocked a request on an unsupported route";
 const TOOL_REFUSED = "LeakShield blocked this tool call";
@@ -135,6 +136,20 @@ function requestEvent(sessionID = "session-1"): Record<string, unknown> {
       },
     },
   };
+}
+
+/** A v2-shaped media wrapper: class instance with a custom JSON projection. */
+class HostMedia {
+  readonly source: { type: string; data: string };
+  constructor(data: string) {
+    this.source = { type: "base64", data };
+  }
+  inline(): string {
+    return this.source.data;
+  }
+  toJSON(): { source: { type: string; data: string } } {
+    return { source: this.source };
+  }
 }
 
 /** Mints an owned token for `secret` in `sessionID` via the context hook. */
@@ -511,6 +526,106 @@ describe("transparent outbound request snapshots", () => {
     const fresh = requestEvent("fresh-after-tojson-failures");
     await expect(hook("session:context")(fresh)).resolves.toBeUndefined();
     expect(JSON.stringify(fresh)).not.toContain(EMAIL);
+  });
+
+  it("block replaces a host media part instead of refusing the request", async () => {
+    const { hook } = await arm();
+    const event = requestEvent();
+    (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[0].content.push({
+      type: "media",
+      media: new HostMedia("aGVsbG8="),
+    });
+
+    await expect(hook("session:context")(event)).resolves.toBeUndefined();
+    const content = (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[0]
+      .content;
+    const last = content[content.length - 1];
+    expect(last.type).toBe("text");
+    expect(String(last.text)).toContain("attachment omitted");
+    expect(JSON.stringify(event)).not.toContain("aGVsbG8=");
+    expect(JSON.stringify(event)).toMatch(TOKEN_RE);
+  });
+
+  it("allow passes a host media part through unscanned", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const event = requestEvent();
+    const media = new HostMedia("aGVsbG8=");
+    (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[0].content.push({
+      type: "media",
+      media,
+    });
+
+    await expect(hook("session:context")(event)).resolves.toBeUndefined();
+    const serialized = JSON.stringify(event);
+    expect(serialized).toContain("aGVsbG8=");
+    expect(serialized).toContain("allowed through unscanned");
+    expect(serialized).toMatch(TOKEN_RE);
+
+    // The live event must keep the host instance: OpenCode's protocol
+    // serializer calls its methods, and replacing messages with the plain
+    // projection would drop them.
+    const liveContent = (
+      event.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>
+    ).find((message) => message.content.some((part) => part.type === "media"))!.content;
+    const livePart = liveContent.find((part) => part.type === "media");
+    expect(livePart).toBeDefined();
+    expect(livePart!.media).toBe(media);
+    expect((livePart!.media as HostMedia).inline()).toBe("aGVsbG8=");
+  });
+
+  it("allow keeps the live media instance when masking renames a key", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const event = requestEvent();
+    const media = new HostMedia("aGVsbG8=");
+    const messages = event.messages as Array<{
+      role: string;
+      content: Array<Record<string, unknown>>;
+    }>;
+    messages[0]!.content.push({ type: "media", media });
+    // A sensitive object key inside messages forces whole-field publication
+    // instead of the in-place path.
+    messages[2]!.content[0]!.meta = { [AWS_KEY]: "owned" };
+
+    await expect(hook("session:context")(event)).resolves.toBeUndefined();
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(AWS_KEY);
+    expect(serialized).toMatch(TOKEN_RE);
+
+    const liveContent = (
+      event.messages as Array<{ content: Array<Record<string, unknown>> }>
+    ).find((message) => message.content.some((part) => part.type === "media"))!.content;
+    const livePart = liveContent.find((part) => part.type === "media");
+    expect(livePart).toBeDefined();
+    expect(livePart!.media).toBe(media);
+    expect((livePart!.media as HostMedia).inline()).toBe("aGVsbG8=");
+  });
+
+  it("block masks a root field shaped like an attachment instead of reinserting it", async () => {
+    const { hook } = await arm();
+    const event = requestEvent();
+    const email = ["alice", "@", "example.com"].join("");
+    // A bare object shaped like an attachment is not a part slot. Its key
+    // rewrite forces whole-field publication; the live object must not come
+    // back, or the masked email and key would return with it.
+    event.options = { type: "file", note: `contact ${email}`, [AWS_KEY]: "owned" };
+
+    await expect(hook("session:context")(event)).resolves.toBeUndefined();
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(email);
+    expect(serialized).not.toContain(AWS_KEY);
+    expect(serialized).toMatch(TOKEN_RE);
+  });
+
+  it("still refuses a toJSON-bearing host object outside an attachment part", async () => {
+    const { hook } = await arm();
+    const event = requestEvent();
+    (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[0].content.push({
+      type: "text",
+      text: "ordinary",
+      extra: new HostMedia("aGVsbG8="),
+    });
+
+    await expect(hook("session:context")(event)).rejects.toThrow(PROTECT_FAILED);
   });
 
   it("does not retain failed-session state that would block later work", async () => {

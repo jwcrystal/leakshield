@@ -1,7 +1,7 @@
 # PII 偵測覆蓋與 Rehydra／gitleaks 對照：討論整理
 
 日期：2026-12-02
-狀態：討論整理；P0 已實作並通過 review（PR #166）；P1–P4 尚未實作
+狀態：討論整理；P0 已實作並通過 review（PR #166）；P1 已實作（address-tw／address-en／bic-swift），待 review；P2–P4 尚未實作
 基線：LeakShield 0.5.7
 
 ## 1. 結論
@@ -25,8 +25,10 @@
 | 美國 SSN、台灣統編 | opt-in |
 | 台灣／國際電話 | opt-in |
 | 私有 IPv4、HTTP(S) URL | opt-in |
-| 姓名、地址、生日、病歷號、MAC、IPv6 | 無 |
-| 其他國家 ID／稅號、BIC/SWIFT、Case/Customer ID | 無 |
+| 台灣／英文地址 | opt-in（P1） |
+| BIC/SWIFT | opt-in（P1） |
+| 姓名、生日、病歷號、MAC、IPv6 | 無 |
+| 其他國家 ID／稅號、Case/Customer ID | 無 |
 | NER（人名／組織／地點） | 無 |
 
 已知邊界：街道／郵遞地址、日期、IPv6 不在預設規則內；信用卡與 IBAN 需通過檢查碼；SSN 需連字號格式；護照只讀 MRZ。
@@ -86,11 +88,13 @@
 - **BIC/SWIFT**：確定做 `optIn` built-in。8 碼要求 `SWIFT`／`BIC` label；11 碼可裸；兩者驗 ISO 3166 國碼。無 checksum。
 - **逐國 ID／稅號**：不做 built-in；只補美國 EIN／駕照的 label-gated `custom_rules` 範例。
 - **FP gate**：合成語料 ＋ repo corpus；硬門檻是 repo corpus 0 個未解釋命中、每一筆 FP／FN 人工檢視；precision／recall 只作報告基線（低於 0.95／0.85 需書面理由），不當自動 gate。
+- 已實作：`src/rules/builtin.ts` 的 `address-tw`／`address-en`／`bic-swift`；`tests/pii-address-bic.test.ts` 39 tests；FP 修正見 `docs/evidence/2026-12-02-address-bic-fp.md`。全套 81 files／2181 tests passed。
+- BIC 的 11 碼全字母形式（例如 `PLACEHOLDER`）要求標籤；有數字才可裸。這是 FP gate 抓到後收緊的。
 
 ### P2：組織 ID 與美國 label-gated 範例
 
 - Case/Customer/Invoice ID：不進 built-in；格式因組織而異、沒有 checksum，以 `custom_rules` 範例＋文件出貨。
-- 美國 EIN／駕照：沒有通用 checksum；只做 label-gated `custom_rules` 範例，不進 built-in。
+- 美國 EIN／駕照：沒有通用 checksum；只做 label-gated `custom_rules` 範例，不進 built-in。已加入 `config/guard.config.example.yaml`。
 
 ### P3：日期與地址範圍
 
@@ -167,20 +171,21 @@
 
 待量測：
 
-- `address-tw`／`address-en` 的 FP／FN：合成語料＋repo corpus，人工檢視。
+- `address-tw`／`address-en` 的 FP／FN：合成語料與 repo corpus 已跑（39 tests、repo 0 命中）；真實流量尚未量測。
+- BIC 的 11 碼全字母形式已收緊為「需標籤」；仍需真實流量驗證。
 - NER 模型的中文／英文品質、延遲、大小、散佈方式。
 
 ## 9. 下一步
 
 1. P0：已實作 `id-tw` checksum（`src/rules/builtin.ts`、`tests/tw-id-checksum.test.ts`、兩份 README），並通過 `openai/gpt-6.1-sol#high` review；與本文件同一個 PR（#166）。
-2. P1：先建合成語料，實作 `address-tw`／`address-en`（opt-in）；再 BIC（8 碼 label / 11 碼裸、ISO 3166）；美國 EIN／駕照只用 custom 範例。FP gate 見 §4。
+2. P1：已實作 `address-tw`／`address-en`／`bic-swift`；BIC 11 碼全字母需標籤；美國 EIN／駕照已加入 custom 範例。待 review。FP gate 見 §4。
 3. P2／P3：日期與 label-gated 地址維持 custom；不預設開。
 4. P4：P1 完成後再做 NER spike，不進正式程式碼。
 5. Proxy：先不做；library 維持 `leakshield/core` 的 experimental 狀態。
 
 ## 10. 標籤式 PII 範例
 
-`config/guard.config.example.yaml` 目前有 7 條註解範例，但性質不同：
+`config/guard.config.example.yaml` 目前有 9 條註解範例，但性質不同：
 
 | 範例 | 形狀 |
 |---|---|
@@ -189,15 +194,17 @@
 | Person name | label-gated |
 | Address after a label | label-gated |
 | Passport number | label-gated |
+| US EIN | label-gated |
+| US driver license | label-gated |
 | Taiwan address | city-anchored（不是 label-gated） |
 | MAC address | bare shape（不是 label-gated） |
 
 建議：
 
-- 保持 `custom_rules: []`，7 條繼續註解；不要預設啟用。
-- 文件寫清楚「5 條 label-gated、1 條 city-anchored、1 條 bare shape」，避免「只認標籤」的誤解。
+- 保持 `custom_rules: []`，9 條繼續註解；不要預設啟用。
+- 文件寫清楚「7 條 label-gated、1 條 city-anchored、1 條 bare shape」，避免「只認標籤」的誤解。
 - 若要防止範例腐化，可加 fixture 測試：走真正的 `loadConfig`／custom-rule pipeline，保留每條 `flags`，斷言 match span 與 negative controls（例如 `name:` 不應被姓名規則命中）；不是只測 regex。
-- `config/guard.config.example.yaml` 的說明已改成 5／1／1 的分類（label-gated／city-anchored／bare shape）。
+- `config/guard.config.example.yaml` 的說明已改成 7／1／1 的分類（label-gated／city-anchored／bare shape）。
 - 不建議把它們搬進使用者的 `custom_rules` 當預設；label 與 FP 因組織而異。
 
 ## 11. SGP2 命名
@@ -237,6 +244,9 @@
 ## 參考
 
 - `src/rules/builtin.ts`
+- `src/rules/iso3166.ts`
+- `tests/pii-address-bic.test.ts`
+- `docs/evidence/2026-12-02-address-bic-fp.md`
 - `src/types.ts`（`Rule.validate`）
 - `src/scanner/engine.ts`（`collapseOverlappingMatches`、`scanText`）
 - `config/guard.config.example.yaml`

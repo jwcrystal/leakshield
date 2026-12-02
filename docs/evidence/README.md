@@ -22,6 +22,7 @@
 | pi extension 接上真實 provider 時是否真的遮罩與還原 | [pi 真實 provider 驗證 2026-11-24](2026-11-24-pi-real-provider.md) |
 | pi hook-only 是否可行、例外與取消是否能阻擋 | [pi hook-only 雲端驗證 2026-11-23](2026-11-23-pi-hook-only-feasibility.md) |
 | 內建規則未涵蓋的 PII：候選樣式、誤報量測與新增 builtin | [label-gated PII 2026-11-25](2026-11-25-label-gated-pii.md) |
+| 地址與 BIC 規則的 FP gate（合成語料＋repo corpus） | [Address/BIC 2026-12-02](2026-12-02-address-bic-fp.md) |
 
 ## 比較
 

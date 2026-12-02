@@ -49,7 +49,8 @@ custom_rules: []
 # ─── PII the built-in rules do not cover ────────────────────────────────
 # Built-ins cover email, credit cards, IBAN, Taiwan national ID (format +
 # check digit), Taiwan business numbers (opt-in), US SSNs (opt-in), passport
-# MRZ lines and public IPv4. Most patterns below need a field label: medical
+# MRZ lines, public IPv4, Taiwan/English addresses (opt-in) and BIC/SWIFT
+# (opt-in). Most patterns below need a field label: medical
 # record numbers, dates of birth, names, addresses and a passport number
 # outside an MRZ line. The Taiwan address is city-anchored and the MAC rule is
 # a bare shape. They stay commented out on purpose.
@@ -106,6 +107,12 @@ custom_rules: []
 #     flags: "i"
 #   - description: "Passport number"
 #     pattern: '(?<=(?:護照(?:號碼|號)?|Passport(?: No\.?| Number)?)[ \t:：#"=]{0,5})(?=[A-Z0-9]*\d)[A-Z0-9]{6,9}\b'
+#     severity: HIGH
+#   - description: "US EIN"
+#     pattern: '(?<=(?:EIN|Employer Identification Number|Tax ID)[ \t:：#"=]{0,5})\d{2}-\d{7}\b'
+#     severity: HIGH
+#   - description: "US driver license"
+#     pattern: '(?<=(?:Drivers? License|Driver License|DL|駕照)[ \t:：#"=]{0,5})(?=[A-Z0-9]*\d)[A-Z0-9]{5,10}\b'
 #     severity: HIGH
 
 # ─── Scan settings ──────────────────────────────────────────────────────

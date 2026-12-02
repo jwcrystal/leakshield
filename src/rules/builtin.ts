@@ -1,5 +1,6 @@
 import type { Rule } from "../types.js";
 import { containsAddressInRun, ipv4Windows, parseCidrList } from "../scanner/cidr.js";
+import { ISO_3166_ALPHA2 } from "./iso3166.js";
 
 /** Networks used when a rule is evaluated without a loaded config. */
 const DEFAULT_PRIVATE_NETWORKS = parseCidrList(undefined);
@@ -110,6 +111,42 @@ function twIdValid(raw: string): boolean {
   let sum = Math.floor(letter / 10) * weights[0] + (letter % 10) * weights[1];
   for (let i = 0; i < 9; i++) sum += Number(raw[i + 1]) * weights[i + 2];
   return sum % 10 === 0;
+}
+
+/**
+ * 台灣地址：縣市＋鄉鎮市區＋路街／大道＋門牌。只收有「號」的完整地址；
+ * 沒有縣市或沒有門牌的片段不命中。opt-in，因為中文地址在文件與測試裡也會出現。
+ */
+const TW_ADDRESS_COUNTY =
+  "(?:(?:臺|台)北市|(?:臺|台)中市|(?:臺|台)南市|(?:臺|台)東縣|新北市|桃園市|高雄市|基隆市|新竹市|新竹縣|嘉義市|嘉義縣|苗栗縣|彰化縣|南投縣|雲林縣|屏東縣|宜蘭縣|花蓮縣|澎湖縣|金門縣|連江縣)";
+const TW_ADDRESS_PATTERN = new RegExp(
+  `(?<!\\d)(?:\\d{3}(?:-?\\d{3})?[ \\t]?)?${TW_ADDRESS_COUNTY}[\\u4e00-\\u9fff]{1,4}(?:區|鄉|鎮|市)[^\\n，,。;；]{1,30}?(?:路|街|大道)[^\\n，,。;；]{0,20}?\\d{1,4}(?:之\\d{1,3})?號(?:\\d{1,3}樓(?:之\\d{1,3})?)?`,
+  "g",
+);
+
+/** 英文街道地址：門牌＋1–6 個字＋街道後綴。opt-in；不涵蓋德語、日式區塊番地或中文地址。 */
+const EN_STREET_SUFFIX =
+  "Road|Rd|Street|St|Avenue|Ave|Lane|Ln|Drive|Dr|Court|Ct|Crescent|Place|Pl|Terrace|Boulevard|Blvd|Highway|Hwy|Parkway|Pkwy|Circle|Cir|Trail|Trl|Plaza|Alley|Path";
+const EN_ADDRESS_PATTERN = new RegExp(
+  `\\b\\d{1,5}[a-z]?(?:[-/]\\d{1,5}[a-z]?)?(?:[ \\t]+[\\p{L}][\\p{L}.'’\\-]*){1,6}[ \\t]+(?:${EN_STREET_SUFFIX})\\b`,
+  "giu",
+);
+
+/**
+ * BIC/SWIFT：4 碼銀行＋2 碼國碼＋2 碼地區，可再加 3 碼分行。沒有 checksum，
+ * 所以 8 碼形式要求 `SWIFT`／`BIC` 標籤；11 碼多了分行碼，可以直接收。
+ */
+const BIC_PATTERN = /\b[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}(?:[A-Z0-9]{3})?\b/g;
+const BIC_LABEL_PATTERN = /(?:SWIFT|BIC|Bank Identifier Code)\b(?:[^A-Za-z0-9]{0,4}code)?[^A-Za-z0-9]{0,8}$/i;
+
+function bicValid(raw: string, context: { text: string; index: number }): boolean {
+  if (!ISO_3166_ALPHA2.has(raw.slice(4, 6))) return false;
+  // An 11-character all-letter run is how ordinary uppercase words (for
+  // example PLACEHOLDER) collide with BIC. A digit in the bank/location/branch
+  // code is common in real BICs; without one, require the same label as 8.
+  if (raw.length === 11 && /\d/.test(raw)) return true;
+  const before = context.text.slice(Math.max(0, context.index - 48), context.index);
+  return BIC_LABEL_PATTERN.test(before);
 }
 
 /** 僅公共可路由 IPv4 視為敏感；私有／回環／鏈路本地／CGNAT／保留段不命中（config 常見值）。 */
@@ -586,6 +623,37 @@ export const BUILTIN_RULES: Rule[] = [
     // 結尾不吃句讀（.,;:!?），避免把句子標點吞進遮罩範圍
     optIn: true,
     pattern: /\bhttps?:\/\/[^\s<>"'`\\)\]]*[^\s<>"'`\\)\][.,;:!?]/g,
+  },
+  {
+    id: "address-tw",
+    type: "PII_ADDRESS",
+    severity: "MEDIUM",
+    description: "台灣地址（縣市＋路街＋門牌）",
+    // Opt-in：中文地址在文件、測試與範例裡也會出現，不能預設開。
+    // 要開啟：settings.rule_overrides["address-tw"]: true
+    optIn: true,
+    pattern: TW_ADDRESS_PATTERN,
+  },
+  {
+    id: "address-en",
+    type: "PII_ADDRESS",
+    severity: "MEDIUM",
+    description: "英文街道地址",
+    // Opt-in：US／UK／CA／AU 的門牌＋街道後綴；不含德語、日式區塊番地與中文地址。
+    // 要開啟：settings.rule_overrides["address-en"]: true
+    optIn: true,
+    pattern: EN_ADDRESS_PATTERN,
+  },
+  {
+    id: "bic-swift",
+    type: "PII_BIC",
+    severity: "MEDIUM",
+    description: "BIC/SWIFT 銀行識別碼",
+    // Opt-in：8 碼形式要求 SWIFT／BIC 標籤；11 碼可裸。兩者都驗 ISO 3166 國碼。
+    // 要開啟：settings.rule_overrides["bic-swift"]: true
+    optIn: true,
+    pattern: BIC_PATTERN,
+    validate: bicValid,
   },
 ];
 

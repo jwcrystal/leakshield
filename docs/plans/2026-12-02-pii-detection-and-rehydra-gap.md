@@ -73,8 +73,8 @@
 
 - 修正前：`id-tw` 只驗 `[A-Z][12]\d{8}` 形狀（`src/rules/builtin.ts`），spec 也承認未驗檢查碼（`docs/specs/2026-09-30-agent-transparent-pseudonymization.md:51`）。
 - 做法：在 `Rule.validate` 加檢查碼。字母轉兩位數，使用**非順序字母表**（`I=34`、`O=35`、`W=32`、`X=30`、`Y=31`、`Z=33`），權重 `1,9,8,7,6,5,4,3,2,1,1`，總和 mod 10。
-- 已實作：`src/rules/builtin.ts` 的 `twIdValid`；`tests/tw-id-checksum.test.ts` 覆蓋 A／I／O／W／X／Y／Z、檢查碼 `0`、錯誤檢查碼與 redact；`README.md`／`README.zh-TW.md` 改成「Format + check digit／格式＋檢查碼」。
-- 驗證：`npx vitest run` 80 files／2103 tests passed；`npx tsc --noEmit` 無錯誤。
+- 已實作：`src/rules/builtin.ts` 的 `twIdValid`；`tests/tw-id-checksum.test.ts` 覆蓋 A–Z 全部 26 個字母（含 I/O/W/X/Y/Z 例外值）、檢查碼 `0`、錯誤檢查碼與 redact；`README.md`／`README.zh-TW.md` 改成「Format + check digit／格式＋檢查碼」。
+- 驗證：`npx vitest run` 80 files／2141 tests passed；`npx tsc --noEmit` 無錯誤。
 - 行為變更：被擋掉的是 **shape-valid but checksum-invalid**，不是 invalid shape；打錯的身分證字號會變成完全不遮。這是刻意的 coverage narrowing，要寫進文件。
 
 ### P1：BIC 與地址（opt-in built-in）

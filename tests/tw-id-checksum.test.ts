@@ -39,16 +39,38 @@ const config: GuardConfig = {
 };
 
 describe("台灣身分證檢查碼", () => {
-  it.each(["A", "I", "O", "W", "X", "Y", "Z"])("字母 %s 的有效號碼會被偵測", (letter) => {
+  it.each(Object.keys(LETTER_VALUES))("字母 %s 的有效號碼會被偵測", (letter) => {
     const id = twId(letter);
     const result = scanText(`id=${id}`, config);
     expect(result.findings.some((finding) => finding.type === "PII_ID_TW")).toBe(true);
   });
 
+  // Fixed expected check digits for the body "12345678". These come from the
+  // official letter table, not from LETTER_VALUES, so a shared transcription
+  // error in the generator fails here. The table changes if the body changes.
   it.each([
     ["A", 9],
+    ["B", 0],
+    ["C", 1],
+    ["D", 2],
+    ["E", 3],
+    ["F", 4],
+    ["G", 5],
+    ["H", 6],
     ["I", 1],
+    ["J", 7],
+    ["K", 8],
+    ["L", 8],
+    ["M", 9],
+    ["N", 0],
     ["O", 2],
+    ["P", 1],
+    ["Q", 2],
+    ["R", 3],
+    ["S", 4],
+    ["T", 5],
+    ["U", 6],
+    ["V", 7],
     ["W", 9],
     ["X", 7],
     ["Y", 8],

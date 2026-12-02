@@ -32,6 +32,10 @@ function tokensIn(text: string): string[] {
   return text.match(TOKEN_RE) ?? [];
 }
 
+function isCompleteToken(text: string): boolean {
+  return new RegExp(TOKEN_RE.source).test(text);
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -335,6 +339,7 @@ describe("rule-family boundary matrix", () => {
       if (!seed.ok) return;
       const token = tokensIn(seed.text)[0];
       const truncated = truncatedMarker();
+      expect(isCompleteToken(truncated)).toBe(false);
       const text = `Data Source=db.example.com;\n${"Pass" + "word="}${truncated} literal and may be truncated ${token}\n`;
       const masked = created.protectTextForModel("s", text);
       expect(masked.ok).toBe(true);

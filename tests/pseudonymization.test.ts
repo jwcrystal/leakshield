@@ -407,8 +407,29 @@ describe("cross-token findings are split, not refused", () => {
     const maskedQuoted = created.protectText("s", quoted);
     expect(maskedQuoted.ok).toBe(true);
     if (!maskedQuoted.ok) return;
+    expect(maskedQuoted.text).not.toContain("secretpw");
     expect(maskedQuoted.text).not.toContain("tail");
     expect(created.restoreText("s", maskedQuoted.text)).toEqual({ ok: true, text: quoted });
+  });
+
+  it("keeps the highest-severity category when a contained repeat is discarded", () => {
+    const rules = [
+      { description: "prefix-nda", pattern: "prefix CONFIDENTIAL", severity: "LOW" as const },
+      { description: "tail-nda", pattern: "IALxy", severity: "LOW" as const },
+    ];
+    const created = createPseudonymizer({
+      ...configWith({}, rules),
+      nda_keywords: ["CONFIDENTIAL"],
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const input = ["prefix CONFIDENTIALx", "CONFIDENTIAL", "prefix CONFIDENTIALxy"];
+    const masked = created.protectJsonForModel("s", input);
+    expect(masked.ok).toBe(true);
+    if (!masked.ok) return;
+    if (!Array.isArray(masked.value)) return;
+    const third = tokensIn(String(masked.value[2]))[0];
+    expect(third).toMatch(/^\[SGP2:NDA_KEYWORD-/);
   });
 
   it("coalesces a high-multiplicity repeat without allocating per occurrence", () => {
@@ -563,8 +584,10 @@ describe("cross-token findings are split, not refused", () => {
     expect(first.ok).toBe(true);
     if (!first.ok) return;
     const t = tokensIn(first.text)[0];
+    const before = withRule.exportSession("s");
     // One seed entry; the crossing split plus KEY2 need two more.
     expect(withRule.protectText("s", `${t} plus ${KEY2}`)).toEqual({ ok: false, reason: "entry_limit" });
+    expect(withRule.exportSession("s")).toEqual(before);
     expect(withRule.restoreText("s", t)).toEqual({ ok: true, text: KEY1 });
   });
 });

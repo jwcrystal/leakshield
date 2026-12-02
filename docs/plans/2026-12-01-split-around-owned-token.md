@@ -237,9 +237,10 @@ Verification:
 
 - `repeatOccurrences` coalesces every occurrence into a sorted set of disjoint
   intervals instead of allocating one span per occurrence; a contained
-  occurrence is dropped before allocation. The caller union-merges and splits.
-  `Transaction.crossTokenDetected` triggers one extra JSON pass seeded with the
-  first pass's detected values.
+  occurrence is dropped before allocation, but still updates the containing
+  interval's category when it outranks it (highest-severity selection). The
+  caller union-merges and splits. `Transaction.crossTokenDetected` triggers one
+  extra JSON pass seeded with the first pass's detected values.
 - `generic-secret` reads a quoted value's glued continuation with
   `[^ \t\n]*`, and the unquoted value with `[^ \t\n]{8,}` (first character not
   quote, `$`, or `*`). This keeps NBSP/VT/FF/lone CR inside the shell word,

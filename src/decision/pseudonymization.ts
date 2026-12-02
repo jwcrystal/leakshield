@@ -863,7 +863,15 @@ function coalesceOccurrence(
     else hi = mid;
   }
   const first = lo;
-  if (first < spans.length && spans[first].start <= start && spans[first].end >= end) return;
+  if (first < spans.length && spans[first].start <= start && spans[first].end >= end) {
+    // Contained: coverage does not change, but the category still competes.
+    const containing = spans[first];
+    if (SEVERITY_RANK[severity] > SEVERITY_RANK[containing.severity]) {
+      containing.type = type;
+      containing.severity = severity;
+    }
+    return;
+  }
 
   // Last span whose start is before end (exclusive).
   lo = first;

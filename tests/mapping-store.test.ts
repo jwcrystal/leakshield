@@ -21,7 +21,7 @@ import {
   type MappingStore,
 } from "../src/decision/mapping-store.js";
 import { createRequire } from "node:module";
-import { createPseudonymizer } from "../src/decision/pseudonymization.js";
+import { createPseudonymizer, PSEUDONYM_TOKEN_PREFIX_V2 } from "../src/decision/pseudonymization.js";
 
 const nodeRequire = createRequire(import.meta.url);
 import type { GuardConfig } from "../src/types.js";
@@ -736,5 +736,39 @@ describe("R3 store invariants", () => {
     expect(tombstones).toBeLessThanOrEqual(Math.max(1000, 2));
     expect(tombstones).toBe(59); // 59 evictions tombstoned, all under ceiling
     h.close();
+  });
+});
+
+describe("address/BIC persisted hydration", () => {
+  it("hydrates PII_ADDRESS and PII_BIC categories from the store", () => {
+    const addressToken = `${PSEUDONYM_TOKEN_PREFIX_V2}PII_ADDRESS-abcd-efgh-ijkl]`;
+    const bicToken = `${PSEUDONYM_TOKEN_PREFIX_V2}PII_BIC-mnop-qrst-uvwx]`;
+    const address = "台北市大安區忠孝東路四段123號";
+    const bic = "DEUTDEFF";
+    const store = makeStore("address-bic");
+    const epoch = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    store.putSession(
+      {
+        sessionId: "ses_addr",
+        epoch,
+        entries: [
+          { token: addressToken, original: address },
+          { token: bicToken, original: bic },
+        ],
+      },
+      0,
+    );
+    const loaded = store.loadSession("ses_addr");
+    store.close();
+    expect(loaded).not.toBeNull();
+
+    const ps = createPseudonymizer(baseConfig);
+    expect(ps.ok).toBe(true);
+    if (!ps.ok) return;
+    expect(ps.seedSession("s", loaded!)).toEqual({ ok: true });
+    expect(ps.restoreText("s", `addr ${addressToken} bic ${bicToken}`)).toEqual({
+      ok: true,
+      text: `addr ${address} bic ${bic}`,
+    });
   });
 });

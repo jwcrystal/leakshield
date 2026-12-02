@@ -94,6 +94,8 @@ export const FINDING_TYPES = [
   "PII_IBAN",
   "PII_IP",
   "PII_URL",
+  "PII_ADDRESS",
+  "PII_BIC",
   "ENCODED",
 ] as const;
 

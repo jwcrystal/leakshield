@@ -1,7 +1,7 @@
 # PII 偵測覆蓋與 Rehydra／gitleaks 對照：討論整理
 
 日期：2026-12-02
-狀態：討論整理；P0 已實作並通過 review（PR #166）；P1 已實作（address-tw／address-en／bic-swift），待 review；P2–P4 尚未實作
+狀態：討論整理；P0 已合併（PR #166）；P1 已合併（PR #167）；P2–P4 尚未實作
 基線：LeakShield 0.5.7
 
 ## 1. 結論
@@ -177,8 +177,8 @@
 
 ## 9. 下一步
 
-1. P0：已實作 `id-tw` checksum（`src/rules/builtin.ts`、`tests/tw-id-checksum.test.ts`、兩份 README），並通過 `openai/gpt-6.1-sol#high` review；與本文件同一個 PR（#166）。
-2. P1：已實作 `address-tw`／`address-en`／`bic-swift`；BIC 11 碼全字母需標籤；美國 EIN／駕照已加入 custom 範例。待 review。FP gate 見 §4。
+1. P0：已合併（PR #166）：`id-tw` checksum（`src/rules/builtin.ts`、`tests/tw-id-checksum.test.ts`、兩份 README），通過 `openai/gpt-6.1-sol#high` review。與本文件同一個 PR。
+2. P1：已合併（PR #167）：`address-tw`／`address-en`／`bic-swift`；BIC 11 碼全字母需標籤；美國 EIN／駕照已加入 custom 範例。FP gate 見 §4。
 3. P2／P3：日期與 label-gated 地址維持 custom；不預設開。
 4. P4：P1 完成後再做 NER spike，不進正式程式碼。
 5. Proxy：先不做；library 維持 `leakshield/core` 的 experimental 狀態。

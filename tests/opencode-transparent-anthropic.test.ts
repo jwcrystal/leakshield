@@ -415,6 +415,34 @@ describe("anthropic attachments allow: wire image format", () => {
     );
   });
 
+  it("allow masks a document-typed tool argument instead of treating it as an attachment", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const email = ["analyst", "@", "example.com"].join("");
+    const body = {
+      model: "claude-test",
+      max_tokens: 16,
+      tools: [{ name: "write", input_schema: { type: "object" } }],
+      messages: [
+        { role: "user", content: [{ type: "text", text: "do it" }] },
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "tool-1",
+              name: "write",
+              input: { type: "document", note: `contact ${email}` },
+            },
+          ],
+        },
+      ],
+    };
+    const { wireBody } = await wire(hook, body);
+    const serialized = JSON.stringify(wireBody);
+    expect(serialized).not.toContain(email);
+    expect(serialized).toMatch(TOKEN_RE);
+  });
+
   it("block refuses an image inside a tool_result with the same hint", async () => {
     const { hook } = await arm(baseConfig, "block");
     const body = {

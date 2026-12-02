@@ -141,7 +141,7 @@ Host-specific, and not a contract difference:
 
 ## Attachments
 
-Media, image and file parts are binary content the masker cannot scan. The default policy, `block`, refuses a provider request that carries one. Set `LEAKSHIELD_PI_ATTACHMENTS=allow` to send attachments through **unscanned** — an explicit decision that you vouch for their content. An invalid value makes the extension throw while pi loads it.
+Media, image and file parts are binary content the masker cannot scan. The default policy, `block`, refuses a provider request that carries one. Set `LEAKSHIELD_PI_ATTACHMENTS=allow` to send attachments through **unscanned** — an explicit decision that you vouch for their content. An invalid value makes the extension throw while pi loads it. The extension reads the variable when it installs the guard, so change it and restart pi; reloading the extension alone keeps the original policy.
 
 | Variable | Default | Meaning |
 |---|---|---|

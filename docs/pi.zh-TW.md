@@ -141,7 +141,7 @@ pi 保留自己的憑證與設定。extension 跑在 pi 行程內，所以不像
 
 ## 附件
 
-media、image、file part 是遮罩器無法掃描的二進位內容。預設政策 `block` 會拒絕帶有這類 part 的 provider 請求。設 `LEAKSHIELD_PI_ATTACHMENTS=allow` 可讓附件**未經掃描**送出——這是明確的決定，代表你為附件內容作保。設定值不合法時 extension 會在 pi 載入階段拋錯。
+media、image、file part 是遮罩器無法掃描的二進位內容。預設政策 `block` 會拒絕帶有這類 part 的 provider 請求。設 `LEAKSHIELD_PI_ATTACHMENTS=allow` 可讓附件**未經掃描**送出——這是明確的決定，代表你為附件內容作保。設定值不合法時 extension 會在 pi 載入階段拋錯。extension 在安裝 guard 時讀取這個變數，改了之後要重啟 pi；只重新載入 extension 會沿用原本的政策。
 
 | 變數 | 預設 | 意義 |
 |---|---|---|

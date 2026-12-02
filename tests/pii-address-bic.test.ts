@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { redactText, scanText } from "../src/scanner/engine.js";
+import { createPseudonymizer, PSEUDONYM_TOKEN_PREFIX_V2 } from "../src/decision/pseudonymization.js";
+import { createTransparentSessionGuard } from "../src/adapters/opencode/transparent.js";
 import type { GuardConfig } from "../src/types.js";
 
 const config: GuardConfig = {
@@ -37,8 +39,16 @@ describe("address-tw（opt-in）", () => {
     "新竹縣竹北市光明六路10號",
     "高雄市苓雅區四維三路2號",
     "106台北市大安區忠孝東路四段123號",
+    "台北市大安區忠孝東路四段123號之1",
   ])("完整地址會命中：%s", (text) => {
     expect(types(text)).toContain("PII_ADDRESS");
+  });
+
+  it("號之N 的尾段也會被整段遮罩", () => {
+    const text = "台北市大安區忠孝東路四段123號之1";
+    const finding = findings(text).find((item) => item.type === "PII_ADDRESS");
+    expect(finding?.match_text).toBe(text);
+    expect(redactText(text, config).redacted).toBe("[REDACTED_PII_ADDRESS]");
   });
 
   it.each([
@@ -64,6 +74,8 @@ describe("address-en（opt-in）", () => {
     "10 Downing Street",
     "1 Macquarie Street",
     "221B Baker Street",
+    "350 5th Avenue",
+    "42 W 22nd Street",
   ])("完整英文街道地址會命中：%s", (text) => {
     expect(types(text)).toContain("PII_ADDRESS");
   });
@@ -110,6 +122,8 @@ describe("bic-swift（opt-in）", () => {
     "PLACEHOLDER",
     "DEUTDEFFXXX",
     "SWIFT: DEUTDEFF5",
+    "NOTBIC: PLACEHOLDER",
+    "NOTSWIFT: DEUTDEFF",
   ])("未標示 8 碼、國碼錯誤或形狀不符不會命中：%s", (text) => {
     expect(types(text)).not.toContain("PII_BIC");
   });
@@ -121,20 +135,97 @@ describe("bic-swift（opt-in）", () => {
   });
 });
 
+describe("runtime pseudonymization（opt-in 規則）", () => {
+  it("address／BIC 可以還原", () => {
+    const ps = createPseudonymizer(config);
+    expect(ps.ok).toBe(true);
+    if (!ps.ok) return;
+    const text = "addr 台北市大安區忠孝東路四段123號 SWIFT: DEUTDEFF";
+    const protectedText = ps.protectText("addr-roundtrip", text);
+    expect(protectedText.ok).toBe(true);
+    if (!protectedText.ok) return;
+    expect(protectedText.text).toContain(`${PSEUDONYM_TOKEN_PREFIX_V2}PII_ADDRESS-`);
+    expect(protectedText.text).toContain(`${PSEUDONYM_TOKEN_PREFIX_V2}PII_BIC-`);
+    expect(ps.restoreText("addr-roundtrip", protectedText.text)).toEqual({ ok: true, text });
+  });
+
+  it("HIGH secret 類別優先於 address", () => {
+    const ps = createPseudonymizer(config);
+    expect(ps.ok).toBe(true);
+    if (!ps.ok) return;
+    const key = `sk-${"a".repeat(32)}`;
+    const text = `10 ${key} Street`;
+    const protectedText = ps.protectText("addr-secret", text);
+    expect(protectedText.ok).toBe(true);
+    if (!protectedText.ok) return;
+    expect(protectedText.text).toContain(`${PSEUDONYM_TOKEN_PREFIX_V2}API_KEY-`);
+    expect(protectedText.text).not.toContain(`${PSEUDONYM_TOKEN_PREFIX_V2}PII_ADDRESS-`);
+    expect(ps.restoreText("addr-secret", protectedText.text)).toEqual({ ok: true, text });
+  });
+});
+
+async function wireGuard() {
+  const hooks = new Map<string, (event: unknown) => unknown>();
+  const hookFor = (domain: string) => async (name: string, callback: unknown) => {
+    hooks.set(`${domain}:${name}`, callback as (event: unknown) => unknown);
+    return { dispose: async () => undefined };
+  };
+  const guard = createTransparentSessionGuard(config, "block");
+  await guard.setup({
+    session: { hook: hookFor("session") },
+    aisdk: { hook: hookFor("aisdk") },
+    tool: { hook: hookFor("tool") },
+  } as never);
+  const hook = (name: string) => {
+    const hit = hooks.get(name);
+    if (!hit) throw new Error(`missing hook ${name}`);
+    return async (event: unknown) => hit(event);
+  };
+  return { guard, hook };
+}
+
+describe("provider boundary", () => {
+  it("Chat Completions body 只看到 token", async () => {
+    const { guard, hook } = await wireGuard();
+    const request = new Request("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "gpt-4",
+        messages: [{ role: "user", content: "住址：台北市大安區忠孝東路四段123號 SWIFT: DEUTDEFF" }],
+      }),
+    });
+    const event = { sessionID: "wire-address-bic", kind: "primary", request };
+    await hook("session:http.request")(event);
+    const body = await (event.request as Request).clone().text();
+    expect(body).toContain(`${PSEUDONYM_TOKEN_PREFIX_V2}PII_ADDRESS-`);
+    expect(body).toContain(`${PSEUDONYM_TOKEN_PREFIX_V2}PII_BIC-`);
+    expect(body).not.toContain("忠孝東路");
+    expect(body).not.toContain("DEUTDEFF");
+    await guard.dispose();
+  });
+});
+
 describe("repo corpus", () => {
-  function files(dir: string): string[] {
+  function files(dir: string, ext: string): string[] {
     return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
       const path = join(dir, entry.name);
-      if (entry.isDirectory()) return files(path);
-      return entry.isFile() && entry.name.endsWith(".ts") ? [path] : [];
+      if (entry.isDirectory()) return files(path, ext);
+      return entry.isFile() && entry.name.endsWith(ext) ? [path] : [];
     });
   }
 
   it("src／docs／config／README 沒有未解釋的 address/BIC 命中", () => {
+    const srcFiles = files(join(process.cwd(), "src"), ".ts");
+    const docFiles = files(join(process.cwd(), "docs"), ".md");
+    const configFiles = files(join(process.cwd(), "config"), ".yaml");
+    expect(srcFiles.length).toBeGreaterThan(50);
+    expect(docFiles.length).toBeGreaterThan(50);
+    expect(configFiles.length).toBeGreaterThan(0);
     const targets = [
-      ...files(join(process.cwd(), "src")),
-      ...files(join(process.cwd(), "docs")).filter((file) => file.endsWith(".md")),
-      ...files(join(process.cwd(), "config")).filter((file) => file.endsWith(".yaml")),
+      ...srcFiles,
+      ...docFiles,
+      ...configFiles,
       join(process.cwd(), "README.md"),
       join(process.cwd(), "README.zh-TW.md"),
     ];

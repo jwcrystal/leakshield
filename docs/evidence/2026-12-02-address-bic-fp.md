@@ -2,7 +2,7 @@
 
 日期：2026-12-02
 範圍：`address-tw`、`address-en`、`bic-swift`（皆為 opt-in builtin）
-測試：`tests/pii-address-bic.test.ts`（39 tests）；全套 81 files／2181 tests
+測試：`tests/pii-address-bic.test.ts`（48 tests）；全套 81 files／2191 tests
 
 ## 方法
 
@@ -29,6 +29,14 @@
    修法：移除容易被一般英文吃掉的後綴（`Green`、`Park`、`Hill`、`Rise`、`Walk`、`Way`、`Row`、`Close`、`Square`、`Grove`、`Gardens`、`Mews`）。
 3. **`55 Broadway` 不是正樣本。**
    `Broadway` 是街道名，不是後綴；不應為了它放寬規則。
+
+## 第二輪 review 修正（2026-12-02）
+
+- 台灣地址 `123號之1` 的尾段原本留在明文；pattern 已收進 `之N`，測試改為斷言完整 match span。
+- repo corpus gate 的檔案列舉只回傳 `.ts`，導致 docs／config 的過濾永遠為空；已改成每個 root 指定副檔名，並斷言 src > 50、docs > 50、config > 0。
+- BIC label 的 regex 少了開頭 `\b`，`NOTBIC: PLACEHOLDER` 會誤命中；已加邊界與 negative controls。
+- 英文地址支援 ordinal street names（`350 5th Avenue`、`42 W 22nd Street`）。
+- 補 runtime acceptance：pseudonymization round-trip、HIGH secret category precedence、persisted hydration、Chat Completions provider body。
 
 ## 已知限制
 

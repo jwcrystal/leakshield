@@ -120,24 +120,25 @@ function twIdValid(raw: string): boolean {
 const TW_ADDRESS_COUNTY =
   "(?:(?:臺|台)北市|(?:臺|台)中市|(?:臺|台)南市|(?:臺|台)東縣|新北市|桃園市|高雄市|基隆市|新竹市|新竹縣|嘉義市|嘉義縣|苗栗縣|彰化縣|南投縣|雲林縣|屏東縣|宜蘭縣|花蓮縣|澎湖縣|金門縣|連江縣)";
 const TW_ADDRESS_PATTERN = new RegExp(
-  `(?<!\\d)(?:\\d{3}(?:-?\\d{3})?[ \\t]?)?${TW_ADDRESS_COUNTY}[\\u4e00-\\u9fff]{1,4}(?:區|鄉|鎮|市)[^\\n，,。;；]{1,30}?(?:路|街|大道)[^\\n，,。;；]{0,20}?\\d{1,4}(?:之\\d{1,3})?號(?:\\d{1,3}樓(?:之\\d{1,3})?)?`,
+  `(?<!\\d)(?:\\d{3}(?:-?\\d{3})?[ \\t]?)?${TW_ADDRESS_COUNTY}[\\u4e00-\\u9fff]{1,4}(?:區|鄉|鎮|市)[^\\n，,。;；]{1,30}?(?:路|街|大道)[^\\n，,。;；]{0,20}?\\d{1,4}(?:之\\d{1,3})?號(?:之\\d{1,3})?(?:\\d{1,3}樓(?:之\\d{1,3})?)?`,
   "g",
 );
 
 /** 英文街道地址：門牌＋1–6 個字＋街道後綴。opt-in；不涵蓋德語、日式區塊番地或中文地址。 */
 const EN_STREET_SUFFIX =
   "Road|Rd|Street|St|Avenue|Ave|Lane|Ln|Drive|Dr|Court|Ct|Crescent|Place|Pl|Terrace|Boulevard|Blvd|Highway|Hwy|Parkway|Pkwy|Circle|Cir|Trail|Trl|Plaza|Alley|Path";
+const EN_ADDRESS_WORD = "(?:[\\p{L}][\\p{L}.'’\\-]*|\\d{1,3}(?:st|nd|rd|th))";
 const EN_ADDRESS_PATTERN = new RegExp(
-  `\\b\\d{1,5}[a-z]?(?:[-/]\\d{1,5}[a-z]?)?(?:[ \\t]+[\\p{L}][\\p{L}.'’\\-]*){1,6}[ \\t]+(?:${EN_STREET_SUFFIX})\\b`,
+  `\\b\\d{1,5}[a-z]?(?:[-/]\\d{1,5}[a-z]?)?(?:[ \\t]+${EN_ADDRESS_WORD}){1,6}[ \\t]+(?:${EN_STREET_SUFFIX})\\b`,
   "giu",
 );
 
 /**
  * BIC/SWIFT：4 碼銀行＋2 碼國碼＋2 碼地區，可再加 3 碼分行。沒有 checksum，
- * 所以 8 碼形式要求 `SWIFT`／`BIC` 標籤；11 碼多了分行碼，可以直接收。
+ * 所以 8 碼形式要求 `SWIFT`／`BIC` 標籤；11 碼有數字可直接收，全字母仍需標籤。
  */
 const BIC_PATTERN = /\b[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}(?:[A-Z0-9]{3})?\b/g;
-const BIC_LABEL_PATTERN = /(?:SWIFT|BIC|Bank Identifier Code)\b(?:[^A-Za-z0-9]{0,4}code)?[^A-Za-z0-9]{0,8}$/i;
+const BIC_LABEL_PATTERN = /\b(?:SWIFT|BIC|Bank Identifier Code)\b(?:[^A-Za-z0-9]{0,4}code)?[^A-Za-z0-9]{0,8}$/i;
 
 function bicValid(raw: string, context: { text: string; index: number }): boolean {
   if (!ISO_3166_ALPHA2.has(raw.slice(4, 6))) return false;
@@ -649,8 +650,8 @@ export const BUILTIN_RULES: Rule[] = [
     type: "PII_BIC",
     severity: "MEDIUM",
     description: "BIC/SWIFT 銀行識別碼",
-    // Opt-in：8 碼形式要求 SWIFT／BIC 標籤；11 碼可裸。兩者都驗 ISO 3166 國碼。
-    // 要開啟：settings.rule_overrides["bic-swift"]: true
+    // Opt-in：8 碼形式要求 SWIFT／BIC 標籤；11 碼有數字可裸，全字母需標籤。
+    // 兩者都驗 ISO 3166 國碼。要開啟：settings.rule_overrides["bic-swift"]: true
     optIn: true,
     pattern: BIC_PATTERN,
     validate: bicValid,

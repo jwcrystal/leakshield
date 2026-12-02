@@ -585,6 +585,15 @@ export function withOpaqueAttachments<T extends Record<string, unknown>>(
     }
   };
   restore(result);
+  // Callers compare the protected result with the pre-protection input to
+  // decide whether the live event can be published in place. Restore the
+  // input too, or a plan attachment (a class instance with methods) would
+  // look structurally different and the field would be replaced by its plain
+  // JSON projection.
+  if (result !== body) {
+    restoreIndex = 0;
+    restore(body);
+  }
   if (restoreIndex !== originals.length) throw new Error(MASK_FAILURE);
   return result;
 }

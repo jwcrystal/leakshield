@@ -143,6 +143,9 @@ class HostMedia {
   constructor(data: string) {
     this.source = { type: "base64", data };
   }
+  inline(): string {
+    return this.source.data;
+  }
   toJSON(): { source: { type: string; data: string } } {
     return { source: this.source };
   }
@@ -545,9 +548,10 @@ describe("transparent outbound request snapshots", () => {
   it("allow passes a host media part through unscanned", async () => {
     const { hook } = await arm(baseConfig, "allow");
     const event = requestEvent();
+    const media = new HostMedia("aGVsbG8=");
     (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[0].content.push({
       type: "media",
-      media: new HostMedia("aGVsbG8="),
+      media,
     });
 
     await expect(hook("session:context")(event)).resolves.toBeUndefined();
@@ -555,6 +559,17 @@ describe("transparent outbound request snapshots", () => {
     expect(serialized).toContain("aGVsbG8=");
     expect(serialized).toContain("allowed through unscanned");
     expect(serialized).toMatch(TOKEN_RE);
+
+    // The live event must keep the host instance: OpenCode's protocol
+    // serializer calls its methods, and replacing messages with the plain
+    // projection would drop them.
+    const liveContent = (
+      event.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>
+    ).find((message) => message.content.some((part) => part.type === "media"))!.content;
+    const livePart = liveContent.find((part) => part.type === "media");
+    expect(livePart).toBeDefined();
+    expect(livePart!.media).toBe(media);
+    expect((livePart!.media as HostMedia).inline()).toBe("aGVsbG8=");
   });
 
   it("still refuses a toJSON-bearing host object outside an attachment part", async () => {

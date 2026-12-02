@@ -27,10 +27,11 @@
  *   succeeds. Failed restores never mutate anything; inputs are never mutated.
  * - Issued tokens are validated FIRST, as a unit: their spans are exempt
  *   (interior findings included, before overlap checks) on input and output,
- *   crossing matches still fail, and token epochs are never decoded as user
- *   content — decoding runs only over separate non-token segments, while
- *   the decoder's URL-context windows crossing a token retain that token's
- *   fragment verbatim and decode only the surrounding pieces.
+ *   and a crossing match is split at the token boundary — the token stays
+ *   whole and the fragments around it are masked. Token epochs are never
+ *   decoded as user content — decoding runs only over separate non-token
+ *   segments, while the decoder's URL-context windows crossing a token retain
+ *   that token's fragment verbatim and decode only the surrounding pieces.
  * - Failures carry ONLY a static reason string: no originals, findings,
  *   previews, exception messages, partial output, or blocked-content notices.
  *
@@ -841,28 +842,91 @@ function splitAroundOwnedTokens(span: FindingSpan, tokens: readonly Span[], text
 }
 
 /**
+ * Add one occurrence to a sorted, disjoint interval set, coalescing overlaps.
+ * A contained occurrence adds no coverage and is dropped without allocating;
+ * an occurrence that extends or bridges intervals is merged into one span.
+ */
+function coalesceOccurrence(
+  spans: FindingSpan[],
+  start: number,
+  end: number,
+  type: FindingType,
+  severity: Finding["severity"],
+  text: string,
+): void {
+  // First span whose end is after start.
+  let lo = 0;
+  let hi = spans.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (spans[mid].end <= start) lo = mid + 1;
+    else hi = mid;
+  }
+  const first = lo;
+  if (first < spans.length && spans[first].start <= start && spans[first].end >= end) return;
+
+  // Last span whose start is before end (exclusive).
+  lo = first;
+  hi = spans.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (spans[mid].start < end) lo = mid + 1;
+    else hi = mid;
+  }
+  const last = lo;
+  if (first === last) {
+    spans.splice(first, 0, { start, end, value: text.slice(start, end), type, severity });
+    return;
+  }
+
+  let mergedStart = start;
+  let mergedEnd = end;
+  let mergedType = type;
+  let mergedSeverity = severity;
+  for (let i = first; i < last; i += 1) {
+    const span = spans[i];
+    mergedStart = Math.min(mergedStart, span.start);
+    mergedEnd = Math.max(mergedEnd, span.end);
+    if (SEVERITY_RANK[span.severity] > SEVERITY_RANK[mergedSeverity]) {
+      mergedType = span.type;
+      mergedSeverity = span.severity;
+    }
+  }
+  spans.splice(first, last - first, {
+    start: mergedStart,
+    end: mergedEnd,
+    value: text.slice(mergedStart, mergedEnd),
+    type: mergedType,
+    severity: mergedSeverity,
+  });
+}
+
+/**
  * Every occurrence of every detected value that the rules did not report
  * (#52). Rules depend on context, so the same characters can be a finding in
- * one place and not another. Every occurrence is returned, including ones that
+ * one place and not another. Every occurrence is offered, including ones that
  * overlap a finding, an owned token or a preserved marker: the caller
  * union-merges them with the findings and splits the merged span around owned
- * tokens. Skipping an overlapping occurrence here would let another finding's
- * substitution break the full spelling and hide an unmasked tail.
+ * tokens. Occurrences are coalesced into disjoint intervals as they arrive, so
+ * a high-multiplicity overlap (many values over the same text) adds coverage
+ * instead of allocating one span per occurrence. Skipping an overlapping
+ * occurrence would let another finding's substitution break the full spelling
+ * and hide an unmasked tail.
  */
 function repeatOccurrences(
   text: string,
   categories: Transaction["detectedValues"],
   search: ValueSearch,
 ): FindingSpan[] {
-  const repeats: FindingSpan[] = [];
+  const spans: FindingSpan[] = [];
   search.visitOccurrences(text, (start, end, value) => {
     const category = categories.get(value);
     if (category === undefined) return false;
-    repeats.push({ start, end, value, ...category });
-    // Visit every occurrence; overlaps are union-merged by the caller.
+    coalesceOccurrence(spans, start, end, category.type, category.severity, text);
+    // Visit every occurrence; contained ones are dropped by the coalescer.
     return false;
   });
-  return repeats;
+  return spans;
 }
 
 /**

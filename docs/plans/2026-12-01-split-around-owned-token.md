@@ -67,14 +67,14 @@ for each actionable span:
 - `detectedValues` / `detectedOriginals` keep the full source spelling of the
   finding, not the fragments. That keeps repeat detection and the independent
   absence check working across strings.
-- Repeat occurrences are collected before this split, without blocking on
-  actionable spans or owned tokens: `repeatOccurrences` must not skip an
-  occurrence merely because it intersects another finding or a token. After
-  collection, union-merge repeats with actionable spans (the same sort + union
-  + severity arbitration as the finding merge), extend any span that touches a
-  preserved marker to the whole marker, and only then split around owned
-  tokens. A repeat that partially intersects another finding must be covered as
-  part of the merged span; skipping it would let the other finding's
+- Repeat occurrences are coalesced into disjoint intervals as they arrive,
+  without blocking on actionable spans or owned tokens: a contained occurrence
+  adds no coverage and is dropped without allocating. After collection,
+  union-merge the coalesced intervals with actionable spans (the same sort +
+  union + severity arbitration as the finding merge), extend any span that
+  touches a preserved marker to the whole marker, and only then split around
+  owned tokens. A repeat that partially intersects another finding must be
+  covered as part of the merged span; skipping it would let the other finding's
   substitution break the full spelling and hide an unmasked tail.
 - A JSON walk retries once when a crossing finding is detected: a string
   visited before the one that detected the value would otherwise split the
@@ -200,6 +200,11 @@ Unit tests in `tests/pseudonymization.test.ts` (extend the #154 block):
 - Replacement metacharacters in the surrounding text (`$&`, `$'`, backtick).
 - SGP1 and SGP2.
 - ASCII `...` and Unicode `…` truncated literals.
+- Semicolon-containing unquoted values (`password=abc;defghijk`,
+  `password=abcdefgh;secondpart`) are masked whole; a quoted value with a glued
+  tail is masked whole.
+- High-multiplicity repeat: a custom `^a+$` rule over `a`-runs 8..71 followed by
+  a 50k `a` string; the coalescer keeps output bounded and restoration exact.
 - Budgets: many fragments / entry limit; no expansion.
 
 Replay test:
@@ -230,13 +235,18 @@ Verification:
 
 ## Implementation notes
 
-- `repeatOccurrences` now returns every occurrence instead of skipping
-  overlaps; the caller union-merges and splits. `Transaction.crossTokenDetected`
-  triggers one extra JSON pass seeded with the first pass's detected values.
+- `repeatOccurrences` coalesces every occurrence into a sorted set of disjoint
+  intervals instead of allocating one span per occurrence; a contained
+  occurrence is dropped before allocation. The caller union-merges and splits.
+  `Transaction.crossTokenDetected` triggers one extra JSON pass seeded with the
+  first pass's detected values.
 - `generic-secret` reads a quoted value's glued continuation with
-  `[^ \t\n;]*`, and the unquoted value with `[^ \t\n;]{8,}` (first character not
-  quote, `$`, `*`, or `;`). This keeps NBSP/VT/FF/lone CR inside the shell word
-  and masks a tail after a closing quote instead of leaving it visible.
+  `[^ \t\n]*`, and the unquoted value with `[^ \t\n]{8,}` (first character not
+  quote, `$`, or `*`). This keeps NBSP/VT/FF/lone CR inside the shell word,
+  keeps `;` inside dotenv/YAML values (it is not a universal delimiter), and
+  masks a tail after a closing quote instead of leaving it visible. A trailing
+  `;` on an issued placeholder is stripped by `isIssuedPlaceholderValue` before
+  the exact check.
 - Verification coverage uses new `coveredByUnion` in `value-search.ts` and
   `ValueSearch.everyOccurrenceCoveredByUnion`; `containedInAnySpan` and the
   existing `everyOccurrenceCovered` contract are untouched.

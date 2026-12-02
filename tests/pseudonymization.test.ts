@@ -391,6 +391,41 @@ describe("cross-token findings are split, not refused", () => {
     });
   });
 
+  it("masks a semicolon-containing unquoted value whole", () => {
+    const created = createPseudonymizer(configWith({}));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    for (const text of ["password=abc;defghijk", "password=abcdefgh;secondpart"]) {
+      const masked = created.protectText("s", text);
+      expect(masked.ok).toBe(true);
+      if (!masked.ok) return;
+      expect(masked.text).not.toContain("defghijk");
+      expect(masked.text).not.toContain("secondpart");
+      expect(created.restoreText("s", masked.text)).toEqual({ ok: true, text });
+    }
+    const quoted = "password=\"secretpw\"tail";
+    const maskedQuoted = created.protectText("s", quoted);
+    expect(maskedQuoted.ok).toBe(true);
+    if (!maskedQuoted.ok) return;
+    expect(maskedQuoted.text).not.toContain("tail");
+    expect(created.restoreText("s", maskedQuoted.text)).toEqual({ ok: true, text: quoted });
+  });
+
+  it("coalesces a high-multiplicity repeat without allocating per occurrence", () => {
+    const created = createPseudonymizer(
+      configWith({}, [{ description: "all-a", pattern: "^a+$", severity: "HIGH" as const }]),
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const shared = Array.from({ length: 64 }, (_, index) => "a".repeat(8 + index));
+    const input = { values: [...shared, "a".repeat(50_000)] };
+    const masked = created.protectJsonForModel("s", input);
+    expect(masked.ok).toBe(true);
+    if (!masked.ok) return;
+    expect(JSON.stringify(masked.value).length).toBeLessThan(10_000);
+    expect(created.restoreJson("s", masked.value)).toEqual({ ok: true, value: input });
+  });
+
   it("unions a repeat that only partially intersects another finding", () => {
     const secret = "hunter2-verysecret";
     const rules = [
@@ -462,6 +497,75 @@ describe("cross-token findings are split, not refused", () => {
     expect(masked.text).toContain(t2);
     expect(masked.text).not.toContain("]x[");
     expect(tokensIn(masked.text)).toHaveLength(3);
+  });
+
+  it("splits a finding that starts outside a token and ends at its opening bracket", () => {
+    const created = createPseudonymizer(
+      configWith({}, [{ description: "left-crossing", pattern: "Q\\[", severity: "LOW" as const }]),
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const first = created.protectText("s", KEY1);
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    const t = tokensIn(first.text)[0];
+    const masked = created.protectText("s", `Q${t}`);
+    expect(masked.ok).toBe(true);
+    if (!masked.ok) return;
+    expect(masked.text).toContain(t);
+    expect(masked.text).not.toContain("Q");
+    expect(created.restoreText("s", masked.text)).toEqual({ ok: true, text: `Q${KEY1}` });
+  });
+
+  it("splits a crossing finding around a seeded SGP1 token", () => {
+    const created = createPseudonymizer(
+      configWith({}, [{ description: "crossing", pattern: "\\] plus", severity: "LOW" as const }]),
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const sgp1 = `[SGP1:${"ab".repeat(16)}-00000001]`;
+    const seeded = created.seedSession("s", {
+      epoch: "cd".repeat(16),
+      entries: [{ token: sgp1, original: "hunter2-verysecret" }],
+    });
+    expect(seeded.ok).toBe(true);
+    if (!seeded.ok) return;
+    const masked = created.protectText("s", `${sgp1} plus ${KEY2}`);
+    expect(masked.ok).toBe(true);
+    if (!masked.ok) return;
+    expect(masked.text).toContain(sgp1);
+    expect(created.restoreText("s", masked.text)).toEqual({
+      ok: true,
+      text: `hunter2-verysecret plus ${KEY2}`,
+    });
+  });
+
+  it("masks a preserved marker touching a finding without replacement metacharacters", () => {
+    const created = createPseudonymizer(
+      configWith({}, [{ description: "marker-tail", pattern: "\\]xy", severity: "HIGH" as const }]),
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const text = `$& ${FOREIGN_TOKEN}xy $'`;
+    const masked = created.protectTextForModel("s", text);
+    expect(masked.ok).toBe(true);
+    if (!masked.ok) return;
+    expect(masked.text).not.toContain(FOREIGN_TOKEN);
+    expect(created.restoreTextForDisplay("s", masked.text)).toEqual({ ok: true, text });
+  });
+
+  it("rolls back when a split fragment exceeds the session entry limit", () => {
+    const crossingRule = { description: "crossing", pattern: "\\] plus", severity: "LOW" as const };
+    const withRule = createPseudonymizer(configWith({}, [crossingRule]), { maxEntriesPerSession: 2 });
+    expect(withRule.ok).toBe(true);
+    if (!withRule.ok) return;
+    const first = withRule.protectText("s", KEY1);
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    const t = tokensIn(first.text)[0];
+    // One seed entry; the crossing split plus KEY2 need two more.
+    expect(withRule.protectText("s", `${t} plus ${KEY2}`)).toEqual({ ok: false, reason: "entry_limit" });
+    expect(withRule.restoreText("s", t)).toEqual({ ok: true, text: KEY1 });
   });
 });
 

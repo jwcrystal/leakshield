@@ -4,6 +4,10 @@ All notable changes are listed here.
 
 ## Unreleased
 
+### Fixed
+
+- A model request whose finding crossed an already-issued placeholder no longer refuses with `token_overlap`. The finding is split at the placeholder boundaries: the placeholder stays whole and the surrounding fragments are masked, so compaction and drain replay complete without exposing the non-token parts. The generic secret/password rule also treats a quoted value's glued shell-word continuation, and the whitespace characters a shell keeps in the word (NBSP, VT, FF, lone CR), as part of the same value, so a tail after the closing quote is masked rather than left visible. A JSON walk retries once when a crossing finding is detected, so a repeat in an earlier string is masked in traversal order too. ([#157](https://github.com/jwcrystal/leakshield/issues/157))
+
 ## 0.5.5 — 2026-12-01
 
 ### Fixed

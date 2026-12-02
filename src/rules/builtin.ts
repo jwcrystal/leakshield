@@ -320,8 +320,11 @@ export const BUILTIN_RULES: Rule[] = [
     description: "Generic Secret / Password 賦值",
     // 同時涵蓋有引號（YAML/JSON）與無引號（.env）寫法
     // (?!\$\{) 排除環境變數參照 ${VAR}；(?!\*) 排除遮罩值 ********
+    // 值只由 space/tab/LF/`;` 結束；NBSP、VT、FF、lone CR 在 shell 裡仍屬同一個
+    // 字，`\S` 會在這些字元停下而留下尾巴。引號值後沒有空白時 shell 也會把尾巴
+    // 接成同一個字（`"pw"tail`），所以兩個分支都用 `[^ \t\n;]` 收完整個字。
     pattern:
-      /(?:password|passwd|secret|private_key|client_secret)\s*[:=]\s*(?:['"](?!\$\{)[^'"]{8,}['"]|(?!['"\$\*])\S{8,})/gi,
+      /(?:password|passwd|secret|private_key|client_secret)\s*[:=]\s*(?:['"](?!\$\{)[^'"]{8,}['"][^ \t\n;]*|(?!['"$\*;])[^ \t\n;]{8,})/gi,
     // 無引號值若是程式碼表達式（process.env.X、z.string()、config.secret）不算機密（#49）；
     // 值「整個」是已發出的 placeholder 時才是已遮罩內容；混入其他文字仍要偵測（可能跨 token 而拒絕）。
     validate: (match, context) =>

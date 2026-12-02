@@ -46,7 +46,7 @@ import { decodedFindingsAttributable, locateEncodedRuns, scanTextWithDecoding } 
 import { scanTextInternal, type ScanOptions } from "../scanner/engine.js";
 import type { Finding, FindingType, GuardConfig, ScanResult } from "../types.js";
 import { FINDING_TYPES } from "../types.js";
-import { createValueSearch, type ValueSearch } from "./value-search.js";
+import { coveredByUnion, createValueSearch, type ValueSearch } from "./value-search.js";
 
 // ─── Public result types ─────────────────────────────────────────────────────
 
@@ -359,6 +359,12 @@ interface Transaction {
   valuesSearch?: ValueSearch;
   originalsSearch?: ValueSearch;
   outputStrings: string[];
+  /**
+   * A finding crossed an owned token in this pass. A JSON walk that meets
+   * such a value after the string that detected it can leave an unmasked tail;
+   * one retry seeded with `detectedValues` lets every string see it.
+   */
+  crossTokenDetected: boolean;
 }
 
 // ─── Token occurrence scanning ───────────────────────────────────────────────
@@ -748,41 +754,113 @@ function validateFindingSpans(
 }
 
 /**
- * Other occurrences of detected values that the rules did not report (#52).
- * Most rules depend on context — `\b` boundaries, validators that look at
- * neighbours — so the same characters can be a finding in one place and not
- * in another (`1318289051000.1` vs `1318289051000n`). The absence check below
- * would then refuse the whole string. Masking those occurrences with the same
- * token masks strictly more, so they are added here instead. An occurrence
- * that overlaps a finding, a validated token or a preserved marker is left
- * alone and still fails the absence check.
+ * Extend a finding to the whole preserved (unregistered) marker it touches.
+ * The marker is masked as one unit, never nested.
+ */
+function extendToPreservedMarkers(span: FindingSpan, markers: readonly Span[], text: string): FindingSpan {
+  let bounds = span;
+  for (const marker of markers) {
+    if (spansOverlap(span, marker)) {
+      bounds = {
+        start: Math.min(bounds.start, marker.start),
+        end: Math.max(bounds.end, marker.end),
+        value: text.slice(Math.min(span.start, marker.start), Math.max(span.end, marker.end)),
+        type: span.type,
+        severity: span.severity,
+      };
+    }
+  }
+  return bounds;
+}
+
+/** Sort and union-merge findings, carrying the higher-severity category forward. */
+function mergeFindingSpans(spans: readonly FindingSpan[], text: string): FindingSpan[] {
+  const sorted = [...spans].sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged: FindingSpan[] = [];
+  for (const bounds of sorted) {
+    const last = merged[merged.length - 1];
+    if (last !== undefined && bounds.start < last.end) {
+      const outranks = SEVERITY_RANK[bounds.severity] > SEVERITY_RANK[last.severity];
+      if (bounds.end > last.end) {
+        merged[merged.length - 1] = {
+          start: last.start,
+          end: bounds.end,
+          value: text.slice(last.start, bounds.end),
+          type: outranks ? bounds.type : last.type,
+          severity: outranks ? bounds.severity : last.severity,
+        };
+      } else if (outranks) {
+        merged[merged.length - 1] = {
+          ...last,
+          type: bounds.type,
+          severity: bounds.severity,
+        };
+      }
+      continue;
+    }
+    merged.push({ ...bounds });
+  }
+  return merged;
+}
+
+/**
+ * Split a finding at owned-token boundaries. The token's interior is already
+ * pseudonymized and stays whole; fragments outside it keep the finding's
+ * category and severity. A token that only partially overlaps the finding is
+ * also kept whole: the part of the finding inside it is not plaintext.
+ */
+function splitAroundOwnedTokens(span: FindingSpan, tokens: readonly Span[], text: string): FindingSpan[] {
+  const fragments: FindingSpan[] = [];
+  let cursor = span.start;
+  for (const token of tokens) {
+    if (token.end <= span.start) continue;
+    if (token.start >= span.end) break;
+    if (token.start > cursor) {
+      const end = Math.min(token.start, span.end);
+      fragments.push({
+        start: cursor,
+        end,
+        value: text.slice(cursor, end),
+        type: span.type,
+        severity: span.severity,
+      });
+    }
+    cursor = Math.max(cursor, token.end);
+    if (cursor >= span.end) break;
+  }
+  if (cursor < span.end) {
+    fragments.push({
+      start: cursor,
+      end: span.end,
+      value: text.slice(cursor, span.end),
+      type: span.type,
+      severity: span.severity,
+    });
+  }
+  return fragments;
+}
+
+/**
+ * Every occurrence of every detected value that the rules did not report
+ * (#52). Rules depend on context, so the same characters can be a finding in
+ * one place and not another. Every occurrence is returned, including ones that
+ * overlap a finding, an owned token or a preserved marker: the caller
+ * union-merges them with the findings and splits the merged span around owned
+ * tokens. Skipping an overlapping occurrence here would let another finding's
+ * substitution break the full spelling and hide an unmasked tail.
  */
 function repeatOccurrences(
   text: string,
   categories: Transaction["detectedValues"],
   search: ValueSearch,
-  blocked: readonly Span[],
 ): FindingSpan[] {
-  // One flag per UTF-16 unit: overlap checks cost the span's length, not the
-  // number of spans already taken.
-  const taken = new Uint8Array(text.length);
-  const mark = (span: Span): void => {
-    taken.fill(1, span.start, span.end);
-  };
-  const free = (span: Span): boolean => {
-    for (let i = span.start; i < span.end; i++) if (taken[i] === 1) return false;
-    return true;
-  };
-  for (const span of blocked) mark(span);
   const repeats: FindingSpan[] = [];
-  // Longest value first, so a shorter value never splits a longer repeat.
   search.visitOccurrences(text, (start, end, value) => {
-    const span: Span = { start, end };
     const category = categories.get(value);
-    if (category === undefined || !free(span)) return false;
-    repeats.push({ ...span, value, ...category });
-    mark(span);
-    return true;
+    if (category === undefined) return false;
+    repeats.push({ start, end, value, ...category });
+    // Visit every occurrence; overlaps are union-merged by the caller.
+    return false;
   });
   return repeats;
 }
@@ -878,8 +956,11 @@ function protectStringTx(
   //     span, identical spans deduplicate, transitive chains merge through
   //     sort + iteration. Every actionable finding is fully covered instead
   //     of failing the request.
-  // (4) A merged span that still crosses a validated owned token cannot be
-  //     masked without corrupting restoration: safe refusal (token_overlap).
+  // (4) Findings and repeats are union-merged, then split at owned-token
+  //     boundaries: the token stays whole and the fragments around it are
+  //     masked. This replaces the former token_overlap refusal; skipping any
+  //     part of a crossing span would let another substitution hide an
+  //     unmasked tail.
   const candidates: FindingSpan[] = [];
   for (const span of collected.spans) {
     if (containedInAnySpan(span, owned.spans)) continue;
@@ -889,83 +970,39 @@ function protectStringTx(
   // sort and union-merge path (overlap with a direct finding is resolved by
   // the existing severity rule).
   candidates.push(...encodedSpans);
-  const extended: FindingSpan[] = [];
-  for (const span of candidates) {
-    let bounds: FindingSpan = span;
-    for (const marker of owned.preserved) {
-      if (spansOverlap(span, marker)) {
-        bounds = {
-          start: Math.min(bounds.start, marker.start),
-          end: Math.max(bounds.end, marker.end),
-          value: text.slice(Math.min(span.start, marker.start), Math.max(span.end, marker.end)),
-          type: span.type,
-          severity: span.severity,
-        };
-      }
-    }
-    extended.push(bounds);
-  }
-  extended.sort((a, b) => a.start - b.start || a.end - b.end);
-  const actionable: FindingSpan[] = [];
-  for (const bounds of extended) {
-    const last = actionable[actionable.length - 1];
-    if (last !== undefined && bounds.start < last.end) {
-      // R-round (F1.1): every overlap competes on severity, including spans
-      // fully contained in the union — a LOW span wrapping an earlier HIGH
-      // span must not keep the LOW category.
-      const outranks = SEVERITY_RANK[bounds.severity] > SEVERITY_RANK[last.severity];
-      if (bounds.end > last.end) {
-        // Union merge carries the higher-severity category label forward.
-        actionable[actionable.length - 1] = {
-          start: last.start,
-          end: bounds.end,
-          value: text.slice(last.start, bounds.end),
-          type: outranks ? bounds.type : last.type,
-          severity: outranks ? bounds.severity : last.severity,
-        };
-      } else if (outranks) {
-        actionable[actionable.length - 1] = {
-          ...last,
-          type: bounds.type,
-          severity: bounds.severity,
-        };
-      }
-      continue;
-    }
-    actionable.push({
-      start: bounds.start,
-      end: bounds.end,
-      value: text.slice(bounds.start, bounds.end),
-      type: bounds.type,
-      severity: bounds.severity,
-    });
-  }
-  for (const span of actionable) {
-    if (owned.spans.some((tokenSpan) => spansOverlap(span, tokenSpan))) {
-      return fail("token_overlap");
-    }
-  }
+  const extended = candidates.map((span) => extendToPreservedMarkers(span, owned.preserved, text));
+  const actionable = mergeFindingSpans(extended, text);
   for (const span of [...actionable, ...candidates]) {
     if (!tx.detectedValues.has(span.value)) {
       tx.detectedValues.set(span.value, { type: span.type, severity: span.severity });
     }
   }
   tx.valuesSearch = searchOver(tx.valuesSearch, tx.detectedValues.keys(), tx.detectedValues.size);
-  const repeats = repeatOccurrences(text, tx.detectedValues, tx.valuesSearch, [
-    ...actionable,
-    ...owned.spans,
-    ...owned.preserved,
-  ]);
-  if (repeats.length > 0) {
-    actionable.push(...repeats);
-    actionable.sort((a, b) => a.start - b.start);
-  }
+  const repeats = repeatOccurrences(text, tx.detectedValues, tx.valuesSearch);
+  const merged = repeats.length > 0
+    ? mergeFindingSpans(
+        [
+          ...actionable,
+          ...repeats.map((repeat) => extendToPreservedMarkers(repeat, owned.preserved, text)),
+        ],
+        text,
+      )
+    : actionable;
   for (const finding of candidates) tx.detectedOriginals.add(finding.value);
-  for (const span of actionable) tx.detectedOriginals.add(span.value);
+  for (const span of merged) tx.detectedOriginals.add(span.value);
+
+  // Stage only the fragments outside owned tokens. A span wholly covered by
+  // token interiors yields no fragments; the union coverage checks below
+  // accept a finding that lives across adjacent tokens.
+  const stagedActionable: FindingSpan[] = [];
+  for (const span of merged) {
+    if (owned.spans.some((tokenSpan) => spansOverlap(span, tokenSpan))) tx.crossTokenDetected = true;
+    stagedActionable.push(...splitAroundOwnedTokens(span, owned.spans, text));
+  }
 
   // Stage every mapping first (charging all budgets), then substitute.
   const stagedSpans: Array<Span & { token: string }> = [];
-  for (const span of actionable) {
+  for (const span of stagedActionable) {
     const staged = stageToken(tx, limits, span.value, span.type);
     if (!staged.ok) return staged;
     stagedSpans.push({ start: span.start, end: span.end, token: staged.token });
@@ -1014,13 +1051,13 @@ function protectStringTx(
   const rescanSpans = validateFindingSpans(substituted, rescan.original.findings);
   if (!rescanSpans.ok) return rescanSpans;
   for (const span of rescanSpans.spans) {
-    if (!containedInAnySpan(span, outTokens.spans)) return fail("residual_sensitive_content");
+    if (!coveredByUnion(span.start, span.end, outTokens.spans)) return fail("residual_sensitive_content");
   }
 
   // Independent absence check of every detected original outside validated
   // owned tokens (covers key/value strings for JSON operations too).
   tx.originalsSearch = searchOver(tx.originalsSearch, tx.detectedOriginals, tx.detectedOriginals.size);
-  if (!tx.originalsSearch.everyOccurrenceCovered(substituted, outTokens.spans)) {
+  if (!tx.originalsSearch.everyOccurrenceCoveredByUnion(substituted, outTokens.spans)) {
     return fail("residual_sensitive_content");
   }
 
@@ -1379,6 +1416,7 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
     detectedOriginals: new Set(),
     detectedValues: new Map(),
     outputStrings: [],
+    crossTokenDetected: false,
   });
 
   const isTextSafe = (text: string, scope?: "transport"): boolean => {
@@ -1497,6 +1535,14 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
           return protectedString;
         });
         if (!result.ok) return result;
+        // A crossing finding detected in a later string can leave an earlier
+        // string's repeat split around the token and its tail visible. Retry
+        // once with every value the first pass found so the repeat is seen in
+        // traversal order too; the output checks still run on the retry.
+        if (attempt === 0 && tx.crossTokenDetected) {
+          seed = tx.detectedValues;
+          continue;
+        }
         let residual = false;
         for (const outputString of tx.outputStrings) {
           const tokenSpans = scanOwnedTokenSpans(
@@ -1506,7 +1552,7 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
           );
           if (!tokenSpans.ok) return tokenSpans;
           tx.originalsSearch = searchOver(tx.originalsSearch, tx.detectedOriginals, tx.detectedOriginals.size);
-          if (!tx.originalsSearch.everyOccurrenceCovered(outputString, tokenSpans.spans)) {
+          if (!tx.originalsSearch.everyOccurrenceCoveredByUnion(outputString, tokenSpans.spans)) {
             residual = true;
             break;
           }

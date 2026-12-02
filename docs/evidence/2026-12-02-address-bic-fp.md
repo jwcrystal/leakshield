@@ -35,7 +35,7 @@
 - 台灣地址 `123號之1` 的尾段原本留在明文；pattern 已收進 `之N`，測試改為斷言完整 match span。
 - repo corpus gate 的檔案列舉只回傳 `.ts`，導致 docs／config 的過濾永遠為空；已改成每個 root 指定副檔名，並斷言 src > 50、docs > 50、config > 0。
 - BIC label 的 regex 少了開頭 `\b`，`NOTBIC: PLACEHOLDER` 會誤命中；已加邊界與 negative controls。
-- 英文地址支援 ordinal street names（`350 5th Avenue`、`42 W 22nd Street`）。
+- 英文地址支援 ordinal street name（例如門牌後的 `5th`／`22nd` 這種序數 token；完整位址只放在測試 fixture）。
 - 補 runtime acceptance：pseudonymization round-trip、HIGH secret category precedence、persisted hydration、Chat Completions provider body。
 
 ## 已知限制

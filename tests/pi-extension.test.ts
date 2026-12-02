@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   installed: 0,
   session: null as string | null,
   model: null as { api: string; provider: string; id: string; baseUrl: string } | null,
+  attachments: null as string | null,
   toolResult: null as unknown,
   toolError: null as Error | null,
 }));
@@ -21,8 +22,9 @@ const state = vi.hoisted(() => ({
 vi.mock("../src/adapters/pi/guard.js", () => ({
   PROTECT_FAILED: "LeakShield could not protect this provider request. [protect]",
   MISSING_SESSION: "LeakShield refused a provider request before a session was active. [session]",
-  createPiGuard: () => {
+  createPiGuard: (options: { attachments?: string }) => {
     state.created += 1;
+    state.attachments = options.attachments ?? null;
     return {
       get core() {
         return {};
@@ -83,11 +85,13 @@ function context(notices: string[], model: { api: string } | undefined = { api: 
 
 beforeEach(() => {
   process.env.LEAKSHIELD_CONFIG = EMPTY_CONFIG;
+  delete process.env.LEAKSHIELD_PI_ATTACHMENTS;
   delete (globalThis as Record<symbol, unknown>)[Symbol.for("leakshield.pi.guard")];
   state.created = 0;
   state.installed = 0;
   state.session = null;
   state.model = null;
+  state.attachments = null;
   state.toolResult = null;
   state.toolError = null;
 });
@@ -98,6 +102,24 @@ describe("pi extension", () => {
     // pi reports a throwing extension as "Failed to load extension" and exits
     // before any request, instead of running with the defaults.
     expect(() => leakshieldPiExtension(fakePi().api)).toThrow("guard config file not found");
+    expect(state.created).toBe(0);
+  });
+
+  it("passes the env attachment policy to the guard", () => {
+    leakshieldPiExtension(fakePi().api);
+    expect(state.attachments).toBe("block");
+
+    delete (globalThis as Record<symbol, unknown>)[Symbol.for("leakshield.pi.guard")];
+    process.env.LEAKSHIELD_PI_ATTACHMENTS = "allow";
+    leakshieldPiExtension(fakePi().api);
+    expect(state.attachments).toBe("allow");
+  });
+
+  it("fails to load on an invalid attachment policy", () => {
+    process.env.LEAKSHIELD_PI_ATTACHMENTS = "maybe";
+    expect(() => leakshieldPiExtension(fakePi().api)).toThrow(
+      'LEAKSHIELD_PI_ATTACHMENTS must be "block" or "allow"',
+    );
     expect(state.created).toBe(0);
   });
 

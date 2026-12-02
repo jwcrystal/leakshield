@@ -519,7 +519,7 @@ const ATTACHMENT_PART_TYPES = new Set([
 
 /** A block-mode refusal names the policy and both ways to allow attachments. */
 const ATTACHMENT_BLOCK_REFUSAL =
-  'attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow"';
+  'attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow", pi LEAKSHIELD_PI_ATTACHMENTS=allow';
 
 function attachmentRefusal(code: string, part: unknown): string {
   return isAttachmentRecord(part) ? refusal(code, ATTACHMENT_BLOCK_REFUSAL) : refusal(code);

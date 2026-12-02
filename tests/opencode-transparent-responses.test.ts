@@ -724,7 +724,7 @@ describe("responses attachments allow: wire image format", () => {
     const { hook } = await arm(baseConfig, "block");
     const event = { sessionID: "session-1", kind: "primary", request: responsesRequest(imageBody) };
     await expect(hook("session:http.request")(event)).rejects.toThrow(
-      /responses-content-part:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow"/,
+      /responses-content-part:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow", pi LEAKSHIELD_PI_ATTACHMENTS=allow/,
     );
   });
 
@@ -742,7 +742,7 @@ describe("responses attachments allow: wire image format", () => {
     };
     const event = { sessionID: "session-1", kind: "primary", request: responsesRequest(body) };
     await expect(hook("session:http.request")(event)).rejects.toThrow(
-      /responses-content-part:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow"/,
+      /responses-content-part:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow", pi LEAKSHIELD_PI_ATTACHMENTS=allow/,
     );
   });
 

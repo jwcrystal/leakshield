@@ -139,6 +139,14 @@ Host-specific, and not a contract difference:
 - pi's load order matters for other extensions; OpenCode's host hook does not depend on plugin order.
 - an unknown, MCP or custom tool refuses a placeholder in pi and restores it by field in OpenCode, whose tools run inside the host process (ADR-0001, ADR-0006).
 
+## Attachments
+
+Media, image and file parts are binary content the masker cannot scan. The default policy, `block`, refuses a provider request that carries one. Set `LEAKSHIELD_PI_ATTACHMENTS=allow` to send attachments through **unscanned** — an explicit decision that you vouch for their content. An invalid value makes the extension throw while pi loads it.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LEAKSHIELD_PI_ATTACHMENTS` | `block` | `block` refuses attachment parts; `allow` sends them unscanned |
+
 ## Sessions and persistence
 
 Session files stay where pi keeps them, so `--continue`, `--resume`, `--session` and `/tree` keep working.
@@ -181,7 +189,7 @@ The declared coverage, and the residuals that qualify it, are printed by `leaksh
 - pi's own requests are guarded regardless of load position. An extension loaded before LeakShield can keep the raw fetch (or a client built from it) and reach the provider unmasked; one loaded after it sees the guard. Loading LeakShield first removes the earlier case.
 - Providers outside the three wire APIs are refused, not guarded.
 - A model switch is applied on `model_select`, re-read at each `before_agent_start`, and re-read again on `input`, the last hook before a run starts. `before_agent_start` cannot cancel a run, so a switch that fired none of those events would rely on the per-request fetch guard; an unsupported API is refused as soon as the model is known, and a non-fetch transport that reached a request unnoticed is not cancellable.
-- Images and attachments are blocked: a request carrying one is refused, not rewritten or forwarded. This adapter has no `allow` mode, so a run that needs images cannot use the guard; keep image work in OpenCode (`attachments: "allow"`) or Claude Code (`--attachments allow`) instead.
+- Images and attachments are refused under the default `block` policy; `LEAKSHIELD_PI_ATTACHMENTS=allow` sends them unscanned.
 - This is a model-boundary control, not an OS egress firewall. Any local process, including a user shell, can still send data directly; the OpenCode plugin has the same scope, so OS-level egress is a deployment concern rather than a host-adapter gap.
 - Interactive TUI rendering was not part of the runtime verification; print mode and the wire scripts cover the transport.
 

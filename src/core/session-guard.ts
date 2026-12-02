@@ -805,6 +805,31 @@ export function createGuardCore(
     }
   };
 
+  /**
+   * Puts the live attachment instances back into a protected projection that
+   * must replace its field (masking renamed an object key, so the live
+   * container cannot be mutated in place). Attachment parts are opaque, and
+   * the projection holds only their JSON form; forwarding that would drop
+   * host methods the protocol serializer calls.
+   */
+  const keepLiveAttachments = (live: unknown, published: unknown): unknown => {
+    if (isAttachmentPart(live)) return live;
+    if (Array.isArray(live) && Array.isArray(published)) {
+      for (let index = 0; index < published.length && index < live.length; index++) {
+        published[index] = keepLiveAttachments(live[index], published[index]);
+      }
+      return published;
+    }
+    if (isRecordLike(live) && isRecordLike(published)) {
+      for (const key of Object.keys(published)) {
+        if (!(key in live)) continue;
+        published[key] = keepLiveAttachments(live[key], published[key]);
+      }
+      return published;
+    }
+    return published;
+  };
+
   /** True when two JSON values have identical key/array structure. */
   const sameStructure = (a: unknown, b: unknown): boolean => {
     if (Array.isArray(a) || Array.isArray(b)) {
@@ -968,7 +993,7 @@ export function createGuardCore(
         const before = plain[field];
         const after = value[field];
         if (sameStructure(before, after)) publishInPlace(event[field], after);
-        else event[field] = after;
+        else event[field] = keepLiveAttachments(event[field], after);
       }
     } catch {
       throw new Error(PROTECT_FAILED_ERROR);

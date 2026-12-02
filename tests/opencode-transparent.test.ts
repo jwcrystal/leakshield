@@ -46,6 +46,7 @@ const phoneConfig: GuardConfig = {
 
 const PROTECT_FAILED = "LeakShield blocked a model request because it could not be masked safely.";
 const INIT_FAILED = "LeakShield initialization failed";
+const AWS_KEY = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
 const ATTRIBUTION_FAILED = "LeakShield blocked a response because it could not be matched to a request.";
 const UNSUPPORTED_ROUTE = "LeakShield blocked a request on an unsupported route";
 const TOOL_REFUSED = "LeakShield blocked this tool call";
@@ -565,6 +566,33 @@ describe("transparent outbound request snapshots", () => {
     // projection would drop them.
     const liveContent = (
       event.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>
+    ).find((message) => message.content.some((part) => part.type === "media"))!.content;
+    const livePart = liveContent.find((part) => part.type === "media");
+    expect(livePart).toBeDefined();
+    expect(livePart!.media).toBe(media);
+    expect((livePart!.media as HostMedia).inline()).toBe("aGVsbG8=");
+  });
+
+  it("allow keeps the live media instance when masking renames a key", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const event = requestEvent();
+    const media = new HostMedia("aGVsbG8=");
+    const messages = event.messages as Array<{
+      role: string;
+      content: Array<Record<string, unknown>>;
+    }>;
+    messages[0]!.content.push({ type: "media", media });
+    // A sensitive object key inside messages forces whole-field publication
+    // instead of the in-place path.
+    messages[2]!.content[0]!.meta = { [AWS_KEY]: "owned" };
+
+    await expect(hook("session:context")(event)).resolves.toBeUndefined();
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(AWS_KEY);
+    expect(serialized).toMatch(TOKEN_RE);
+
+    const liveContent = (
+      event.messages as Array<{ content: Array<Record<string, unknown>> }>
     ).find((message) => message.content.some((part) => part.type === "media"))!.content;
     const livePart = liveContent.find((part) => part.type === "media");
     expect(livePart).toBeDefined();

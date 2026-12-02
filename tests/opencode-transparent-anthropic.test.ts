@@ -410,6 +410,63 @@ describe("anthropic attachments allow: wire image format", () => {
   it("block still refuses Anthropic image blocks", async () => {
     const { hook } = await arm(baseConfig, "block");
     const event = { sessionID: "session-1", kind: "primary", request: anthropicRequest(imageBody) };
-    await expect(hook("session:http.request")(event)).rejects.toThrow();
+    await expect(hook("session:http.request")(event)).rejects.toThrow(
+      /anthropic-content-block-type:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow"/,
+    );
+  });
+
+  it("allow masks a document-typed tool argument instead of treating it as an attachment", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const email = ["analyst", "@", "example.com"].join("");
+    const body = {
+      model: "claude-test",
+      max_tokens: 16,
+      tools: [{ name: "write", input_schema: { type: "object" } }],
+      messages: [
+        { role: "user", content: [{ type: "text", text: "do it" }] },
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "tool-1",
+              name: "write",
+              input: { type: "document", note: `contact ${email}` },
+            },
+          ],
+        },
+      ],
+    };
+    const { wireBody } = await wire(hook, body);
+    const serialized = JSON.stringify(wireBody);
+    expect(serialized).not.toContain(email);
+    expect(serialized).toMatch(TOKEN_RE);
+  });
+
+  it("block refuses an image inside a tool_result with the same hint", async () => {
+    const { hook } = await arm(baseConfig, "block");
+    const body = {
+      model: "claude-test",
+      max_tokens: 16,
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "tool-1",
+              content: [
+                { type: "text", text: "see attached" },
+                { type: "image", source: { type: "base64", media_type: "image/png", data: "aGVsbG8=" } },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const event = { sessionID: "session-1", kind: "primary", request: anthropicRequest(body) };
+    await expect(hook("session:http.request")(event)).rejects.toThrow(
+      /anthropic-tool-result-part:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow"/,
+    );
   });
 });

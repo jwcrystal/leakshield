@@ -517,6 +517,14 @@ const ATTACHMENT_PART_TYPES = new Set([
   "input_file",
 ]);
 
+/** A block-mode refusal names the policy and both ways to allow attachments. */
+const ATTACHMENT_BLOCK_REFUSAL =
+  'attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow"';
+
+function attachmentRefusal(code: string, part: unknown): string {
+  return isAttachmentRecord(part) ? refusal(code, ATTACHMENT_BLOCK_REFUSAL) : refusal(code);
+}
+
 function isAttachmentRecord(item: unknown): item is Record<string, unknown> {
   return isRecord(item) && typeof item.type === "string" && ATTACHMENT_PART_TYPES.has(item.type);
 }
@@ -685,7 +693,7 @@ function validateMessages(body: Record<string, unknown>, allowAttachments: boole
           continue;
         }
         if (!isRecord(part) || part.type !== "text" || typeof part.text !== "string") {
-          throw new Error(refusal("chatcompletions-content-part"));
+          throw new Error(attachmentRefusal("chatcompletions-content-part", part));
         }
       }
     }
@@ -1024,13 +1032,13 @@ function validateAnthropicContent(content: unknown, allowAttachments: boolean, a
           }
           if (isToolReferencePart(part)) continue;
           if (!isRecord(part) || part.type !== "text" || typeof part.text !== "string") {
-            throw new Error(refusal("anthropic-tool-result-part"));
+            throw new Error(attachmentRefusal("anthropic-tool-result-part", part));
           }
         }
         break;
       }
       default:
-        throw new Error(refusal("anthropic-content-block-type"));
+        throw new Error(attachmentRefusal("anthropic-content-block-type", block));
     }
   }
 }
@@ -1237,7 +1245,7 @@ function validateResponsesContentParts(content: unknown, allowAttachments: boole
       (part.type !== "input_text" && part.type !== "output_text") ||
       typeof part.text !== "string"
     ) {
-      throw new Error(refusal("responses-content-part"));
+      throw new Error(attachmentRefusal("responses-content-part", part));
     }
   }
 }

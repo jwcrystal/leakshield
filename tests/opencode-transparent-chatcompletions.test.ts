@@ -160,6 +160,8 @@ describe("chat-completions attachments allow: wire image format", () => {
   it("block still refuses image_url parts", async () => {
     const { hook } = await arm(baseConfig, "block");
     const event = { sessionID: "session-1", kind: "primary", request: chatCompletionsRequest(imageBody) };
-    await expect(hook("session:http.request")(event)).rejects.toThrow(UNSUPPORTED_REQUEST_BODY);
+    await expect(hook("session:http.request")(event)).rejects.toThrow(
+      /chatcompletions-content-part:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow"/,
+    );
   });
 });

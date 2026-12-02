@@ -35,6 +35,32 @@ export interface ValueSearch {
    * false, never true.
    */
   everyOccurrenceCovered(text: string, spans: readonly { start: number; end: number }[]): boolean;
+  /**
+   * True when every occurrence is covered by the contiguous union of `spans`:
+   * adjacent or overlapping spans may combine, but a plaintext gap means the
+   * occurrence is not covered. `spans` must be ascending.
+   */
+  everyOccurrenceCoveredByUnion(text: string, spans: readonly { start: number; end: number }[]): boolean;
+}
+
+/**
+ * True when [start, end) is covered by the union of `spans` without a gap.
+ * Spans must be ascending; overlap and adjacency are fine.
+ */
+export function coveredByUnion(
+  start: number,
+  end: number,
+  spans: readonly { start: number; end: number }[],
+): boolean {
+  let cursor = 0;
+  let pos = start;
+  while (pos < end) {
+    while (cursor < spans.length && spans[cursor].end <= pos) cursor++;
+    if (cursor >= spans.length || spans[cursor].start > pos) return false;
+    pos = Math.max(pos, spans[cursor].end);
+    cursor++;
+  }
+  return true;
 }
 
 /**
@@ -201,7 +227,7 @@ export function createValueSearch(
     return automaton;
   };
 
-  return {
+  const search: ValueSearch = {
     sourceSize,
     visitOccurrences(text, visit) {
       const built = automatonFor(text);
@@ -268,5 +294,15 @@ export function createValueSearch(
       });
       return covered;
     },
+    everyOccurrenceCoveredByUnion(text, spans) {
+      let covered = true;
+      search.visitOccurrences(text, (start, end) => {
+        if (covered && !coveredByUnion(start, end, spans)) covered = false;
+        // Visit every occurrence: a covered span may overlap one that is not.
+        return false;
+      });
+      return covered;
+    },
   };
+  return search;
 }

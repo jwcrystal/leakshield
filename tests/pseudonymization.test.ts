@@ -244,9 +244,10 @@ describe("token namespace and idempotence", () => {
     expect(created.protectText("s", first.text)).toEqual({ ok: true, text: first.text });
   });
 
-  it("still fails closed for findings crossing a token boundary", () => {
+  it("splits a finding that crosses a token boundary", () => {
     // Pattern `\] plus` starts inside the token's closing bracket and ends
-    // outside it: a crossing match, never wholly contained.
+    // outside it: a crossing match, never wholly contained. The token stays
+    // whole and the outside fragment is masked.
     const crossingRule = { description: "crossing", pattern: "\\] plus", severity: "LOW" as const };
     const created = createPseudonymizer(configWith({}, [crossingRule]));
     expect(created.ok).toBe(true);
@@ -254,8 +255,12 @@ describe("token namespace and idempotence", () => {
     const first = created.protectText("s", KEY1);
     expect(first.ok).toBe(true);
     if (!first.ok) return;
-    expect(created.protectText("s", `${first.text} plus ${KEY2}`))
-      .toEqual({ ok: false, reason: "token_overlap" });
+    const masked = created.protectText("s", `${first.text} plus ${KEY2}`);
+    expect(masked.ok).toBe(true);
+    if (!masked.ok) return;
+    expect(masked.text).toContain(first.text);
+    expect(masked.text).not.toContain("plus");
+    expect(created.restoreText("s", masked.text)).toEqual({ ok: true, text: `${KEY1} plus ${KEY2}` });
   });
 
   it("accepts a credential shape whose password is an issued placeholder", () => {
@@ -282,9 +287,9 @@ describe("token namespace and idempotence", () => {
       // The original secret is still recoverable from the replay.
       expect(created.restoreText("s", text)).toEqual({ ok: true, text: text.split(token).join(secret) });
     }
-    // Any other content in the password position is not exempt: the finding
-    // crosses the token, so the operation refuses instead of passing a suffix.
-    const refused = [
+    // Any other content in the password position is split: the non-token parts
+    // are masked, the token stays whole, and restoration is exact.
+    const split = [
       "https://alice:" + token + "hunter2hunter2secret@api.example.com/v1",
       "https://alice:\"" + token + "\"@api.example.com/v1",
       "postgres://alice:" + token + "x@db.example.com:5432/app",
@@ -297,8 +302,16 @@ describe("token namespace and idempotence", () => {
       ["Server=db.example.com", "Pwd=" + "plaintext-secret", "Password=" + token, ""].join(";"),
       ["Server=db.example.com", "Pwd=" + token + "\u00a0tail", ""].join(";"),
     ];
-    for (const text of refused) {
-      expect(created.protectText("s", text)).toEqual({ ok: false, reason: "token_overlap" });
+    for (const text of split) {
+      const masked = created.protectText("s", text);
+      expect(masked.ok).toBe(true);
+      if (!masked.ok) return;
+      expect(tokensIn(masked.text)).toContain(token);
+      expect(masked.text).not.toContain("hunter2hunter2secret");
+      expect(created.restoreText("s", masked.text)).toEqual({
+        ok: true,
+        text: text.split(token).join(secret),
+      });
     }
     // A token outside a credential shape stays opaque and unchanged.
     const plain = `please use ${token} here`;
@@ -313,36 +326,269 @@ describe("token namespace and idempotence", () => {
     expect(first.ok).toBe(true);
     if (!first.ok) return;
     const assign = (value: string): string => ["password", "=", value].join(" ");
+    const expectSplit = (input: string): void => {
+      const masked = created.protectText("s", input);
+      expect(masked.ok).toBe(true);
+      if (!masked.ok) return;
+      expect(masked.text).toContain(first.text);
+      expect(masked.text).not.toContain("hunter2hunter2secret");
+      expect(created.restoreText("s", masked.text)).toEqual({
+        ok: true,
+        text: input.split(first.text).join(KEY1),
+      });
+    };
     expect(created.protectText("s", assign(first.text))).toEqual({ ok: true, text: assign(first.text) });
-    // JS-whitespace characters that shell keeps in the word are not boundaries.
+    // JS-whitespace characters that shell keeps in the word are not boundaries;
+    // the crossing finding is now split and masked instead of refused.
     for (const code of [0xa0, 0x0b, 0x0c]) {
       const glue = String.fromCharCode(code);
-      expect(created.protectText("s", assign(`${first.text}${glue}hunter2hunter2secret`)))
-        .toEqual({ ok: false, reason: "token_overlap" });
+      expectSplit(assign(`${first.text}${glue}hunter2hunter2secret`));
     }
-    expect(created.protectText("s", assign(`${first.text}\rhunter2hunter2secret`)))
-      .toEqual({ ok: false, reason: "token_overlap" });
+    expectSplit(assign(`${first.text}\rhunter2hunter2secret`));
     // A space ends the shell word; CRLF is a line ending.
     expect(created.protectText("s", `${assign(first.text)} next`)).toEqual({ ok: true, text: `${assign(first.text)} next` });
     expect(created.protectText("s", `${assign(first.text)}\r\n`)).toEqual({ ok: true, text: `${assign(first.text)}\r\n` });
-    // A quoted value is ambiguous (a shell word can continue after the quote):
-    // it is not exempt and refuses as token_overlap instead.
-    expect(created.protectText("s", assign(`"${first.text}"`))).toEqual({ ok: false, reason: "token_overlap" });
+    // A quoted value is split: the quotes are masked, the token stays whole.
+    expectSplit(assign(`"${first.text}"`));
     // A quoted placeholder followed by more text is one larger value.
-    expect(created.protectText("s", assign(`"${first.text}"hunter2hunter2secret`)))
-      .toEqual({ ok: false, reason: "token_overlap" });
+    expectSplit(assign(`"${first.text}"hunter2hunter2secret`));
     // The same value through Base64 decoding must not bypass the exemption either.
     const encoded = Buffer.from(assign(`"${first.text}"hunter2hunter2secret`), "utf8").toString("base64");
     const maskedEncoded = created.protectText("s", encoded);
     expect(maskedEncoded.ok).toBe(true);
     if (maskedEncoded.ok) expect(maskedEncoded.text).not.toBe(encoded);
-    // Real credential text next to a placeholder is not exempt; the finding crosses the token.
-    expect(created.protectText("s", assign(`${first.text}hunter2hunter2secret`)))
-      .toEqual({ ok: false, reason: "token_overlap" });
+    // Real credential text next to a placeholder is split and masked.
+    expectSplit(assign(`${first.text}hunter2hunter2secret`));
     // A malformed prefix is not a placeholder.
     const malformed = ["[", "SGP2:", "notatoken"].join("");
     const masked = created.protectText("s2", assign(malformed));
     expect(masked).toEqual({ ok: false, reason: "malformed_token" });
+  });
+});
+
+describe("cross-token findings are split, not refused", () => {
+  const escape = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+  it("masks the ADO prefix and suffix around a truncated literal and a valid token", () => {
+    const created = createPseudonymizer(configWith({}));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const seed = created.protectText("s", KEY1);
+    expect(seed.ok).toBe(true);
+    if (!seed.ok) return;
+    const token = tokensIn(seed.text)[0];
+    const malformed = ["[", "SGP2:", "DB_CONNECTION-aaaa-bbbb-cccc]"].join("");
+    const text = `Data Source=…;Password=${malformed}\` literal and may be truncated. The rendering shows \`${token}\` where it should.\n`;
+    const masked = created.protectTextForModel("s", text);
+    expect(masked.ok).toBe(true);
+    if (!masked.ok) return;
+    expect(masked.text).toContain(token);
+    expect(masked.text).not.toContain(malformed);
+    expect(masked.text).not.toContain("literal and may be truncated");
+    expect(created.restoreTextForDisplay("s", masked.text)).toEqual({
+      ok: true,
+      text: text.split(token).join(KEY1),
+    });
+  });
+
+  it("masks a semicolon-containing unquoted value whole", () => {
+    const created = createPseudonymizer(configWith({}));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    for (const text of ["password=abc;defghijk", "password=abcdefgh;secondpart"]) {
+      const masked = created.protectText("s", text);
+      expect(masked.ok).toBe(true);
+      if (!masked.ok) return;
+      expect(masked.text).not.toContain("defghijk");
+      expect(masked.text).not.toContain("secondpart");
+      expect(created.restoreText("s", masked.text)).toEqual({ ok: true, text });
+    }
+    const quoted = "password=\"secretpw\"tail";
+    const maskedQuoted = created.protectText("s", quoted);
+    expect(maskedQuoted.ok).toBe(true);
+    if (!maskedQuoted.ok) return;
+    expect(maskedQuoted.text).not.toContain("secretpw");
+    expect(maskedQuoted.text).not.toContain("tail");
+    expect(created.restoreText("s", maskedQuoted.text)).toEqual({ ok: true, text: quoted });
+  });
+
+  it("keeps the highest-severity category when a contained repeat is discarded", () => {
+    const rules = [
+      { description: "prefix-nda", pattern: "prefix CONFIDENTIAL", severity: "LOW" as const },
+      { description: "tail-nda", pattern: "IALxy", severity: "LOW" as const },
+    ];
+    const created = createPseudonymizer({
+      ...configWith({}, rules),
+      nda_keywords: ["CONFIDENTIAL"],
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const input = ["prefix CONFIDENTIALx", "CONFIDENTIAL", "prefix CONFIDENTIALxy"];
+    const masked = created.protectJsonForModel("s", input);
+    expect(masked.ok).toBe(true);
+    if (!masked.ok) return;
+    if (!Array.isArray(masked.value)) return;
+    const third = tokensIn(String(masked.value[2]))[0];
+    expect(third).toMatch(/^\[SGP2:NDA_KEYWORD-/);
+  });
+
+  it("coalesces a high-multiplicity repeat without allocating per occurrence", () => {
+    const created = createPseudonymizer(
+      configWith({}, [{ description: "all-a", pattern: "^a+$", severity: "HIGH" as const }]),
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const shared = Array.from({ length: 64 }, (_, index) => "a".repeat(8 + index));
+    const input = { values: [...shared, "a".repeat(50_000)] };
+    const masked = created.protectJsonForModel("s", input);
+    expect(masked.ok).toBe(true);
+    if (!masked.ok) return;
+    expect(JSON.stringify(masked.value).length).toBeLessThan(10_000);
+    expect(created.restoreJson("s", masked.value)).toEqual({ ok: true, value: input });
+  });
+
+  it("unions a repeat that only partially intersects another finding", () => {
+    const secret = "hunter2-verysecret";
+    const rules = [
+      { description: "value-only", pattern: secret, severity: "HIGH" as const },
+      { description: "carrier", pattern: "\\bQZ.*VerySensitiveTail\\b", severity: "HIGH" as const },
+      { description: "tail-probe", pattern: "Very", severity: "HIGH" as const },
+    ];
+    const created = createPseudonymizer(configWith({}, rules));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const seed = created.protectText("s", secret);
+    expect(seed.ok).toBe(true);
+    if (!seed.ok) return;
+    const token = tokensIn(seed.text)[0];
+    const first = `QZ${token}VerySensitiveTail`;
+    const second = `xQZ${token}VerySensitiveTail`;
+    for (const input of [
+      { a: first, b: second },
+      { b: second, a: first },
+    ]) {
+      const masked = created.protectJsonForModel("s", input);
+      expect(masked.ok).toBe(true);
+      if (!masked.ok) return;
+      const output = JSON.stringify(masked.value);
+      expect(output).toContain(token);
+      expect(output).not.toContain("VerySensitiveTail");
+      expect(output).not.toContain("QZ");
+      const expected = {
+        a: first.split(token).join(secret),
+        b: second.split(token).join(secret),
+      };
+      expect(created.restoreJson("s", masked.value)).toEqual({ ok: true, value: expected });
+    }
+  });
+
+  it("accepts a finding covered only by adjacent owned tokens", () => {
+    const created = createPseudonymizer(
+      configWith({}, [{ description: "between-tokens", pattern: "\\]\\[", severity: "HIGH" as const }]),
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const first = created.protectText("s", KEY1);
+    const second = created.protectText("s", KEY2);
+    expect(first.ok).toBe(true);
+    expect(second.ok).toBe(true);
+    if (!first.ok || !second.ok) return;
+    const t1 = tokensIn(first.text)[0];
+    const t2 = tokensIn(second.text)[0];
+    expect(created.protectText("s", `${t1}${t2}`)).toEqual({ ok: true, text: `${t1}${t2}` });
+  });
+
+  it("still masks a plaintext character between owned tokens", () => {
+    const created = createPseudonymizer(
+      configWith({}, [{ description: "across-gap", pattern: "\\]x\\[", severity: "HIGH" as const }]),
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const first = created.protectText("s", KEY1);
+    const second = created.protectText("s", KEY2);
+    expect(first.ok).toBe(true);
+    expect(second.ok).toBe(true);
+    if (!first.ok || !second.ok) return;
+    const t1 = tokensIn(first.text)[0];
+    const t2 = tokensIn(second.text)[0];
+    const masked = created.protectText("s", `${t1}x${t2}`);
+    expect(masked.ok).toBe(true);
+    if (!masked.ok) return;
+    expect(masked.text).toContain(t1);
+    expect(masked.text).toContain(t2);
+    expect(masked.text).not.toContain("]x[");
+    expect(tokensIn(masked.text)).toHaveLength(3);
+  });
+
+  it("splits a finding that starts outside a token and ends at its opening bracket", () => {
+    const created = createPseudonymizer(
+      configWith({}, [{ description: "left-crossing", pattern: "Q\\[", severity: "LOW" as const }]),
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const first = created.protectText("s", KEY1);
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    const t = tokensIn(first.text)[0];
+    const masked = created.protectText("s", `Q${t}`);
+    expect(masked.ok).toBe(true);
+    if (!masked.ok) return;
+    expect(masked.text).toContain(t);
+    expect(masked.text).not.toContain("Q");
+    expect(created.restoreText("s", masked.text)).toEqual({ ok: true, text: `Q${KEY1}` });
+  });
+
+  it("splits a crossing finding around a seeded SGP1 token", () => {
+    const created = createPseudonymizer(
+      configWith({}, [{ description: "crossing", pattern: "\\] plus", severity: "LOW" as const }]),
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const sgp1 = `[SGP1:${"ab".repeat(16)}-00000001]`;
+    const seeded = created.seedSession("s", {
+      epoch: "cd".repeat(16),
+      entries: [{ token: sgp1, original: "hunter2-verysecret" }],
+    });
+    expect(seeded.ok).toBe(true);
+    if (!seeded.ok) return;
+    const masked = created.protectText("s", `${sgp1} plus ${KEY2}`);
+    expect(masked.ok).toBe(true);
+    if (!masked.ok) return;
+    expect(masked.text).toContain(sgp1);
+    expect(created.restoreText("s", masked.text)).toEqual({
+      ok: true,
+      text: `hunter2-verysecret plus ${KEY2}`,
+    });
+  });
+
+  it("masks a preserved marker touching a finding without replacement metacharacters", () => {
+    const created = createPseudonymizer(
+      configWith({}, [{ description: "marker-tail", pattern: "\\]xy", severity: "HIGH" as const }]),
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const text = `$& ${FOREIGN_TOKEN}xy $'`;
+    const masked = created.protectTextForModel("s", text);
+    expect(masked.ok).toBe(true);
+    if (!masked.ok) return;
+    expect(masked.text).not.toContain(FOREIGN_TOKEN);
+    expect(created.restoreTextForDisplay("s", masked.text)).toEqual({ ok: true, text });
+  });
+
+  it("rolls back when a split fragment exceeds the session entry limit", () => {
+    const crossingRule = { description: "crossing", pattern: "\\] plus", severity: "LOW" as const };
+    const withRule = createPseudonymizer(configWith({}, [crossingRule]), { maxEntriesPerSession: 2 });
+    expect(withRule.ok).toBe(true);
+    if (!withRule.ok) return;
+    const first = withRule.protectText("s", KEY1);
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    const t = tokensIn(first.text)[0];
+    const before = withRule.exportSession("s");
+    // One seed entry; the crossing split plus KEY2 need two more.
+    expect(withRule.protectText("s", `${t} plus ${KEY2}`)).toEqual({ ok: false, reason: "entry_limit" });
+    expect(withRule.exportSession("s")).toEqual(before);
+    expect(withRule.restoreText("s", t)).toEqual({ ok: true, text: KEY1 });
   });
 });
 
@@ -371,7 +617,20 @@ describe("issued-token epochs and interior overlaps (deterministic crypto)", () 
     vi.resetModules();
     vi.doMock("node:crypto", async (importOriginal) => {
       const actual = await importOriginal<typeof import("node:crypto")>();
-      return { ...actual, randomBytes: () => Buffer.from(epochHex, "hex") };
+      // Epoch draws (16 bytes) keep the fixed per-test value. Payload draws
+      // (8 bytes) must differ between mints: the split path can mint more than
+      // one token for a session, and a constant payload would collide.
+      let payloadDraw = 0;
+      return {
+        ...actual,
+        randomBytes: (size: number) => {
+          if (size === 16) return Buffer.from(epochHex, "hex");
+          const bytes = Buffer.alloc(size);
+          for (let i = 0; i < size; i += 1) bytes[i] = (payloadDraw + i) % 200;
+          payloadDraw += size;
+          return bytes;
+        },
+      };
     });
     ({ createPseudonymizer: createWithEpoch } = await import("../src/decision/pseudonymization.js"));
   });
@@ -483,9 +742,14 @@ describe("issued-token epochs and interior overlaps (deterministic crypto)", () 
     expect(created.protectText("s", `%51${t}Z`)).toEqual({ ok: false, reason: "encoded_content" });
     // Literal Q before the token, %5A -> "Z" after: the mirrored crossing.
     expect(created.protectText("s", `Q${t}%5A`)).toEqual({ ok: false, reason: "encoded_content" });
-    // Guard: the literal (undecoded) crossing keeps failing token_overlap.
-    expect(created.protectText("s", `Q${t}Z`)).toEqual({ ok: false, reason: "token_overlap" });
-    // The refusals committed nothing; the token stays restorable.
+    // Guard: the literal (undecoded) crossing is split around the owned token,
+    // so the token stays whole and the output restores exactly.
+    const literalCrossing = created.protectText("s", `Q${t}Z`);
+    expect(literalCrossing.ok).toBe(true);
+    if (!literalCrossing.ok) return;
+    expect(literalCrossing.text).toContain(t);
+    expect(created.restoreText("s", literalCrossing.text)).toEqual({ ok: true, text: `Q${KEY1}Z` });
+    // The encoded refusals committed nothing; the token stays restorable.
     expect(created.restoreText("s", issued.text)).toEqual({ ok: true, text: KEY1 });
   });
 
@@ -741,9 +1005,10 @@ describe("fail-closed content hazards", () => {
       expect(ps.restoreJson("s", result.value)).toEqual({ ok: true, value: input });
     });
 
-    it("still refuses a repeat it cannot mask, because it overlaps a preserved marker", () => {
+    it("masks a repeat that overlaps a preserved marker", () => {
       // The rule only fires after `KEY=`, so the same characters at the end of
-      // the marker are an undetected repeat that masking must leave alone.
+      // the marker are an undetected repeat. The repeat now extends to the
+      // whole preserved marker and is masked with it instead of refusing.
       const tail = `${FOREIGN_TOKEN.slice(-9)}xy`;
       const created = createPseudonymizer(
         configWith({}, [{ description: "after-key", pattern: `(?<=KEY=)\\d{8}\\]xy`, severity: "HIGH" }]),
@@ -751,12 +1016,14 @@ describe("fail-closed content hazards", () => {
       expect(created.ok).toBe(true);
       if (!created.ok) return;
       const text = padded([...sharedPrefixEmails, `KEY=${tail}`, `${FOREIGN_TOKEN}xy`]);
-      expect(created.protectTextForModel("s", text)).toEqual({
-        ok: false,
-        reason: "residual_sensitive_content",
-      });
-      // Without the overlapping repeat the same string is masked, so the
-      // refusal above is about that repeat and not about the string's size.
+      const masked = created.protectTextForModel("s", text);
+      expect(masked.ok).toBe(true);
+      if (!masked.ok) return;
+      expect(masked.text).not.toContain(tail);
+      expect(masked.text).not.toContain(FOREIGN_TOKEN);
+      expect(created.restoreTextForDisplay("s", masked.text)).toEqual({ ok: true, text });
+      // Without the overlapping repeat the same string is masked too, so the
+      // behavior is about that repeat and not about the string's size.
       const withoutRepeat = padded([...sharedPrefixEmails, `KEY=${tail}`]);
       expect(created.protectTextForModel("s", withoutRepeat).ok).toBe(true);
     });

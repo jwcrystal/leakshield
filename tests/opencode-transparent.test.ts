@@ -137,6 +137,17 @@ function requestEvent(sessionID = "session-1"): Record<string, unknown> {
   };
 }
 
+/** A v2-shaped media wrapper: class instance with a custom JSON projection. */
+class HostMedia {
+  readonly source: { type: string; data: string };
+  constructor(data: string) {
+    this.source = { type: "base64", data };
+  }
+  toJSON(): { source: { type: string; data: string } } {
+    return { source: this.source };
+  }
+}
+
 /** Mints an owned token for `secret` in `sessionID` via the context hook. */
 async function mintToken(
   hook: (name: string) => (event: unknown) => Promise<unknown> | unknown,
@@ -511,6 +522,51 @@ describe("transparent outbound request snapshots", () => {
     const fresh = requestEvent("fresh-after-tojson-failures");
     await expect(hook("session:context")(fresh)).resolves.toBeUndefined();
     expect(JSON.stringify(fresh)).not.toContain(EMAIL);
+  });
+
+  it("block replaces a host media part instead of refusing the request", async () => {
+    const { hook } = await arm();
+    const event = requestEvent();
+    (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[0].content.push({
+      type: "media",
+      media: new HostMedia("aGVsbG8="),
+    });
+
+    await expect(hook("session:context")(event)).resolves.toBeUndefined();
+    const content = (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[0]
+      .content;
+    const last = content[content.length - 1];
+    expect(last.type).toBe("text");
+    expect(String(last.text)).toContain("attachment omitted");
+    expect(JSON.stringify(event)).not.toContain("aGVsbG8=");
+    expect(JSON.stringify(event)).toMatch(TOKEN_RE);
+  });
+
+  it("allow passes a host media part through unscanned", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const event = requestEvent();
+    (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[0].content.push({
+      type: "media",
+      media: new HostMedia("aGVsbG8="),
+    });
+
+    await expect(hook("session:context")(event)).resolves.toBeUndefined();
+    const serialized = JSON.stringify(event);
+    expect(serialized).toContain("aGVsbG8=");
+    expect(serialized).toContain("allowed through unscanned");
+    expect(serialized).toMatch(TOKEN_RE);
+  });
+
+  it("still refuses a toJSON-bearing host object outside an attachment part", async () => {
+    const { hook } = await arm();
+    const event = requestEvent();
+    (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[0].content.push({
+      type: "text",
+      text: "ordinary",
+      extra: new HostMedia("aGVsbG8="),
+    });
+
+    await expect(hook("session:context")(event)).rejects.toThrow(PROTECT_FAILED);
   });
 
   it("does not retain failed-session state that would block later work", async () => {

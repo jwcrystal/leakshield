@@ -47,12 +47,12 @@ custom_rules: []
 # More options (flags, word_boundary, per-rule allow list) are described in
 # docs/configuration.md, "Custom Rules".
 # ─── PII the built-in rules do not cover ────────────────────────────────
-# Built-ins cover email, credit cards, IBAN, Taiwan national ID, Taiwan
-# business numbers (opt-in), US SSNs (opt-in), passport MRZ lines and public
-# IPv4. The patterns below add PII that is only recognisable next to a field
-# label: medical record numbers, dates of birth, names, addresses, MAC
-# addresses and a passport number outside an MRZ line. They stay commented out
-# on purpose.
+# Built-ins cover email, credit cards, IBAN, Taiwan national ID (format +
+# check digit), Taiwan business numbers (opt-in), US SSNs (opt-in), passport
+# MRZ lines and public IPv4. Most patterns below need a field label: medical
+# record numbers, dates of birth, names, addresses and a passport number
+# outside an MRZ line. The Taiwan address is city-anchored and the MAC rule is
+# a bare shape. They stay commented out on purpose.
 #
 # Why a label instead of a bare shape: in ordinary code and prose the same
 # characters are everywhere. `name:` is a key in almost every config, CI job

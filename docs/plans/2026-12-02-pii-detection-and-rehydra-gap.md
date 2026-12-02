@@ -1,7 +1,7 @@
 # PII 偵測覆蓋與 Rehydra／gitleaks 對照：討論整理
 
 日期：2026-12-02
-狀態：討論整理；P0 已實作並通過 review，與本文件同一個 PR；P1–P4 尚未實作
+狀態：討論整理；P0 已實作並通過 review（PR #166）；P1–P4 尚未實作
 基線：LeakShield 0.5.7
 
 ## 1. 結論
@@ -71,7 +71,7 @@
 
 ### P0：台灣身分證 checksum（優先）
 
-- 修正前：`id-tw` 只驗 `[A-Z][12]\d{8}` 形狀（`src/rules/builtin.ts`），spec 也承認未驗檢查碼（`docs/specs/2026-09-30-agent-transparent-pseudonymization.md:51`）。
+- 修正前：`id-tw` 只驗 `[A-Z][12]\d{8}` 形狀（`src/rules/builtin.ts`），spec 當時也承認未驗檢查碼（`docs/specs/2026-09-30-agent-transparent-pseudonymization.md:51`）。
 - 做法：在 `Rule.validate` 加檢查碼。字母轉兩位數，使用**非順序字母表**（`I=34`、`O=35`、`W=32`、`X=30`、`Y=31`、`Z=33`），權重 `1,9,8,7,6,5,4,3,2,1,1`，總和 mod 10。
 - 已實作：`src/rules/builtin.ts` 的 `twIdValid`；`tests/tw-id-checksum.test.ts` 覆蓋 A–Z 全部 26 個字母（含 I/O/W/X/Y/Z 例外值）、檢查碼 `0`、錯誤檢查碼與 redact；`README.md`／`README.zh-TW.md` 改成「Format + check digit／格式＋檢查碼」。
 - 驗證：`npx vitest run` 80 files／2141 tests passed；`npx tsc --noEmit` 無錯誤。
@@ -149,6 +149,8 @@
 
 第二輪 review（同一模型）對更新後的文件找到 **1 個 blocking**：§5 原本把 `collapseOverlappingMatches` 當成所有重疊的通用契約。已改成三條路徑分開描述（scanner findings、redact、runtime pseudonymization），並要求 overlap／round-trip 測試。另有 5 個 nits，已納入 §1、§9、§10、§11 與 P1／P3 驗收條件。Follow-up review 確認修正正確：**0 blocking、0 nits**。
 
+第三輪 review 只針對 26 字母測試的 commit：**0 blocking、0 nits**。
+
 ## 8. 尚未決定
 
 - 客群是台灣為主還是多國？這決定 `address-en` 與逐國 ID／稅號的優先序。
@@ -159,7 +161,7 @@
 
 ## 9. 下一步
 
-1. P0：已實作 `id-tw` checksum（`src/rules/builtin.ts`、`tests/tw-id-checksum.test.ts`、兩份 README），並通過 `openai/gpt-6.1-sol#high` review；與本文件同一個 PR。
+1. P0：已實作 `id-tw` checksum（`src/rules/builtin.ts`、`tests/tw-id-checksum.test.ts`、兩份 README），並通過 `openai/gpt-6.1-sol#high` review；與本文件同一個 PR（#166）。
 2. P1：先量 BIC／address-en 的 FP，再決定是否出貨。
 3. P2：只補 `custom_rules` 範例與文件。P3：先補範例與文件；`address-tw`／`address-en` 的 built-in 化延後，需先量 FP 並經 owner 確認。
 4. P4：NER spike，不進正式程式碼。
@@ -183,7 +185,7 @@
 - 保持 `custom_rules: []`，7 條繼續註解；不要預設啟用。
 - 文件寫清楚「5 條 label-gated、1 條 city-anchored、1 條 bare shape」，避免「只認標籤」的誤解。
 - 若要防止範例腐化，可加 fixture 測試：走真正的 `loadConfig`／custom-rule pipeline，保留每條 `flags`，斷言 match span 與 negative controls（例如 `name:` 不應被姓名規則命中）；不是只測 regex。
-- `config/guard.config.example.yaml` 的說明目前把 7 條都寫成 label 類；要改成 5／1／1 的分類。
+- `config/guard.config.example.yaml` 的說明已改成 5／1／1 的分類（label-gated／city-anchored／bare shape）。
 - 不建議把它們搬進使用者的 `custom_rules` 當預設；label 與 FP 因組織而異。
 
 ## 11. SGP2 命名

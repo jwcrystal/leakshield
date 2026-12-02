@@ -2,6 +2,17 @@
 
 All notable changes are listed here.
 
+## 0.5.8 — 2026-12-02
+
+### Fixed
+
+- `id-tw` now validates the Taiwan national ID check digit instead of matching the shape alone. A number with a valid shape but a wrong check digit is intentionally left unmasked; real IDs with a valid check digit still match. Both READMEs document the narrower coverage.
+- A block-mode refusal caused by an image or attachment now names the policy and the way to allow it at that boundary: `attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow", pi LEAKSHIELD_PI_ATTACHMENTS=allow`. The detail is content-free, and non-attachment refusals keep their existing codes. ([#162](https://github.com/jwcrystal/leakshield/issues/162), [#163](https://github.com/jwcrystal/leakshield/pull/163))
+
+### Added
+
+- pi: `LEAKSHIELD_PI_ATTACHMENTS` selects the attachment policy (`block` by default; `allow` sends image/file parts unscanned), with an Attachments section in the pi docs. An invalid value refuses to load the extension. ([#165](https://github.com/jwcrystal/leakshield/pull/165))
+
 ## 0.5.7 — 2026-12-02
 
 ### Fixed

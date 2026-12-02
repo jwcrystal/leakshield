@@ -67,6 +67,107 @@ describe("pi fetch guard", () => {
     expect(await response.text()).toContain(SECRET);
   });
 
+  it("refuses an image under block and names the pi env to allow it", async () => {
+    const seen: string[] = [];
+    const guard = ready(seen);
+    const response = await guard.handle(providerRequest({
+      model: "stub-model",
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: "what is this" },
+          { type: "image_url", image_url: { url: "data:image/png;base64,aGVsbG8=" } },
+        ],
+      }],
+    }));
+    expect(response.status).toBe(400);
+    const text = await response.text();
+    expect(text).toContain("policy=block");
+    expect(text).toContain("LEAKSHIELD_PI_ATTACHMENTS=allow");
+    expect(seen).toHaveLength(0);
+  });
+
+  it("allow passes an attachment unscanned while masking text", async () => {
+    const seen: string[] = [];
+    const guard = createPiGuard({ config, attachments: "allow", fetchImpl: echoFetch(seen) });
+    guard.setSession(SESSION);
+    guard.setModel(model());
+    // Base64 of the NDA keyword: if the payload were scanned it would be
+    // masked (or refused as encoded content); allow must keep it verbatim.
+    const payload = Buffer.from(SECRET).toString("base64");
+    await guard.handle(providerRequest({
+      model: "stub-model",
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: `look at ${SECRET}` },
+          { type: "image_url", image_url: { url: `data:image/png;base64,${payload}` } },
+        ],
+      }],
+    }));
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain(payload);
+    expect(seen[0]).not.toContain(SECRET);
+    expect(seen[0]).toMatch(TOKEN);
+  });
+
+  it.each([
+    {
+      api: "anthropic-messages",
+      path: "/v1/messages",
+      body: (payload: string) => ({
+        model: "stub-model",
+        messages: [{
+          role: "user",
+          content: [
+            { type: "text", text: `look at ${SECRET}` },
+            {
+              type: "tool_result",
+              tool_use_id: "tool-1",
+              content: [
+                { type: "text", text: "see attached" },
+                { type: "image", source: { type: "base64", media_type: "image/png", data: payload } },
+              ],
+            },
+          ],
+        }],
+      }),
+    },
+    {
+      api: "openai-responses",
+      path: "/v1/responses",
+      body: (payload: string) => ({
+        model: "stub-model",
+        input: [
+          { type: "message", role: "user", content: [{ type: "input_text", text: `look at ${SECRET}` }] },
+          {
+            type: "function_call_output",
+            call_id: "call-1",
+            output: [{ type: "input_image", image_url: `data:image/png;base64,${payload}` }],
+          },
+        ],
+      }),
+    },
+  ])("allow passes $api nested attachments unscanned", async ({ api, path, body }) => {
+    const seen: string[] = [];
+    const guard = createPiGuard({
+      config,
+      attachments: "allow",
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        seen.push(await (input as Request).clone().text());
+        return Response.json({});
+      }) as unknown as typeof fetch,
+    });
+    guard.setSession(SESSION);
+    guard.setModel(model({ api }));
+    const payload = Buffer.from(SECRET).toString("base64");
+    await guard.handle(providerRequest(body(payload), path));
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain(payload);
+    expect(seen[0]).not.toContain(SECRET);
+    expect(seen[0]).toMatch(TOKEN);
+  });
+
   it("masks the Anthropic Messages and Responses routes too", async () => {
     for (const [path, body] of [
       ["/v1/messages", { model: "stub-model", messages: [{ role: "user", content: `x ${SECRET}` }] }],

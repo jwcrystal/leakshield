@@ -411,7 +411,7 @@ describe("anthropic attachments allow: wire image format", () => {
     const { hook } = await arm(baseConfig, "block");
     const event = { sessionID: "session-1", kind: "primary", request: anthropicRequest(imageBody) };
     await expect(hook("session:http.request")(event)).rejects.toThrow(
-      /anthropic-content-block-type:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow"/,
+      /anthropic-content-block-type:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow", pi LEAKSHIELD_PI_ATTACHMENTS=allow/,
     );
   });
 
@@ -466,7 +466,7 @@ describe("anthropic attachments allow: wire image format", () => {
     };
     const event = { sessionID: "session-1", kind: "primary", request: anthropicRequest(body) };
     await expect(hook("session:http.request")(event)).rejects.toThrow(
-      /anthropic-tool-result-part:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow"/,
+      /anthropic-tool-result-part:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow", pi LEAKSHIELD_PI_ATTACHMENTS=allow/,
     );
   });
 });

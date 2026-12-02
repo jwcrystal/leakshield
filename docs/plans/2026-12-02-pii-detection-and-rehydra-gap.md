@@ -77,22 +77,26 @@
 - 驗證：`npx vitest run` 80 files／2141 tests passed；`npx tsc --noEmit` 無錯誤。
 - 行為變更：被擋掉的是 **shape-valid but checksum-invalid**，不是 invalid shape；打錯的身分證字號會變成完全不遮。這是刻意的 coverage narrowing，要寫進文件。
 
-### P1：BIC 與地址（opt-in built-in）
+### P1：地址與 BIC（opt-in built-in）
 
-- **BIC/SWIFT**：ISO 9362 固定格式，無 checksum；有金融客群才做 `optIn` built-in，加 ISO 3166 國碼驗證降 FP。沒有金融客群就留 custom rule。
-- **address-en**：英文街道地址（門牌＋1–6 字＋街道後綴），可選 UK postcode；涵蓋 US／UK／CA／AU 粗略範圍，不是全世界。`optIn`，先量 FP。
-- **逐國 ID／稅號**：只做實際服務的國家，只做有 checksum 的；checksum 弱者 opt-in。不要做通用 national ID／tax ID regex。
+2026-12-02 grilling 定案：客群台灣＋國際並重；第一個 deliverable 是地址，BIC 同時做，逐國 ID 不做 built-in。
 
-### P2：Case/Customer/Invoice ID
+- **address-tw**：city-anchored；範圍見 P3；`optIn` built-in。
+- **address-en**：英文街道地址（門牌＋1–6 字＋街道後綴），可選 UK postcode；涵蓋 US／UK／CA／AU 粗略範圍，不是全世界；`optIn` built-in。
+- **BIC/SWIFT**：確定做 `optIn` built-in。8 碼要求 `SWIFT`／`BIC` label；11 碼可裸；兩者驗 ISO 3166 國碼。無 checksum。
+- **逐國 ID／稅號**：不做 built-in；只補美國 EIN／駕照的 label-gated `custom_rules` 範例。
+- **FP gate**：合成語料 ＋ repo corpus；硬門檻是 repo corpus 0 個未解釋命中、每一筆 FP／FN 人工檢視；precision／recall 只作報告基線（低於 0.95／0.85 需書面理由），不當自動 gate。
 
-- 不進 built-in。格式因組織而異、沒有 checksum，built-in 只會製造噪音。
-- 以 `custom_rules` 範例＋文件出貨。
+### P2：組織 ID 與美國 label-gated 範例
 
-### P3：日期與地址
+- Case/Customer/Invoice ID：不進 built-in；格式因組織而異、沒有 checksum，以 `custom_rules` 範例＋文件出貨。
+- 美國 EIN／駕照：沒有通用 checksum；只做 label-gated `custom_rules` 範例，不進 built-in。
+
+### P3：日期與地址範圍
 
 - 泛用日期：不做預設 built-in。日期在 code／log／版本號密度太高；DOB 用 label-gated custom rule。
 - Label-gated 地址：留在 `custom_rules`；標籤因組織／語言而異，且規則較寬。
-- **address-tw**：可做 `optIn` built-in。現有 city-anchored 範例是起點，需補：
+- **address-tw 範圍**（實作排在 P1）：現有 city-anchored 範例是起點，需補：
   - 臺／台 兩種寫法、22 個縣市完整清單
   - 區／鄉／鎮／市
   - 路／街／大道＋段、巷、弄
@@ -100,11 +104,11 @@
   - 可選 3+3 郵遞區號
   - 至少要有「號」，避免只命中片段
 - 抓不到或先不宣稱：地號／小段、偏鄉特殊寫法、英文寫法的台灣地址、沒有縣市的片段。
-- P1／P3 若要 promote 成 built-in，驗收要包含：預設關／明示開測試、locale 正樣本與 coding-context 負樣本、與 HIGH secret 的 overlap／round-trip、provider-boundary canary；新增 finding type 時同步更新 `FINDING_TYPES` 與 persisted hydration 測試（`src/types.ts:77-98`、`src/decision/pseudonymization.ts:215-218`）。
+- P1 的 built-in 驗收要包含：預設關／明示開測試、locale 正樣本與 coding-context 負樣本、與 HIGH secret 的 overlap／round-trip、provider-boundary canary；新增 finding type 時同步更新 `FINDING_TYPES` 與 persisted hydration 測試（`src/types.ts:77-98`、`src/decision/pseudonymization.ts:215-218`）。
 
-### P4：NER
+### P4：NER（P1 完成後）
 
-- 不直接實作。先做 time-box spike：模型大小、首次下載、延遲、repo 語料 FP、中文人名／地址品質。
+- 不直接實作。P1 完成後再做 time-box spike：模型大小、首次下載、延遲、repo 語料 FP、中文人名／地址品質。
 - 之後照 #25 與 `docs/plans/2026-10-07-detection-hardening-plan.md` 走 opt-in、本機、預設關。
 - 主要卡點：`scanText()` 是同步介面；模型散佈、doctor 檢知、失敗 fallback 都要設計。
 
@@ -112,8 +116,8 @@
 
 | 形狀 | 規則 | 形態 |
 |---|---|---|
-| 無標籤台灣地址 | `address-tw`（city-anchored） | opt-in built-in 候選 |
-| 英文街道地址 | `address-en` | opt-in built-in 候選 |
+| 無標籤台灣地址 | `address-tw`（city-anchored） | opt-in built-in（P1） |
+| 英文街道地址 | `address-en` | opt-in built-in（P1） |
 | 有標籤地址（地址：／Address:） | label-gated | `custom_rules` |
 | 自由文本、其他 locale | NER | 未來 opt-in |
 
@@ -151,20 +155,28 @@
 
 第三輪 review 只針對 26 字母測試的 commit：**0 blocking、0 nits**。
 
-## 8. 尚未決定
+## 8. 已定案與待量測
 
-- 客群是台灣為主還是多國？這決定 `address-en` 與逐國 ID／稅號的優先序。
-- 金融客群是否存在？決定 BIC 是否值得 built-in。
-- 地址／日期的真實流量 FP 尚未量測；repo corpus 對地址幾乎沒有判別力。
-- NER 模型的中文品質、延遲、大小、散佈方式尚未量測。
-- Proxy 擴增的優先序與工具還原的安全模型尚未定案。
+已定案（2026-12-02 grilling）：
+
+- 客群：台灣＋國際並重。
+- P1 第一個 deliverable：`address-tw` ＋ `address-en`；BIC 同時做 `optIn` built-in。
+- 逐國 ID／稅號：不做 built-in；只做美國 EIN／駕照的 label-gated 範例。
+- NER：P1 完成後再做 spike。
+- Proxy：先不做。
+
+待量測：
+
+- `address-tw`／`address-en` 的 FP／FN：合成語料＋repo corpus，人工檢視。
+- NER 模型的中文／英文品質、延遲、大小、散佈方式。
 
 ## 9. 下一步
 
 1. P0：已實作 `id-tw` checksum（`src/rules/builtin.ts`、`tests/tw-id-checksum.test.ts`、兩份 README），並通過 `openai/gpt-6.1-sol#high` review；與本文件同一個 PR（#166）。
-2. P1：先量 BIC／address-en 的 FP，再決定是否出貨。
-3. P2：只補 `custom_rules` 範例與文件。P3：先補範例與文件；`address-tw`／`address-en` 的 built-in 化延後，需先量 FP 並經 owner 確認。
-4. P4：NER spike，不進正式程式碼。
+2. P1：先建合成語料，實作 `address-tw`／`address-en`（opt-in）；再 BIC（8 碼 label / 11 碼裸、ISO 3166）；美國 EIN／駕照只用 custom 範例。FP gate 見 §4。
+3. P2／P3：日期與 label-gated 地址維持 custom；不預設開。
+4. P4：P1 完成後再做 NER spike，不進正式程式碼。
+5. Proxy：先不做；library 維持 `leakshield/core` 的 experimental 狀態。
 
 ## 10. 標籤式 PII 範例
 
@@ -203,11 +215,24 @@
 - 若真的要 rebrand：新增第三種 token version（例如 `LKP3`）只給新 mint，`SGP1`／`SGP2` 永久保留 restore；舊列不必改寫，DB 檔名也不必跟著改。這樣可行，但等於多一個版本與長期相容面，只換到外觀，不建議。
 - DB 檔名 `SGP.db` 也一樣：不是使用者可見的品牌面；若改，需要 migration／fallback，低優先。
 
-可做的小事：
+2026-12-02 grilling 決定：只做第一項；文件／UI 已是 LeakShield，no alias 已是現狀。
 
 - 在 `src/decision/pseudonymization.ts` 的 token namespace 註解補一句「SGP 是歷史名稱，格式凍結」。
 - 文件／UI 顯示產品名 LeakShield，但 token 範例保留 `SGP2`，避免使用者以為要手動改。
 - 不要提供 alias 或自動轉換；那只會增加 restore 的攻擊面。
+
+## 12. 2026-12-02 Grilling 決策
+
+| 決策 | 結論 |
+|---|---|
+| 客群 | 台灣＋國際並重 |
+| P1 第一個 deliverable | `address-tw` ＋ `address-en`，opt-in built-in |
+| BIC | opt-in built-in；8 碼 label-gated、11 碼裸、驗 ISO 3166 |
+| 逐國 ID／稅號 | 不進 built-in；只補美國 EIN／駕照 label-gated 範例 |
+| 地址 FP gate | 合成語料＋repo corpus；repo 0 未解釋命中、人工檢視；0.95／0.85 只作報告基線 |
+| NER | P1 完成後再做 time-box spike |
+| Proxy | 先不做；library 是 `leakshield/core`，不是獨立 SDK |
+| §11 | 只補 token namespace 的歷史名稱註解 |
 
 ## 參考
 

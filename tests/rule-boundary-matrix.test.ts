@@ -8,6 +8,11 @@
  *
  * Fixed-seed generation keeps the random cases reproducible. `fast-check` is
  * intentionally not used yet.
+ *
+ * Built-in validate hooks exercised here: email, generic-secret, url-userinfo,
+ * db-connection, db-connection-ado, credit-card, iban (7 of 11). Not exercised:
+ * passport-mrz, tw-business-no, public-ipv4, private-ipv4. This is a
+ * family-level matrix, not complete validator coverage.
  */
 import { describe, expect, it } from "vitest";
 import { createPseudonymizer, type PseudonymizerService } from "../src/decision/pseudonymization.js";
@@ -96,10 +101,11 @@ function makeService(config: GuardConfig = baseConfig()): PseudonymizerService {
 
 function expectNoLeak(label: string, output: string, probe: string): void {
   expect(output, label).not.toContain(probe);
-  expect(tokensIn(output), label).not.toContain(probe);
+  for (const token of tokensIn(output)) expect(token, label).not.toContain(probe);
 }
 
 function checkText(label: string, original: string, probe: string, config: GuardConfig = baseConfig()): void {
+  expect(original, label).toContain(probe);
   const created = makeService(config);
   const masked = created.protectText("s", original);
   if (!masked.ok) {
@@ -111,6 +117,7 @@ function checkText(label: string, original: string, probe: string, config: Guard
 }
 
 function checkJson(label: string, original: string, probe: string, config: GuardConfig = baseConfig()): void {
+  expect(original, label).toContain(probe);
   const created = makeService(config);
   const input = { note: original };
   const masked = created.protectJsonForModel("s", input);
@@ -159,7 +166,7 @@ function ado(value: string): string {
 }
 
 function truncatedMarker(): string {
-  return ["[", "SGP", "2:", "DB_CONNECTION-aaaa-bbbb-cccc]"].join("");
+  return ["[", "SGP", "2:", "DB_CONNECTION-aaaa-...]"].join("");
 }
 
 describe("rule-family boundary matrix", () => {
@@ -238,7 +245,7 @@ describe("rule-family boundary matrix", () => {
     const factories: Array<{ name: string; make: (probe: string) => string }> = [
       { name: "openai", make: (probe) => `sk-${padTo(probe, 48)}` },
       { name: "github", make: (probe) => `ghp_${padTo(probe, 36)}` },
-      { name: "stripe", make: (probe) => `sk_live_${padTo(probe, 24)}` },
+      { name: "stripe", make: (probe) => `sk_live_${probe.length >= 24 ? probe : padTo(probe, 24)}` },
       { name: "slack", make: (probe) => `xoxb-${padTo(probe, 40)}` },
       { name: "bearer", make: (probe) => `Bearer ${padTo(probe, 32)}` },
       { name: "jwt", make: (probe) => `eyJ${probe}.eyJ${probe}.${probe}` },
@@ -296,7 +303,10 @@ describe("rule-family boundary matrix", () => {
         { label: "quoted", wrap: (value) => `note: "${value}"` },
         { label: "json-text", wrap: (value) => `{"note":"${value}"}` },
       ],
-      () => ({ probe: "CONFIDENTIAL-PROJECT-X", value: "CONFIDENTIAL-PROJECT-X" }),
+      (random) => {
+        const probe = "CONFIDENTIAL-" + randomProbe(random);
+        return { probe, value: probe };
+      },
       (probe) => baseConfig([], [probe]),
     );
     runTextMatrix(

@@ -723,7 +723,9 @@ describe("responses attachments allow: wire image format", () => {
   it("block still refuses input_image parts", async () => {
     const { hook } = await arm(baseConfig, "block");
     const event = { sessionID: "session-1", kind: "primary", request: responsesRequest(imageBody) };
-    await expect(hook("session:http.request")(event)).rejects.toThrow();
+    await expect(hook("session:http.request")(event)).rejects.toThrow(
+      /responses-content-part:attachment; policy=block; to allow: Claude Code --attachments allow/,
+    );
   });
 
   it.each(["input_image", "input_file"])(

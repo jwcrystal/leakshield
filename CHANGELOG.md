@@ -2,6 +2,12 @@
 
 All notable changes are listed here.
 
+## 0.5.7 — 2026-12-02
+
+### Fixed
+
+- A model request that replays an image or video attachment no longer refuses with "could not be masked safely". A v2 session carries the attachment as a `{type:"media"}` part whose `media` value is a host class with `toJSON`, and the publishability walk rejected any object with a custom JSON projection. The check ran before the attachment policy, so both `attachments: block` and `attachments: allow` failed the whole request — compaction included. Attachment parts are opaque by design: block replaces the part with an omission notice and allow passes it through unscanned, so the walk now treats an attachment part slot as that opaque leaf; a `toJSON`-bearing object anywhere else still refuses. When masking renames an object key and the field must be replaced, the live attachment instances are reinserted so the host's protocol serializer keeps their methods. A content-free `prepare.publish field=<field>` WARN names the refusing field on any structural refusal. ([#160](https://github.com/jwcrystal/leakshield/pull/160))
+
 ## 0.5.6 — 2026-12-02
 
 ### Fixed

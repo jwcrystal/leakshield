@@ -206,9 +206,16 @@ function tryDecodeHex(encoded: string): DecodingResult | null {
 
 // ─── Main Scanning with Decoding ───────────────────────────────────────────────────
 
+export type DecodedSource = "raw" | "stripped" | "folded";
+
+export interface DecodedScanResult extends ScanResult {
+  /** Which representation of the input this decoded result came from. */
+  source: DecodedSource;
+}
+
 export interface ScanWithDecodingResult {
   original: ScanResult;
-  decoded: ScanResult[];
+  decoded: DecodedScanResult[];
   was_decoded: boolean;
   encoding_types_found: string[];
   safe: boolean;
@@ -222,6 +229,7 @@ export interface ScanWithDecodingResult {
  */
 export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: ScanOptions): ScanWithDecodingResult {
   const results: ScanResult[] = [];
+  const decodedResults: DecodedScanResult[] = [];
   const encodingTypesFound = new Set<string>();
 
   // 1. Scan the original text
@@ -245,6 +253,8 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
   };
 
   for (const source of sources) {
+    const sourceKind: DecodedSource =
+      source === text ? "raw" : source === stripped ? "stripped" : "folded";
     // 2. Try Base64 decoding
     const base64Candidates = detectBase64(source);
     for (const candidate of base64Candidates) {
@@ -253,6 +263,7 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
       if (decoded && decoded.confidence >= 0.6) {
         const decodedResult = scanTextInternal(decoded.decoded, config, opts);
         if (!decodedResult.safe) {
+          decodedResults.push({ ...decodedResult, source: sourceKind });
           results.push(decodedResult);
           encodingTypesFound.add('Base64');
 
@@ -277,6 +288,7 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
       if (decoded && decoded.confidence >= 0.5) {
         const decodedResult = scanTextInternal(decoded.decoded, config, opts);
         if (!decodedResult.safe) {
+          decodedResults.push({ ...decodedResult, source: sourceKind });
           results.push(decodedResult);
           encodingTypesFound.add('URL');
 
@@ -298,6 +310,7 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
       if (decoded && decoded.confidence >= 0.5) {
         const decodedResult = scanTextInternal(decoded.decoded, config, opts);
         if (!decodedResult.safe) {
+          decodedResults.push({ ...decodedResult, source: sourceKind });
           results.push(decodedResult);
           encodingTypesFound.add('Hex');
 
@@ -318,7 +331,7 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
 
   return {
     original: originalResult,
-    decoded: results.slice(1), // Exclude original
+    decoded: decodedResults,
     was_decoded: encodingTypesFound.size > 0,
     encoding_types_found: Array.from(encodingTypesFound),
     ...mergedResult,
@@ -378,20 +391,22 @@ export interface EncodedRun {
 /**
  * True when masking the runs located in `text` accounts for EVERY decoded
  * finding in `decodedMatches` (the match_text values the whole-segment
- * decoding scan reported). Three checks:
- * - Normalization: any zero-width or look-alike character in `text` returns
- *   false, wherever it sits. The generic decoder also decodes the stripped and
- *   folded sources, whose runs the locator cannot map back, so partial
- *   masking of the raw source could erase the evidence that a hidden part
- *   remains.
+ * decoding scan reported). Two checks:
  * - Evasion: a located decoded form that reports a Unicode evasion returns
- *   false. The same character can be percent-encoded, which the normalization
+ *   false. The same character can be percent-encoded, which the coverage
  *   check cannot see, and the finding it hides has no source span.
  * - Coverage: each decoded match must equal, or be a substring of, a decoded
  *   match of a located run or a direct match (substring because the generic
  *   decoder's +/-50 windows can clip a value the locator sees in full). Direct
  *   matches count because those windows also re-report plain findings near any
  *   percent run, and the direct findings are masked anyway.
+ *
+ * Normalization is deliberately not checked here: a zero-width or look-alike
+ * character anywhere in the segment used to refuse the whole request even when
+ * it sat far from every encoded run. A decoded finding that came from the
+ * stripped/folded source is the caller's concern instead: segmentDecodingHazard
+ * and anchorDecodedFindings reject it until those runs can be mapped back, and
+ * redactAndVerify stays the outer backstop.
  */
 export function decodedFindingsAttributable(
   text: string,
@@ -400,7 +415,6 @@ export function decodedFindingsAttributable(
   decodedMatches: readonly string[],
   directMatches: readonly string[],
 ): boolean {
-  if (foldConfusables(text.replace(ZERO_WIDTH_CHARS, "")) !== text) return false;
   const { runs, evasion } = locateEncoded(text, config, opts);
   if (evasion) return false;
   const located = new Set<string>(directMatches);
@@ -434,7 +448,8 @@ function findingIdentity(finding: Finding): string {
  * placeholder replaces the whole run.
  *
  * When the decoded findings cannot all be attributed to located runs (a
- * hidden run, a Unicode evasion, a finding without text), it fails closed:
+ * hidden run from the stripped/folded source, a Unicode evasion, a finding
+ * without text), it fails closed:
  * every encoded finding loses its offsets, so no redacted content or safe
  * preview is built for the result. `encoding_detected` is kept either way,
  * which the redaction verifier and deidentify rely on to stay fail-closed.
@@ -458,8 +473,16 @@ export function anchorDecodedFindings(
     decodedMatches.push(finding.match_text);
   }
   if (attributable) {
-    const directMatches = scan.original.findings.flatMap((f) => (typeof f.match_text === "string" ? [f.match_text] : []));
-    attributable = decodedFindingsAttributable(text, config, opts, decodedMatches, directMatches);
+    // Until stripped/folded runs can be mapped back to source spans, a
+    // finding decoded only from those sources has no span to mask. Strip all
+    // decoded offsets so the redaction/decide path stays fail-closed; the
+    // inline guard rejects the same case in segmentDecodingHazard.
+    if (scan.decoded.some((result) => result.source !== "raw")) {
+      attributable = false;
+    } else {
+      const directMatches = scan.original.findings.flatMap((f) => (typeof f.match_text === "string" ? [f.match_text] : []));
+      attributable = decodedFindingsAttributable(text, config, opts, decodedMatches, directMatches);
+    }
   }
   if (!attributable) {
     // Read scan.decoded, not the merged findings: the merge drops a decoded

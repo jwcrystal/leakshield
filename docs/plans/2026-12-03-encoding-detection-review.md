@@ -1,0 +1,380 @@
+# Encoding detection 設計 review 與分階段實作計畫
+
+- 日期：2026-12-03
+- 狀態：review 完成；步驟 1 已實作（程式與測試未 commit），其餘階段待做
+- 基線：LeakShield 0.5.9（`3927000`）
+- Reviewer：`zai-coding-plan/glm-5.4`（session `ses_dc5a8ca44ffeUI53YQ7yf2DCz0`）
+- 一致性 review：`zai-coding-plan/glm-5.4`（session `ses_dc5948725ffeACqEg7NxVODvCF`），已套用其修正
+- 相關：#48（encoded findings 改為遮罩）、#46（同形字折疊）、#172（allow-mode 附件）
+
+## 1. 結論
+
+1. 真正該先修的是案例 A/B 的 availability bug：`decodedFindingsAttributable` 的
+   normalization 檢查以**整個 segment** 為單位，字串任何位置有一個零寬字元或
+   同形字就回 `false`，即使它離編碼候選很遠。這與三項設計提案無關，可獨立修。
+2. 三項提案中：
+   - 提案 2（解碼時建 offset map、掃描與定位共用結果）方向正確，但要一起把
+     `runs`／`attributable` 放進掃描結果，否則重複定位不會消失。
+   - 提案 1（boolean → depth）必須排在提案 2 之後，且遷移要保留舊 key。
+   - 提案 3a（encoded-FP allowlist）與 3b（`SENSITIVE_HINT` gate）**不做**：
+     兩者都是可繞過的漏報或 bypass 設計。
+3. 成本問題改用三個 lossless 手段處理：以解碼後文字去重、解碼後移除非可列印
+   字元再掃、解碼量預算超額時 fail closed。
+
+## 2. 現況
+
+- `settings.encoding_detection` 預設 `false`（`src/config/loader.ts:62`）。
+  OpenCode plugin、pi extension、Claude Code proxy 三個轉接層強制 `true`
+  （`src/adapters/opencode/plugin.ts:21`、`src/adapters/pi/extension.ts:55`、
+  `src/adapters/claude-code/cli.ts:28`），CLI 可用
+  `--enable-encoding-detection` 臨時開啟（`src/transports/cli.ts:255`）。
+- `scanTextWithDecoding`（`src/scanner/encoding.ts:223`）對原文、去零寬、
+  折同形字三種來源各自找 Base64／URL／Hex 候選，解碼後呼叫
+  `scanTextInternal` 全掃；**不做遞迴**。
+- 解碼後的 finding 由 `anchorDecodedFindings`（`encoding.ts:442`）改寫成原文
+  span。定位只跑在原文上（`locateEncoded`／`locateEncodedRuns`，
+  `encoding.ts:541`），stripped／folded 來源的候選沒有可映射的位置。
+- `decodedFindingsAttributable`（`encoding.ts:396`）先做整段 normalization
+  檢查（`encoding.ts:403`），接著做 evasion 檢查（`encoding.ts:404-405`），
+  再檢查每個 decoded match 是否被 located run 或 direct match 覆蓋
+  （`encoding.ts:410-420`）。
+- 模型邊界在遮罩後還有一道嚴格 rescan
+  （`src/decision/pseudonymization.ts:1121` 的 `scanForModelBoundary`），
+  `encodedMaskable` 預設 `false`；CLI／Web 另有 `redactAndVerify` 重掃
+  （`redaction-verifier.ts:89`），而 `encoding_detected` 的 finding 一律算
+  殘留（`redaction-verifier.ts:67`）。
+- 偵測／解碼／全掃會重跑，成本至少 3 倍。兩條路徑各自的進入點：
+  - `protectText`：`scanTextWithDecoding`（`encoding.ts:247-313`）→
+    `decodedFindingsAttributable` 內 `locateEncoded`（`encoding.ts:404`，
+    經 `pseudonymization.ts:498`）→ `pseudonymization.ts:1006` 的
+    `locateEncodedRuns`。
+  - `scanText`（CLI／Web／`redactAndVerify`）：`scanTextWithDecoding` →
+    `anchorDecodedFindings` 內 `decodedFindingsAttributable`
+    （`encoding.ts:462`）→ 同函式內 `locateEncodedRuns`
+    （`encoding.ts:492`）；`engine.ts:371-375` 是唯一的進入點。
+  - 文字含 `+` 時 `locateEncoded` 會再跑一次 `locateUrl`
+    （`encoding.ts:577-585`），所以 3 倍是下限，不是上限。
+- `urlContextHazard`（`pseudonymization.ts:553-648`）處理跨已簽發 token 的
+  percent seam，與一般 segment 解碼不同，**不可因為刪除 ±50 視窗而順手刪掉**。
+
+## 3. 實測事故 A/B
+
+### 案例 A：讀測試檔後整個 session 被擋
+
+- 觸發：agent 讀 `tests/encoding-redaction.test.ts`（7,744 字），下一個模型
+  請求被 `prepare.mask reason=encoded_content` 拒絕。
+- 本機以 `dist` 重現（未把內容送給模型）：
+  - decoded results：2，decoded findings：2
+  - `locateEncodedRuns`：3 個 run
+  - 略過 `encoding.ts:403` 後，run coverage 為 `true`（28、21 字的 match
+    與 run 完全對得上）
+  - `decodedFindingsAttributable`：`false`
+  - 整段字串的零寬字元數：1（位置與編碼候選無關）
+- 結論：不是遮不掉，是檢查粒度錯了。
+
+### 案例 B：模型自己的 reasoning 被擋
+
+- 82 KB reasoning 裡出現 4 個 Cyrillic `U+0430`（討論同形字時寫出字元
+  本身），同一段字串另有一段 percent 編碼命中。
+- 把同形字折疊後 attribution 就變 `true`（1 條命中、被 run 完整覆蓋）。
+- 結論：只要同一字串同時有「任何同形字」與「任何可解碼的秘密」，整段就
+  被拒，即使兩者無關。
+
+### 根因與安全邊界
+
+`encoding.ts:403` 是唯一讓兩個案例失敗的檢查。`encoding.ts:410-420` 的
+coverage 已足以證明「每個 decoded match 都等於或包含於某個 located run 或
+direct match」。403 唯一多抓的情形是：藏在 stripped／folded 來源的候選 H，
+其 finding 與某個可見 run V（或 direct match）解出相同的值，或包含於其中；
+遮掉 V 之後 H 仍在。這種情況由兩條路徑各自的 backstop 接住：
+
+- `protectText`：模型邊界的嚴格 rescan
+  （`pseudonymization.ts:1121`）會再看到 H 並拒絕。
+- `anchorDecodedFindings`（CLI／Web／`decide`）：只要有任何 decoded
+  finding 來自 stripped／folded 來源就直接不錨定 offsets（步驟 1 的來源
+  guard），hidden run 不會被部分遮罩。`redactAndVerify`
+  （`redaction-verifier.ts:67`、`:89`）仍是第二道。
+
+因此 403 對安全是冗餘的，代價卻是 availability：任何 agent 讀到含編碼
+fixture 與零寬素材的檔案，或自己在推理裡打出同形字，整個 session 之後的
+每個請求都會被擋。
+
+## 4. Review verdict
+
+| 項目 | verdict | 理由 |
+|---|---|---|
+| 1. `encoding_detection: boolean` → `depth: 0\|1\|2`＋預算 | adjust | 必須等共用解碼常式與 offset map 先落地；先只改名 `0\|1`、行為不變；三個 host 維持 1 |
+| 2. `decodeSegments(text) -> {decoded, map}`、刪 ±50 視窗 | adjust | 方向對；要讓 `ScanWithDecodingResult` 直接帶 `runs`／`attributable`，否則仍是 3x；`urlContextHazard` 要改用同一份結果重寫，不能刪 |
+| 3a. encoded-FP allowlist（data URI／鎖檔／PEM） | no | 前綴與 magic bytes 都可被繞過；PEM body 解碼是第二道防線 |
+| 3b. `SENSITIVE_HINT` gate | no | 直接漏報 bearer、AWS key、JWT、Slack token、所有 PII 與 `ENV_SECRET` 精確值 |
+
+### 4.1 為什麼不做 3a
+
+- 以候選文字比對：`data:*;base64,` 或 `sha512-` 後面可以接任何 payload。
+- 以解碼後 magic bytes 比對：magic bytes 後面接秘密同樣可繞過。
+- 三個條目其實不需要 allowlist：圖片、鎖檔雜湊、PEM body 解碼後多為
+  二進位，掃不到規則；成本在提案 2 把 3x 降成 1x 後就不顯著。
+- PEM 另有風險：`pem-private-key` 可用 `rule_overrides` 關掉，body 解碼
+  是第二道防線，allowlist 等於拆掉它。第二道防線主要在 header 本身被規則
+  關掉或被打散時發揮作用；body 解碼成二進位本身通常掃不到文字規則，不是
+  一般情況的主力。
+- 要降成本應採 lossless 做法：移除非可列印字元後掃剩下的部分，而不是跳過。
+
+### 4.2 為什麼不做 3b
+
+`SENSITIVE_HINT` 只有 `api|key|secret|token|password|sk-|ghp_|gho_`。解碼後
+不含這些字的真秘密包括：隨機 bearer、AWS access key（`AKIA` 開頭）、JWT
+header/payload、Slack token、email/電話/身分證/IBAN，以及 `.env` 的
+`addExactValueFindings` 精確值。gitleaks 與 TruffleHog 都是解碼後跑全部
+規則，沒有 keyword gate；對齊 gitleaks 的理由反而反對這項。
+
+替代的 lossless gate：
+
+1. 掃描與定位共用同一份解碼結果（殺掉 3x）。
+2. 以**解碼後文字**去重，而不是候選文字（`firstSighting`，`encoding.ts:240`）。
+3. 解碼量預算，超額 fail closed（獨立理由 `decode_budget`；doctor 顯示
+   常數與 fail closed 行為）。
+4. 解碼後移除非可列印字元再掃。
+
+### 4.3 Review blocking 對照
+
+前一輪 review 共列 7 條 blocking（5 條漏報、2 條大規模誤拒），文件中的落點：
+
+| # | Review blocking | 文件落點 |
+|---|---|---|
+| 1 | 舊 `encoding_detection` 被 zod 靜默剝除 | §7、D3 |
+| 2 | `SENSITIVE_HINT` gate 漏報 | verdict 3b、§4.2、D2 |
+| 3 | allowlist 可被前綴／magic bytes 繞過 | verdict 3a、§4.1、D2 |
+| 4 | 解碼預算不能默默跳過 | §1.3、§4.2、步驟 3.3 |
+| 5 | 提案 2 不可順手刪掉 `urlContextHazard` | §2、verdict 2、D4、步驟 4.3、§9.9 |
+| 6 | 案例 A/B 要獨立修，不能只靠提案 2 | §1.1、步驟 1 |
+| 7 | 提案 1 不可先於提案 2，host 不可改成 2 | verdict 1、D5、步驟 5.6 |
+
+## 5. 決策
+
+- **D1**：先修 A/B。短期以來源標記（raw／stripped／folded）取代整段
+  normalization 檢查；只解掉「不在候選內、也不在 URL ±50 視窗內」的零寬／
+  同形字。stripped／folded 來源的 decoded finding 仍拒絕，等 offset map
+  落地後再改成可遮罩。
+- **D2**：不做 allowlist 與 hint gate；成本用 lossless 手段處理。
+- **D3**：`encoding_detection` 保留為 deprecated 輸入，新增
+  `encoding_depth`（schema 內 optional，解析後才補 0；不加 `.default()`）。
+  `true` 且未設 depth → 1；兩者衝突 → 載入失敗（fail closed）。depth 2
+  在步驟 5.6 開放 schema 前載入失敗。三個 host 以 `max(depth, 1)` 強制至少 1。
+- **D4**：`decodeSegments` 與 offset map 是提案 2 的核心；`runs` 與
+  `attributable` 進 `ScanWithDecodingResult`，呼叫端不再各自 locate。
+  `urlContextHazard` 保留，改用同一份 `decodeSegments` 重寫。
+- **D5**：depth 2 只在 D4 完成、map 可組合後開放；三個 host 不要趁遷移
+  改成 2。
+
+## 6. 分階段實作
+
+### 步驟 1：修 A/B 根因（獨立、小）
+
+1. `scanTextWithDecoding` 為每個 pushed 的 decoded result 標記來源
+   （`raw`／`stripped`／`folded`）。`sources` 是 Set，去重後索引會位移，
+   來源要用「字串是否等於 `text`／`stripped`／`folded`」判斷，不能依索引。
+   型別落點是 `encoding.ts:211` 的 `decoded: ScanResult[]`，消費端在
+   `encoding.ts:448-450` 與 `pseudonymization.ts:473-484`。
+2. 刪除 `encoding.ts:403` 的整段 normalization 檢查。
+3. `segmentDecodingHazard`（`pseudonymization.ts:464`）在「有 decoded
+   finding 來自非 raw 來源」時維持拒絕。`anchorDecodedFindings` 也要加同一
+   個 guard：非 raw 來源的 finding 不錨定 offsets；`decide`／redaction 路徑
+   沒有 universal rescan，不能只靠 `redactAndVerify`。以下註解在步驟 1 後
+   會變成錯的，要一起更新：`encoding.ts:378-386`、
+   `pseudonymization.ts:476-481`、`pseudonymization.ts:665-669`、
+   `pseudonymization.ts:988-992`。
+4. 回歸測試：
+   - 案例 A：整段字串含遠離候選的零寬字元（實測離最近的 percent run
+     超過 50 個單位），仍可遮罩並送出。
+   - 案例 B：同形字在 percent run 的 ±50 視窗外時可遮罩；在視窗內仍拒絕，
+     要等步驟 4.2 與 4.5 一起落地才會精確。文件不再宣稱步驟 1 能保證案例 B。
+   - 守門測試：hidden run H 與可見 run V 解出相同（或包含）的值時，
+     `protectText` 與 anchor 路徑都維持 fail closed。`protectText` 由
+     `segmentDecodingHazard`／`pseudonymization.ts:1121` 的 rescan 接住；
+     anchor 路徑由新增的來源 guard 接住，`decide` 不會產出 redacted
+     content。
+   - 既有「zero-width 在 run 內就 fail closed」行為不變（來源會是 stripped）。
+
+驗收：`npx vitest run`、`npx tsc --noEmit` 綠；案例 A 的 `protectText` 不再
+回 `encoded_content`，`scanText` 路徑產生帶 offsets 的 anchored finding；
+hidden H/V 在 anchor 路徑仍不錨定。`redactAndVerify` 對純編碼內容維持
+`verified: false`（`redactText` 不重寫編碼內容，這是既有契約）。
+review 估「約 20 行」只是樂觀估計，實際觸點（含型別與四處註解）會更多。
+
+實作結果（2026-12-03，未 commit）：`tests/encoding-hidden-source.test.ts`
+新增 8 個測試；全套 `npx vitest run` 2,243 passed、`npx tsc --noEmit` 綠。
+以真實的 `tests/encoding-redaction.test.ts`（7,744 字）重跑，`protectText`
+從 `encoded_content` 變成成功遮罩；`decide` 的 hidden-run 測試仍維持
+fail closed。
+
+> 注意：`tests/encoding-redaction.test.ts` 本身同時含編碼 fixture 與零寬
+> 素材，在未修好的 0.5.9 上讀它會讓 guarded session 被擋。修改此檔時不要
+> 把檔案內容貼進模型請求；必要時用隔離的 CLI（複製 `opencode.json`、移除
+> LeakShield plugin entry、`OPENCODE_CONFIG` 指過去）處理。
+
+### 步驟 2：掃描與定位共用結果（行為不變）
+
+1. `ScanWithDecodingResult` 新增 `runs` 與 `attributable`。步驟 4 之前，
+   `runs` 只能收 raw 來源的 run（今天的 `locateEncodedRuns` 只跑原文，
+   `encoding.ts:523-529`），否則 stripped／folded 的候選會拿到錯的 span。
+2. 三個消費端改用掃描結果：`pseudonymization.ts:498`、
+   `pseudonymization.ts:1006`、`anchorDecodedFindings`
+   （`encoding.ts:462` 與 `encoding.ts:492`，`scanText` 路徑的唯一入口是
+   `engine.ts:371-375`）。不再各自呼叫 `locateEncoded`／`locateEncodedRuns`。
+3. 行為零變化；`tests/benchmark/encoding-detection.test.ts` 把關成本。
+
+### 步驟 3：lossless 成本優化
+
+1. 以解碼後文字去重，取代以候選文字去重。
+2. 解碼後移除非可列印字元再掃（不是跳過）。
+3. 解碼量預算：常數先採 `2 x max_chars`，超額 fail closed 並回
+   `decode_budget`。doctor 只能顯示這個常數與「超額會 fail closed」的
+   行為；是否觸發是每次請求的執行期事件，不是 doctor 當下可見的狀態。
+4. 不新增設定選項，直到有實測需求。
+
+### 步驟 4：提案 2（offset map）
+
+1. `decodeSegments(text)` 回 `{ decoded, map }`；map 同時支援
+   「編碼字串 → 解碼字串」與「raw → stripped」（零寬移除要建 index map；
+   折同形字在 stripped 上是 1:1，但仍以建表實作，不假設 identity，並加
+   一個 pin 住長度保持的測試）。
+2. 刪除掃描端 ±50 context 視窗；`locateUrlRuns` 的 per-unit map 改成
+   `decodeSegments` 的輸出。`+` 的兩種詮釋（空格／字面）與 token 片段
+   保留原樣都要成為 `decodeSegments` 的明確參數，不要留在呼叫端。4.2 不可
+   先於 4.5 單獨出：整段解碼後 stripped／folded 的結果會與 raw 不同字串，
+   被步驟 1.3 的來源規則拒絕，案例 A/B 會退化回拒絕。
+3. `urlContextHazard` 改用同一份 `decodeSegments` 重寫：token 片段保留
+   原樣、只解碼非 token 片段，移除硬編碼的 `URL_CONTEXT_UNITS = 50`。
+4. 刪除 coverage 的子字串比對（`encoding.ts:412-418`）；沒有視窗就沒有
+   裁切。
+5. stripped／folded 的 run 也能映射回 raw span；hidden 候選從「拒絕」變成
+   「整段遮罩」，同時移除步驟 1 的來源標記、anchor 的來源 guard 與 403 的
+   替代檢查。
+6. 巢狀解碼：`tryDecode*` 層級共用常式，內層只呼叫 `scanTextInternal`，
+   絕不回到 `scanText`；`segmentDecodingHazard` 的 `was_truncated` 檢查
+   （`pseudonymization.ts:473-475`）要涵蓋巢狀結果。
+7. 拿掉視窗後，URL evasion 的判定（`encoding.ts:668`）會從視窗內變成整段
+   文字；這是唯一新增的拒絕來源，屬於正確的 fail closed。
+
+回歸測試與驗收：
+
+- 步驟 1 的守門測試翻轉：H 的 raw span（含零寬）整段遮罩，請求通過、
+  `pseudonymization.ts:1121` 的 rescan 乾淨；`anchorDecodedFindings` 路徑的
+  `redactAndVerify` 判定 verified。
+- 步驟 1.4 的「zero-width 在 run 內 fail closed」也一起翻轉：含零寬的 run
+  被 placeholder 整段取代，不再拒絕。
+- 既有跨 token percent seam 測試全綠。
+- 成本基準從 3x 降到 1x。
+- `npx vitest run`、`npx tsc --noEmit` 綠。
+
+### 步驟 5：提案 1（設定與 depth）
+
+1. `types.ts:52`、`loader.ts:62` 改為 depth；保留 deprecated
+   `encoding_detection`（見 D3）。設定消費端 `engine.ts:371` 與
+   `adapters/opencode/doctor.ts:877` 的 `isolateRule` 要一起改，tsc 會抓。
+2. `withEncodingDetection` 的副本收成一個 helper，內容為
+   `Math.max(depth, 1)`。具名函式只有兩份（`opencode/plugin.ts:16`、
+   `claude-code/cli.ts:27`）；`pi/extension.ts:53-56` 與
+   `transports/cli.ts:250-258` 是 inline 寫法，一併收進去。
+3. `doctor` 回報每個 host 的有效 depth，並標示 deprecated key。
+4. `--enable-encoding-detection` 保留為 depth 1 的別名；使用者已設 depth 2
+   時帶旗標要取 `max(depth, 1)`，不能被降級。
+5. 文件與 i18n：`config/guard.config.example.yaml`、`docs/configuration*.md`、
+   `docs/cli.md`、`docs/cli.zh-TW.md`、`src/i18n/en.ts:83`、
+   `src/i18n/zh-TW.ts:82`、`src/help.ts:27`、`CHANGELOG.md`。
+6. depth 2 最後才開；開放前 schema 要拒絕 `2`（load 失敗），不要默默接受
+   後降級。開放後在 `tests/encoding-redaction.test.ts` 與
+   `tests/pseudonymization.test.ts` 補巢狀案例。
+
+### 步驟 6：明確不做
+
+- encoded-FP allowlist。
+- `SENSITIVE_HINT` 作為第一輪 gate。
+
+## 7. 設定遷移
+
+最危險的點：`GuardConfigSchema` 是 `plainObject(z.object(...))`
+（`loader.ts:52-67`），zod 會靜默剝除未知 key。若直接把
+`encoding_detection` 從 schema 拿掉，既有 `guard.config.yaml` 的
+`encoding_detection: true` 會被剝除，depth 落回 0，CLI／Web 的解碼偵測
+**無聲關閉**。
+
+遷移規則：
+
+```
+encoding_detection: boolean | undefined   # deprecated
+encoding_depth: 0 | 1 | 2 | undefined     # 不加 .default()
+
+# superRefine 內依「輸入是否含該 key」解析
+depth key 未設 且 encoding_detection === true   -> depth = 1
+depth key 未設                                  -> depth = 0
+depth key 已設                                  -> 使用該值
+(true 且 depth 明確為 0) 或 (false 且 depth >= 1) -> load 失敗
+depth === 2（步驟 5.6 開放前）                -> load 失敗
+# 解析後以 transform 補上必填的 encoding_depth
+```
+
+不能寫成 `encoding_depth: z.number().default(0)`：parse 之後「未設」與
+「明確設 0」都是 0，`superRefine` 無法分辨，會讓所有既有
+`encoding_detection: true` 的設定檔落入衝突或無聲關閉。
+
+## 8. 測試矩陣
+
+| 檔案 | 要補／要改 |
+|---|---|
+| `tests/encoding-redaction.test.ts` | 案例 A、B、hidden H + 可見 V 的守門測試；步驟 4 會翻轉其中兩條 |
+| `tests/encoding-hidden-source.test.ts` | 步驟 1 新增：來源標記、案例 A/B、hidden H/V、zero-width in run |
+| `tests/encoding-detection.test.ts` | depth 遷移後的基本開關 |
+| `tests/pseudonymization.test.ts` | 巢狀解碼、跨 token seam、模型邊界 rescan |
+| `tests/redaction-verifier.test.ts` | `encoding_detected` 殘留與 verified 判定 |
+| `tests/redaction.test.ts` | 遮罩與重掃 |
+| `tests/encoding-debug.test.ts` | 解碼路徑的除錯輸出 |
+| `tests/config.test.ts` | 舊 key、衝突、預設值、depth 2 拒絕 |
+| `tests/doctor.test.ts` | 有效 depth 與 deprecated 標示 |
+| `tests/core-host-policy.test.ts` | 三個 host 強制至少 1（現有斷言是否已涵蓋需先確認） |
+| `tests/i18n.test.ts` | 新 usage／warning key |
+| `tests/benchmark/encoding-detection.test.ts` | 3x → 1x 的成本基準 |
+
+## 9. 風險與未解問題
+
+1. 步驟 1 只解掉「不在候選內、也不在 URL ±50 視窗內」的零寬／同形字。
+   stripped／folded 來源的 hidden 候選仍會拒絕，直到步驟 4；案例 B 能否
+   在步驟 1 解掉取決於同形字與 percent run 的相對位置。這是刻意的安全
+   取捨。
+2. 步驟 4 讓 hidden run 可遮罩後，要確認兩條 backstop 都乾淨：
+   `pseudonymization.ts:1121` 的 rescan，以及 `redactAndVerify` 對含零寬
+   字元 span 的 verified 判定（placeholder 取代整個 run，
+   `redaction-verifier.ts:67`、`:89`）。
+3. 「折同形字在 stripped 上是 1:1」目前是實測成立，但實作 map 時不要
+   假設 identity；步驟 4.1 的 pin 測試要保留。
+4. depth 2 時 `segmentDecodingHazard` 的 `was_truncated` 檢查要涵蓋巢狀
+   結果（`pseudonymization.ts:473-475`），否則內層截斷可能被當成乾淨。
+5. 拿掉視窗後，`locateUrlRuns` 的 evasion 判定（`encoding.ts:668`）會從
+   視窗內變成整段文字；這是唯一新增的拒絕來源，屬於正確的 fail closed。
+6. depth 2 的 Base64 缺 padding：`encoding.ts:49` 目前拒絕長度 4k+2、
+   4k+3 的無 padding 字串，只有 4k+1 是不可能的長度。這是既有漏報，建議
+   另開 issue，不夾帶進這次。
+7. base64url（`-`、`_`）不在字母表，JWT payload 在 depth 1／2 都會漏；
+   與 padding 一起另案處理。
+8. 解碼預算的常數需要實測；過小會讓大型但正常的檔案被拒。
+9. `urlContextHazard` 重寫是步驟 4 風險最高的一段，現有註解描述了許多
+   邊界（token 片段保留、malformed percent），重寫時要逐條保留。`+` 的
+   兩種詮釋在 `locateEncoded`（`encoding.ts:577-585`），`urlContextHazard`
+   只做 `+` 轉空格（`pseudonymization.ts:593`、`:604`），兩者不要混為
+   一談。
+
+## 10. Nits（另案或不阻塞）
+
+- `detectBase64Matches` 長度規則（`encoding.ts:49`）。
+- base64url 字母表。
+- `locateUrlRuns` 的 confidence 用整段 `decodedText` 測 hint
+  （`encoding.ts:659`）。
+- docstring 與程式不一致：`encoding.ts:30-37` 寫 >=32、程式是 16；
+  `encoding.ts:120` 寫 200 chars、實際是 ±50。
+- `(f as any).encoding_detected` 繞過正式型別。
+- `mergeScanResults` 的 `config` 與 `hasEncodedFindings` 未使用。
+- `detectUrlEncoding` 回傳 string 沒有 index，與另外兩個 detector 不一致。
+- `withEncodingDetection` 有兩份具名副本（`opencode/plugin.ts:16`、
+  `claude-code/cli.ts:27`）與兩份 inline（`pi/extension.ts:53-56`、
+  `transports/cli.ts:250-258`）。

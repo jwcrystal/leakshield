@@ -723,6 +723,7 @@ function locateUrlRuns(
   opts?: ScanOptions,
   state?: DecodeState,
 ): { runs: EncodedRun[]; evasion: boolean; budgetExceeded: boolean } {
+  if (state?.exceeded) return { runs: [], evasion: false, budgetExceeded: true };
   const pieces: string[] = [];
   // Per decoded UTF-16 unit: the source range it maps to, and whether it came
   // from a decoded run or a "+" (only those can hide a finding from the scan).

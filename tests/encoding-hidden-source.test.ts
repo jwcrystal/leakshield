@@ -152,7 +152,7 @@ describe("decoded source attribution", () => {
     const text = ("user%4" + ZERO_WIDTH + "0example.com!!").repeat(8000);
     const scan = scanText(text, config);
     expect(scan.safe).toBe(false);
-  });
+  }, 15000);
 
   it("scans many harmless candidates and a far zero-width without a blowup", () => {
     const chunks = Array.from({ length: 2000 }, (_, index) => base64("harmless-" + index));

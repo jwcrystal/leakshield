@@ -235,8 +235,11 @@ fail closed。
 實作結果（2026-12-03，PR 待開）：`segmentDecodingHazard` 回傳該 segment 的
 `runs`，`scanForModelBoundary` 收集並加回 full-text offset，`protectStringTx`
 直接使用，不再重跑 `locateEncodedRuns`。`anchorDecodedFindings` 改用
-`scan.runs`／`scan.attributable`。全套 2,246 tests 綠、`tsc` 乾淨；同一台
-機器上的測試時間由約 7.5s 降到約 4.1s。
+`scan.runs`／`scan.attributable`。locator 一律執行，不能因為 decoded
+findings 為空就跳過：只有 `+`、沒有 percent candidate 的 URL run 仍會把
+`+` 當空白而找到 NDA 命中，這是舊 `protectStringTx` 既有的涵蓋範圍。
+全套 2,247 tests 綠、`tsc` 乾淨；同一台機器上的測試時間由約 7.5s 降到約
+4.2s。
 
 ### 步驟 3：lossless 成本優化
 

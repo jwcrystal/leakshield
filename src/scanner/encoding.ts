@@ -363,7 +363,10 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
   // Merge results
   const encodingTypesFoundArray = Array.from(encodingTypesFound);
   const mergedResult = mergeScanResults(results, config, encodingTypesFoundArray);
-  const located = decodedResults.length > 0 ? locateEncoded(text, config, opts) : { runs: [], evasion: false };
+  // The locator also finds runs the generic decoder did not decode, e.g. a
+  // "+" treated as a space in a URL run with no percent candidate, so it
+  // must run even when decodedResults is empty.
+  const located = locateEncoded(text, config, opts);
   const decodedMatches = decodedResults.flatMap((result) =>
     result.findings.flatMap((f) => (typeof f.match_text === "string" ? [f.match_text] : [])),
   );

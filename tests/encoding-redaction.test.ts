@@ -87,20 +87,20 @@ describe("encoded findings are masked at their source span", () => {
     expect(result.safePreview).toBe("[REDACTED_API_KEY]");
   });
 
-  it("fails closed when a zero-width character sits inside the run", () => {
+  it("masks a zero-width character inside the run", () => {
     const run = b64(KEY);
     const text = `${run.slice(0, 20)}​${run.slice(20)}`;
     const result = decide(text);
-    expect(result.redactedContent).toBeUndefined();
-    expect(result.safePreview).toBeUndefined();
+    expect(result.redactedContent).toBe("[REDACTED_API_KEY]");
+    expect(result.safePreview).toBe("[REDACTED_API_KEY]");
   });
 
-  it("fails closed when a hidden run's decoded offsets collide with a direct finding", () => {
+  it("masks a hidden run whose decoded offsets collide with a direct finding", () => {
     const hidden = b64(KEY);
     const text = `${KEY} ${hidden.slice(0, 20)}\u200b${hidden.slice(20)}`;
     const result = decide(text);
-    expect(result.redactedContent).toBeUndefined();
-    expect(result.safePreview).toBeUndefined();
+    expect(result.redactedContent).toBe("[REDACTED_API_KEY] [REDACTED_API_KEY]");
+    expect(result.safePreview).toBe("[REDACTED_API_KEY] [REDACTED_API_KEY]");
   });
 
   it("still reports the encoding in the preview without plaintext", () => {
@@ -174,10 +174,10 @@ describe("several findings in one encoded run", () => {
     expect(filtered.total_findings).toBe(1);
   });
 
-  it("keeps both severities on the fail-closed path", () => {
+  it("keeps both severities when masking a hidden run", () => {
     const hidden = `${run.slice(0, 12)}\u200b${run.slice(12)}`;
     expect(severities(hidden, mixed)).toEqual(["HIGH", "LOW"]);
-    expect(decide(hidden, mixed).redactedContent).toBeUndefined();
+    expect(decide(hidden, mixed).redactedContent).toBe("[REDACTED_CUSTOM]");
   });
 
   it("reports one finding when the decoded text repeats under one rule", () => {

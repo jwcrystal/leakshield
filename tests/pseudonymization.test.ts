@@ -919,12 +919,16 @@ describe("fail-closed content hazards", () => {
     expect(ps.protectText("s", disguised)).toEqual({ ok: false, reason: "unicode_evasion" });
   });
 
-  it("refuses an encoded secret disguised with a look-alike letter (#46)", () => {
+  it("masks an encoded secret disguised with a look-alike letter (#46)", () => {
     const ps = makeService();
     const encoded = Buffer.from(`api key ${KEY1}`).toString("base64");
     const index = encoded.indexOf("a", 12);
     const disguised = `${encoded.slice(0, index)}\u0430${encoded.slice(index + 1)}`;
-    expect(ps.protectText("s", `api key: ${disguised}`).ok).toBe(false);
+    const result = ps.protectText("s", `api key: ${disguised}`);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.text).not.toContain(disguised);
+    expect(ps.restoreText("s", result.text)).toEqual({ ok: true, text: `api key: ${disguised}` });
   });
 
   it.each([
@@ -1042,12 +1046,15 @@ describe("fail-closed content hazards", () => {
     });
   });
 
-  it("refuses an encoded secret split by zero-width characters", () => {
+  it("masks an encoded secret split by zero-width characters", () => {
     const ps = makeService();
     const encoded = Buffer.from(`api key ${KEY1}`).toString("base64");
     const split = `${encoded.slice(0, 12)}\u200B${encoded.slice(12)}`;
     const result = ps.protectText("s", `data: ${split}`);
-    expect(result.ok).toBe(false);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.text).not.toContain(split);
+    expect(ps.restoreText("s", result.text)).toEqual({ ok: true, text: `data: ${split}` });
   });
 
   it("dedups identical spans from different rules and unions real overlaps", () => {
@@ -1953,19 +1960,29 @@ describe("encoded runs are masked when their source span is attributable (#48)",
     expect(tokens[0]).toMatch(/^\[SGP2:ENCODED-/);
   });
 
-  it("still refuses an encoded run hidden by zero-width characters", () => {
+  it("masks an encoded run hidden by zero-width characters", () => {
     const ps = makeService();
     const encoded = Buffer.from(`api key ${KEY1}`).toString("base64");
-    const split = `${encoded.slice(0, 12)}​${encoded.slice(12)}`;
-    expect(ps.protectText("s", `data: ${split}`)).toEqual({ ok: false, reason: "encoded_content" });
+    const split = `${encoded.slice(0, 12)}\u200b${encoded.slice(12)}`;
+    const input = `data: ${split}`;
+    const result = ps.protectText("s", input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.text).not.toContain(split);
+    expect(ps.restoreText("s", result.text)).toEqual({ ok: true, text: input });
   });
 
-  it("still refuses an encoded run hidden by a look-alike letter", () => {
+  it("masks an encoded run hidden by a look-alike letter", () => {
     const ps = makeService();
     const encoded = Buffer.from(`api key ${KEY1}`).toString("base64");
     const index = encoded.indexOf("a", 12);
-    const disguised = `${encoded.slice(0, index)}а${encoded.slice(index + 1)}`;
-    expect(ps.protectText("s", `api key: ${disguised}`)).toEqual({ ok: false, reason: "encoded_content" });
+    const disguised = `${encoded.slice(0, index)}\u0430${encoded.slice(index + 1)}`;
+    const input = `api key: ${disguised}`;
+    const result = ps.protectText("s", input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.text).not.toContain(disguised);
+    expect(ps.restoreText("s", result.text)).toEqual({ ok: true, text: input });
   });
 
   it("still refuses structural identifiers that carry an encoded secret", () => {
@@ -1983,16 +2000,16 @@ describe("encoded runs are masked when their source span is attributable (#48)",
     if (keyed.ok) expect(Object.keys(keyed.value as object)[0]).toMatch(/^\[SGP2:ENCODED-/);
   });
 
-  it("commits no mapping when a transaction that masked an encoded run is refused", () => {
+  it("commits the mapping when a hidden encoded run is masked", () => {
     const created = createPseudonymizer(baseConfig, { maxSessions: 1 });
     expect(created.ok).toBe(true);
     if (!created.ok) return;
     const encoded = Buffer.from(`api key ${KEY1}`).toString("base64");
-    const split = `${encoded.slice(0, 12)}​${encoded.slice(12)}`;
-    const refused = created.protectText("a", `user%40example.com ${split}`);
-    expect(refused.ok).toBe(false);
-    // maxSessions 1: a committed session "a" would refuse "b" with session_limit.
-    expect(created.protectText("b", "user%40example.com").ok).toBe(true);
+    const split = `${encoded.slice(0, 12)}\u200b${encoded.slice(12)}`;
+    const masked = created.protectText("a", `${EMAIL1} ${split}`);
+    expect(masked.ok).toBe(true);
+    // maxSessions 1: the committed session "a" now refuses "b".
+    expect(created.protectText("b", EMAIL1)).toEqual({ ok: false, reason: "session_limit" });
   });
 
   describe("partial masking must not erase the evidence the rescan needs", () => {
@@ -2036,16 +2053,20 @@ describe("encoded runs are masked when their source span is attributable (#48)",
       expect(ps.restoreText("s", result.text)).toEqual({ ok: true, text: input });
     });
 
-    it("refuses a key whose suffix is hidden by a zero-width character", () => {
-      const ps = makeService();
-      expect(ps.protectText("s", hiddenKey)).toEqual({ ok: false, reason: "encoded_content" });
-    });
+  it("masks a key whose suffix is hidden by a zero-width character", () => {
+    const ps = makeService();
+    const result = ps.protectText("s", hiddenKey);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.text).not.toContain(hiddenKey);
+    expect(ps.restoreText("s", result.text)).toEqual({ ok: true, text: hiddenKey });
+  });
 
-    it("refuses the hidden suffix even with an intact copy of the key earlier", () => {
-      const ps = makeService();
-      const input = `%73k%2DAbcdefghijklmnopqrstAUVWXYZ ${hiddenKey}`;
-      expect(ps.protectText("s", input)).toEqual({ ok: false, reason: "encoded_content" });
-    });
+  it("refuses a hidden suffix the locator cannot map, even with an intact copy of the key earlier", () => {
+    const ps = makeService();
+    const input = `${KEY1} ${hiddenKey}`;
+    expect(ps.protectText("s", input)).toEqual({ ok: false, reason: "encoded_content" });
+  });
 
     it("refuses an encoded run that crosses an owned token with custom rules", () => {
       const rules = [
@@ -2066,9 +2087,14 @@ describe("encoded runs are masked when their source span is attributable (#48)",
     it.each([
       ["a zero-width character", `${ZW}note `],
       ["a Cyrillic look-alike", "nоte "],
-    ])("refuses an encoded email when %s sits elsewhere in the segment", (_name, prefix) => {
+    ])("masks an encoded email when %s sits elsewhere in the segment", (_name, prefix) => {
       const ps = makeService();
-      expect(ps.protectText("s", `${prefix}user%40example.com`)).toEqual({ ok: false, reason: "encoded_content" });
+      const input = `${prefix}user%40example.com`;
+      const result = ps.protectText("s", input);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.text).not.toBe(input);
+      expect(ps.restoreText("s", result.text)).toEqual({ ok: true, text: input });
     });
 
     it("keeps masking harmless zero-width text with no encoded finding", () => {
@@ -2082,12 +2108,13 @@ describe("encoded runs are masked when their source span is attributable (#48)",
       expect(ps.restoreText("s", result.text)).toEqual({ ok: true, text: input });
     });
 
-    it("commits no mapping when these cases are refused", () => {
-      const created = createPseudonymizer(baseConfig, { maxSessions: 1 });
-      expect(created.ok).toBe(true);
-      if (!created.ok) return;
-      expect(created.protectText("a", `${EMAIL1} ${hiddenKey}`).ok).toBe(false);
-      expect(created.protectText("b", "user%40example.com").ok).toBe(true);
-    });
+  it("commits no mapping when an unmappable hidden suffix is refused", () => {
+    const created = createPseudonymizer(baseConfig, { maxSessions: 1 });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    expect(created.protectText("a", `${EMAIL1} ${hiddenKey}`)).toEqual({ ok: false, reason: "encoded_content" });
+    // The refusal commits nothing, so the single session slot is still free.
+    expect(created.protectText("b", EMAIL1).ok).toBe(true);
+  });
   });
 });

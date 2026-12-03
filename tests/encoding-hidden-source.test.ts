@@ -72,23 +72,30 @@ describe("decoded source attribution", () => {
     expect(result).toEqual({ ok: true, text: expect.any(String) });
   });
 
-  it("still refuses a look-alike inside the percent window until runs map back", () => {
+  it("masks a look-alike inside the percent window by mapping the folded run back", () => {
     const text = "prefix " + HOMOGLYPH_A + " " + percentEncode(AWS_KEY);
     const result = pseudonymizer().protectText("s", text);
-    expect(result).toEqual({ ok: false, reason: "encoded_content" });
+    expect(result).toEqual({ ok: true, text: expect.any(String) });
   });
 
-  it("refuses a hidden duplicate run even when a visible run decodes to the same value", () => {
+  it("masks a hidden duplicate run even when a visible run decodes to the same value", () => {
     const encoded = base64(AWS_KEY);
     const hidden = encoded.slice(0, 8) + ZERO_WIDTH + encoded.slice(8);
     const text = encoded + " " + hidden;
-    expect(pseudonymizer().protectText("s", text)).toEqual({ ok: false, reason: "encoded_content" });
+    const result = pseudonymizer().protectText("s", text);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.text).not.toContain(encoded);
+    expect(result.text).not.toContain(hidden);
   });
 
-  it("refuses a zero-width character inside a single encoded run", () => {
+  it("masks a zero-width character inside a single encoded run", () => {
     const encoded = base64(AWS_KEY);
     const hidden = encoded.slice(0, 8) + ZERO_WIDTH + encoded.slice(8);
-    expect(pseudonymizer().protectText("s", hidden)).toEqual({ ok: false, reason: "encoded_content" });
+    const result = pseudonymizer().protectText("s", hidden);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.text).not.toContain(encoded);
   });
 
   it("keeps the hidden duplicate detectable after redaction on the scan path", () => {
@@ -101,25 +108,51 @@ describe("decoded source attribution", () => {
     expect(verified.residualFindings).toBeGreaterThan(0);
   });
 
-  it("emits no redacted content or safe preview for a hidden duplicate", () => {
+  it("masks a hidden duplicate in decision output", () => {
     const encoded = base64(AWS_KEY);
     const hidden = encoded.slice(0, 8) + ZERO_WIDTH + encoded.slice(8);
     const text = encoded + " " + hidden;
     const decision = toDecisionResult(scanText(text, config), text, config);
-    expect(decision.redactedContent).toBeUndefined();
-    expect(decision.safePreview).toBeUndefined();
+    expect(decision.redactedContent).toBeDefined();
+    expect(decision.redactedContent).not.toContain(encoded);
+    expect(decision.redactedContent).not.toContain(hidden);
+    expect(decision.safePreview).toBeDefined();
+    expect(decision.safePreview).not.toContain(hidden);
   });
 
-  it("does not emit redacted content for a hidden percent-encoded duplicate", () => {
+  it("masks a hidden percent-encoded duplicate in decision output", () => {
     const encoded = percentEncode(AWS_KEY);
     const parts = Array.from({ length: 5 }, () => encoded);
     parts[2] = "%" + ZERO_WIDTH + parts[2].slice(1);
     const text = parts.join("!!");
-    expect(pseudonymizer().protectText("s", text)).toEqual({ ok: false, reason: "encoded_content" });
+    const result = pseudonymizer().protectText("s", text);
+    expect(result.ok).toBe(true);
     const decision = toDecisionResult(scanText(text, config), text, config);
-    expect(decision.redactedContent).toBeUndefined();
-    expect(decision.safePreview).toBeUndefined();
+    expect(decision.redactedContent).toBeDefined();
+    expect(decision.redactedContent).not.toContain(encoded);
+    expect(decision.safePreview).toBeDefined();
+    expect(decision.safePreview).not.toContain(encoded);
   });
+
+  it("keeps every finding when several share one encoded source span", () => {
+    const custom: GuardConfig = {
+      ...config,
+      custom_rules: [{ description: "domain", pattern: "example\\.com", severity: "HIGH" }],
+    };
+    const text = percentEncode("mail alice@example.com");
+    const scan = scanText(text, custom);
+    expect(scan.findings.some((finding) => finding.type === "PII_EMAIL")).toBe(true);
+    expect(scan.findings.some((finding) => finding.type === "CUSTOM" && finding.severity === "HIGH")).toBe(true);
+    const decision = toDecisionResult(scan, text, custom);
+    expect(decision.riskLevel).toBe("CRITICAL");
+    expect(decision.recommendedAction).toBe("BLOCK");
+  });
+
+  it("scans many hidden URL occurrences without quadratic range search", () => {
+    const text = ("user%4" + ZERO_WIDTH + "0example.com!!").repeat(8000);
+    const scan = scanText(text, config);
+    expect(scan.safe).toBe(false);
+  }, 15000);
 
   it("scans many harmless candidates and a far zero-width without a blowup", () => {
     const chunks = Array.from({ length: 2000 }, (_, index) => base64("harmless-" + index));

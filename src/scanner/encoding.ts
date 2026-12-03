@@ -252,6 +252,12 @@ export type DecodedSource = "raw" | "stripped" | "folded";
 export interface DecodedScanResult extends ScanResult {
   /** Which representation of the input this decoded result came from. */
   source: DecodedSource;
+  /** Candidate start in that representation. */
+  candidateIndex: number;
+  /** Candidate length in that representation. */
+  candidateLength: number;
+  /** Encoding that produced this result. */
+  kind: "Base64" | "URL" | "Hex";
 }
 
 export interface ScanWithDecodingResult {
@@ -290,7 +296,9 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
   // skipped.
   const stripped = text.replace(ZERO_WIDTH_CHARS, "");
   // A Cyrillic/Greek look-alike swapped into an encoded run hides it the same
-  // way, so decode the folded form too (#46). Decoding never recurses.
+  // way, so decode the folded form too (#46). Folding is length-preserving on
+  // the stripped text, so folded indexes map through strippedIndex unchanged.
+  // Decoding never recurses.
   const folded = foldConfusables(stripped);
   const sources = [...new Set([text, stripped, folded])];
   // Map a code-unit index of `stripped` (same length as `folded`) back to the
@@ -322,17 +330,10 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     return span === null || text.slice(span.start, span.end) !== candidate.text;
   };
   const decodedCandidates = new Set<string>();
-  const hiddenCandidates = new Set<string>();
   const firstSighting = (kind: string, candidate: string): boolean => {
     const id = `${kind}\0${candidate}`;
     if (decodedCandidates.has(id)) return false;
     decodedCandidates.add(id);
-    return true;
-  };
-  const firstHidden = (kind: string, candidate: string): boolean => {
-    const id = `${kind}\0${candidate}`;
-    if (hiddenCandidates.has(id)) return false;
-    hiddenCandidates.add(id);
     return true;
   };
 
@@ -352,7 +353,7 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     const consider = (
       kind: "Base64" | "URL" | "Hex",
       decoded: DecodingResult,
-      encodedLength: number,
+      candidate: EncodedCandidate,
       minConfidence: number,
     ): void => {
       if (decoded.confidence < minConfidence) return;
@@ -360,12 +361,18 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
       if (decodedResult === null) return;
       if (!decodedResult.safe) {
         const encoding_detected: NonNullable<Finding["encoding_detected"]> = kind === "Base64"
-          ? { type: kind, confidence: decoded.confidence, encoded_length: encodedLength, decoded_length: decoded.decoded.length }
+          ? { type: kind, confidence: decoded.confidence, encoded_length: candidate.text.length, decoded_length: decoded.decoded.length }
           : { type: kind, confidence: decoded.confidence };
         decodedResult.findings.forEach((f) => {
           (f as any).encoding_detected = { ...encoding_detected };
         });
-        decodedResults.push({ ...decodedResult, source: sourceKind });
+        decodedResults.push({
+          ...decodedResult,
+          source: sourceKind,
+          candidateIndex: candidate.index,
+          candidateLength: candidate.text.length,
+          kind,
+        });
         results.push(decodedResult);
         encodingTypesFound.add(kind);
       }
@@ -375,27 +382,27 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     for (const candidate of detectBase64Matches(source)) {
       if (decodeState.exceeded) break;
       const hidden = isHiddenOccurrence(source, candidate);
-      if (hidden ? !firstHidden("base64", candidate.text) : !firstSighting("base64", candidate.text)) continue;
+      if (!hidden && !firstSighting("base64", candidate.text)) continue;
       const decoded = tryDecodeBase64(candidate.text);
-      if (decoded) consider("Base64", decoded, candidate.text.length, 0.6);
+      if (decoded) consider("Base64", decoded, candidate, 0.6);
     }
 
     // 3. Try URL decoding
     for (const candidate of detectUrlMatches(source)) {
       if (decodeState.exceeded) break;
       const hidden = isHiddenOccurrence(source, candidate);
-      if (hidden ? !firstHidden("url", candidate.text) : !firstSighting("url", candidate.text)) continue;
+      if (!hidden && !firstSighting("url", candidate.text)) continue;
       const decoded = tryDecodeUrl(candidate.text);
-      if (decoded) consider("URL", decoded, candidate.text.length, 0.5);
+      if (decoded) consider("URL", decoded, candidate, 0.5);
     }
 
     // 4. Try Hex decoding
     for (const candidate of detectHexMatches(source)) {
       if (decodeState.exceeded) break;
       const hidden = isHiddenOccurrence(source, candidate);
-      if (hidden ? !firstHidden("hex", candidate.text) : !firstSighting("hex", candidate.text)) continue;
+      if (!hidden && !firstSighting("hex", candidate.text)) continue;
       const decoded = tryDecodeHex(candidate.text);
-      if (decoded) consider("Hex", decoded, candidate.text.length, 0.5);
+      if (decoded) consider("Hex", decoded, candidate, 0.5);
     }
   }
 
@@ -407,6 +414,66 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
   // must run even when decodedResults is empty. It shares the decode budget
   // and payload cache, so it cannot re-decode past the bound.
   const located = locateEncoded(text, config, opts, decodeState);
+  // A finding decoded only from the stripped/folded source has its run in that
+  // normalized source. Map those runs back to raw spans so they can be masked
+  // like a visible run instead of refusing the whole segment.
+  const hiddenSources = decodedResults.some((result) => result.source !== "raw")
+    ? [...new Set([stripped, folded])].filter((source) => source !== text)
+    : [];
+  let evasion = located.evasion;
+  const allRuns = [...located.runs];
+  interface LocatedHiddenRun {
+    source: DecodedSource;
+    start: number;
+    end: number;
+    decodedMatches: string[];
+  }
+  const hiddenRuns: LocatedHiddenRun[] = [];
+  for (const source of hiddenSources) {
+    if (decodeState.exceeded) break;
+    const sourceKind: DecodedSource = source === stripped ? "stripped" : "folded";
+    const hidden = locateEncoded(source, config, opts, decodeState);
+    evasion = evasion || hidden.evasion;
+    for (const run of hidden.runs) {
+      const span = mapToRaw(run.start, run.end - run.start);
+      if (span === null) continue;
+      hiddenRuns.push({
+        source: sourceKind,
+        start: run.start,
+        end: run.end,
+        decodedMatches: run.decodedMatches,
+      });
+      allRuns.push({ ...run, start: span.start, end: span.end });
+    }
+  }
+  const runsBySpan = new Map<string, EncodedRun>();
+  for (const run of allRuns) {
+    const key = `${run.start}:${run.end}`;
+    const existing = runsBySpan.get(key);
+    if (existing === undefined) {
+      runsBySpan.set(key, run);
+      continue;
+    }
+    // Same source span, different findings: keep every severity instead of
+    // dropping the later run. anchorDecodedFindings adds each finding at the
+    // span, so the highest severity still drives the decision.
+    const findings = [...existing.findings];
+    const seenFindings = new Set(findings.map((finding) => findingIdentity(finding)));
+    for (const finding of run.findings) {
+      const id = findingIdentity(finding);
+      if (seenFindings.has(id)) continue;
+      seenFindings.add(id);
+      findings.push(finding);
+    }
+    const decodedMatches = [...new Set([...existing.decodedMatches, ...run.decodedMatches])];
+    runsBySpan.set(key, {
+      ...existing,
+      severity: highestSeverity(findings),
+      findings,
+      decodedMatches,
+    });
+  }
+  const runs = [...runsBySpan.values()];
   const budgetExceeded = decodeState.exceeded;
   if (budgetExceeded) {
     // Direct consumers of this exported scanner must see an unsafe result even
@@ -421,18 +488,95 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
   const directMatches = originalResult.findings.flatMap((f) =>
     typeof f.match_text === "string" ? [f.match_text] : [],
   );
+  // A finding whose hidden point sits in the encoded part of the candidate
+  // needs a run located in the hidden source that covers that point. A hidden
+  // point only in the +/-50 context is a duplicate of the visible run, not a
+  // hidden copy, so the ordinary coverage may satisfy it.
+  const hiddenDecoded = decodedResults.filter((result) => result.source !== "raw");
+  const percentRangesBySource = new Map<DecodedSource, Array<[number, number]>>();
+  const percentRangesFor = (source: DecodedSource): Array<[number, number]> => {
+    const cached = percentRangesBySource.get(source);
+    if (cached !== undefined) return cached;
+    const sourceText = source === "stripped" ? stripped : folded;
+    const ranges: Array<[number, number]> = [];
+    for (const match of sourceText.matchAll(PERCENT_RUNS)) {
+      ranges.push([match.index, match.index + match[0].length]);
+    }
+    percentRangesBySource.set(source, ranges);
+    return ranges;
+  };
+  /**
+   * True when [from, to) contains a point changed by normalization. For a URL
+   * candidate only a point inside a percent run counts; context-only changes
+   * belong to the visible run variant.
+   */
+  const hiddenPointIn = (result: DecodedScanResult, from: number, to: number): boolean => {
+    const sourceText = result.source === "stripped" ? stripped : folded;
+    const percentRanges = result.kind === "URL" ? percentRangesFor(result.source) : null;
+    for (let index = from; index < to; index += 1) {
+      const rawIndex = strippedIndex === null ? index : strippedIndex[index];
+      const changed = rawIndex !== undefined && text[rawIndex] !== sourceText[index];
+      const gap =
+        strippedIndex !== null &&
+        index + 1 < to &&
+        strippedIndex[index + 1] > strippedIndex[index] + 1;
+      if (!changed && !gap) continue;
+      if (percentRanges !== null && !percentRanges.some(([rangeStart, rangeEnd]) => index >= rangeStart && index < rangeEnd)) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  };
+  const runCoversHiddenPoint = (result: DecodedScanResult, run: LocatedHiddenRun): boolean =>
+    hiddenPointIn(
+      result,
+      Math.max(run.start, result.candidateIndex),
+      Math.min(run.end, result.candidateIndex + result.candidateLength),
+    );
+  const hiddenPointInEncodedRegion = (result: DecodedScanResult): boolean =>
+    hiddenPointIn(result, result.candidateIndex, result.candidateIndex + result.candidateLength);
+  const matchCoveredBy = (decodedMatches: readonly string[], match: string): boolean =>
+    decodedMatches.some((decodedMatch) => decodedMatch === match || decodedMatch.includes(match));
+  let hiddenAttributable = true;
+  for (const result of hiddenDecoded) {
+    const candidateStart = result.candidateIndex;
+    const candidateEnd = candidateStart + result.candidateLength;
+    const needsHiddenRun = hiddenPointInEncodedRegion(result);
+    for (const finding of result.findings) {
+      const match = finding.match_text;
+      if (typeof match !== "string") {
+        hiddenAttributable = false;
+        break;
+      }
+      const covered = needsHiddenRun
+        ? hiddenRuns.some((run) =>
+            run.source === result.source &&
+            run.start < candidateEnd && run.end > candidateStart &&
+            runCoversHiddenPoint(result, run) &&
+            matchCoveredBy(run.decodedMatches, match),
+          )
+        : runs.some((run) => matchCoveredBy(run.decodedMatches, match)) ||
+          directMatches.some((direct) => direct === match || direct.includes(match));
+      if (!covered) {
+        hiddenAttributable = false;
+        break;
+      }
+    }
+    if (!hiddenAttributable) break;
+  }
   const attributable =
     !budgetExceeded &&
+    hiddenAttributable &&
     (decodedResults.length === 0 ||
-      (!decodedResults.some((result) => result.source !== "raw") &&
-        decodedFindingsAttributable(text, config, opts, decodedMatches, directMatches, located)));
+      decodedFindingsAttributable(text, config, opts, decodedMatches, directMatches, { runs, evasion }));
 
   return {
     original: originalResult,
     decoded: decodedResults,
     was_decoded: encodingTypesFound.size > 0,
     encoding_types_found: Array.from(encodingTypesFound),
-    runs: located.runs,
+    runs,
     attributable,
     budget_exceeded: budgetExceeded,
     ...mergedResult,
@@ -504,10 +648,9 @@ export interface EncodedRun {
  *
  * Normalization is deliberately not checked here: a zero-width or look-alike
  * character anywhere in the segment used to refuse the whole request even when
- * it sat far from every encoded run. A decoded finding that came from the
- * stripped/folded source is the caller's concern instead: segmentDecodingHazard
- * and anchorDecodedFindings reject it until those runs can be mapped back, and
- * redactAndVerify stays the outer backstop.
+ * it sat far from every encoded run. scanTextWithDecoding maps the runs of the
+ * stripped/folded source back to raw spans and passes them in, so a finding
+ * decoded from those sources is covered like a visible run.
  */
 export function decodedFindingsAttributable(
   text: string,
@@ -550,8 +693,8 @@ function findingIdentity(finding: Finding): string {
  * placeholder replaces the whole run.
  *
  * When the decoded findings cannot all be attributed to located runs (a
- * hidden run from the stripped/folded source, a Unicode evasion, a finding
- * without text), it fails closed:
+ * finding no located run covers, a Unicode evasion, a finding without text),
+ * it fails closed:
  * every encoded finding loses its offsets, so no redacted content or safe
  * preview is built for the result. `encoding_detected` is kept either way,
  * which the redaction verifier and deidentify rely on to stay fail-closed.

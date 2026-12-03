@@ -7,6 +7,7 @@ import type { Finding, GuardConfig, ScanResult } from "../types.js";
 import { ZERO_WIDTH_CHARS, scanTextInternal, type ScanOptions } from "./engine.js";
 import { foldConfusables } from "./unicode.js";
 import { getLineCol } from "./utils.js";
+import { t } from "../i18n/index.js";
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
@@ -18,6 +19,52 @@ export interface DecodingResult {
 
 /** Decoded text that hints at a credential; raises the decoder's confidence. */
 const SENSITIVE_HINT = /(?:api|key|secret|token|password|sk-|ghp_|gho_)/i;
+
+/** Fail-closed marker when the decoder stopped before covering the input. */
+function decodeBudgetFinding(): Finding {
+  return {
+    type: "ENCODED",
+    severity: "HIGH",
+    line: 1,
+    column: 1,
+    preview: "****",
+    description: t("scan.warning_decode_budget"),
+  };
+}
+
+/** Shared decode work for the scan and its source-span locator. */
+interface DecodeState {
+  units: number;
+  limit: number;
+  exceeded: boolean;
+  scans: Map<string, ScanResult>;
+}
+
+/**
+ * Scan one decoded payload, counting it against the budget only on the first
+ * scan. Returns null once the budget is exhausted, so callers fail closed
+ * instead of continuing to decode.
+ */
+function scanDecoded(
+  state: DecodeState,
+  kind: "Base64" | "URL" | "Hex",
+  decoded: string,
+  config: GuardConfig,
+  opts: ScanOptions | undefined,
+): ScanResult | null {
+  if (state.exceeded) return null;
+  const key = `${kind}\0${decoded}`;
+  const cached = state.scans.get(key);
+  if (cached !== undefined) return cached;
+  state.units += decoded.length;
+  if (state.units > state.limit) {
+    state.exceeded = true;
+    return null;
+  }
+  const result = scanTextInternal(decoded, config, opts);
+  state.scans.set(key, result);
+  return result;
+}
 
 /** A detected candidate and where it starts in the text it was detected in. */
 interface EncodedCandidate {
@@ -216,6 +263,8 @@ export interface ScanWithDecodingResult {
   runs: EncodedRun[];
   /** True when every decoded finding is covered by a located run. */
   attributable: boolean;
+  /** True when decoding stopped after exceeding 2 x settings.max_chars. */
+  budget_exceeded: boolean;
   safe: boolean;
   total_findings: number;
   findings: import("../types.js").Finding[];
@@ -287,76 +336,66 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     return true;
   };
 
+  const decodeState: DecodeState = {
+    units: 0,
+    limit: 2 * config.settings.max_chars,
+    exceeded: false,
+    scans: new Map(),
+  };
+
   for (const source of sources) {
+    if (decodeState.exceeded) break;
     const sourceKind: DecodedSource =
       source === text ? "raw" : source === stripped ? "stripped" : "folded";
+    // Scan each distinct decoded payload once, even when it came from several
+    // candidates; still record a hidden occurrence so attribution can refuse.
+    const consider = (
+      kind: "Base64" | "URL" | "Hex",
+      decoded: DecodingResult,
+      encodedLength: number,
+      minConfidence: number,
+    ): void => {
+      if (decoded.confidence < minConfidence) return;
+      const decodedResult = scanDecoded(decodeState, kind, decoded.decoded, config, opts);
+      if (decodedResult === null) return;
+      if (!decodedResult.safe) {
+        const encoding_detected: NonNullable<Finding["encoding_detected"]> = kind === "Base64"
+          ? { type: kind, confidence: decoded.confidence, encoded_length: encodedLength, decoded_length: decoded.decoded.length }
+          : { type: kind, confidence: decoded.confidence };
+        decodedResult.findings.forEach((f) => {
+          (f as any).encoding_detected = { ...encoding_detected };
+        });
+        decodedResults.push({ ...decodedResult, source: sourceKind });
+        results.push(decodedResult);
+        encodingTypesFound.add(kind);
+      }
+    };
+
     // 2. Try Base64 decoding
     for (const candidate of detectBase64Matches(source)) {
+      if (decodeState.exceeded) break;
       const hidden = isHiddenOccurrence(source, candidate);
       if (hidden ? !firstHidden("base64", candidate.text) : !firstSighting("base64", candidate.text)) continue;
       const decoded = tryDecodeBase64(candidate.text);
-      if (decoded && decoded.confidence >= 0.6) {
-        const decodedResult = scanTextInternal(decoded.decoded, config, opts);
-        if (!decodedResult.safe) {
-          decodedResults.push({ ...decodedResult, source: sourceKind });
-          results.push(decodedResult);
-          encodingTypesFound.add('Base64');
-
-          // Add metadata about the encoding
-          decodedResult.findings.forEach(f => {
-            (f as any).encoding_detected = {
-              type: 'Base64',
-              confidence: decoded.confidence,
-              encoded_length: candidate.text.length,
-              decoded_length: decoded.decoded.length,
-            };
-          });
-        }
-      }
+      if (decoded) consider("Base64", decoded, candidate.text.length, 0.6);
     }
 
     // 3. Try URL decoding
     for (const candidate of detectUrlMatches(source)) {
+      if (decodeState.exceeded) break;
       const hidden = isHiddenOccurrence(source, candidate);
       if (hidden ? !firstHidden("url", candidate.text) : !firstSighting("url", candidate.text)) continue;
       const decoded = tryDecodeUrl(candidate.text);
-      if (decoded && decoded.confidence >= 0.5) {
-        const decodedResult = scanTextInternal(decoded.decoded, config, opts);
-        if (!decodedResult.safe) {
-          decodedResults.push({ ...decodedResult, source: sourceKind });
-          results.push(decodedResult);
-          encodingTypesFound.add('URL');
-
-          decodedResult.findings.forEach(f => {
-            (f as any).encoding_detected = {
-              type: 'URL',
-              confidence: decoded.confidence,
-            };
-          });
-        }
-      }
+      if (decoded) consider("URL", decoded, candidate.text.length, 0.5);
     }
 
     // 4. Try Hex decoding
     for (const candidate of detectHexMatches(source)) {
+      if (decodeState.exceeded) break;
       const hidden = isHiddenOccurrence(source, candidate);
       if (hidden ? !firstHidden("hex", candidate.text) : !firstSighting("hex", candidate.text)) continue;
       const decoded = tryDecodeHex(candidate.text);
-      if (decoded && decoded.confidence >= 0.5) {
-        const decodedResult = scanTextInternal(decoded.decoded, config, opts);
-        if (!decodedResult.safe) {
-          decodedResults.push({ ...decodedResult, source: sourceKind });
-          results.push(decodedResult);
-          encodingTypesFound.add('Hex');
-
-          decodedResult.findings.forEach(f => {
-            (f as any).encoding_detected = {
-              type: 'Hex',
-              confidence: decoded.confidence,
-            };
-          });
-        }
-      }
+      if (decoded) consider("Hex", decoded, candidate.text.length, 0.5);
     }
   }
 
@@ -365,8 +404,17 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
   const mergedResult = mergeScanResults(results, config, encodingTypesFoundArray);
   // The locator also finds runs the generic decoder did not decode, e.g. a
   // "+" treated as a space in a URL run with no percent candidate, so it
-  // must run even when decodedResults is empty.
-  const located = locateEncoded(text, config, opts);
+  // must run even when decodedResults is empty. It shares the decode budget
+  // and payload cache, so it cannot re-decode past the bound.
+  const located = locateEncoded(text, config, opts, decodeState);
+  const budgetExceeded = decodeState.exceeded;
+  if (budgetExceeded) {
+    // Direct consumers of this exported scanner must see an unsafe result even
+    // when the budget ran out before any sensitive payload was decoded.
+    mergedResult.findings.push(decodeBudgetFinding());
+    mergedResult.total_findings += 1;
+    mergedResult.safe = false;
+  }
   const decodedMatches = decodedResults.flatMap((result) =>
     result.findings.flatMap((f) => (typeof f.match_text === "string" ? [f.match_text] : [])),
   );
@@ -374,9 +422,10 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     typeof f.match_text === "string" ? [f.match_text] : [],
   );
   const attributable =
-    decodedResults.length === 0 ||
-    (!decodedResults.some((result) => result.source !== "raw") &&
-      decodedFindingsAttributable(text, config, opts, decodedMatches, directMatches, located));
+    !budgetExceeded &&
+    (decodedResults.length === 0 ||
+      (!decodedResults.some((result) => result.source !== "raw") &&
+        decodedFindingsAttributable(text, config, opts, decodedMatches, directMatches, located)));
 
   return {
     original: originalResult,
@@ -385,6 +434,7 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     encoding_types_found: Array.from(encodingTypesFound),
     runs: located.runs,
     attributable,
+    budget_exceeded: budgetExceeded,
     ...mergedResult,
   };
 }
@@ -535,7 +585,11 @@ export function anchorDecodedFindings(
       const { match_start: _start, match_end: _end, ...rest } = finding;
       stripped.push(rest);
     }
-    return [...scan.original.findings, ...stripped];
+    return [
+      ...scan.original.findings,
+      ...stripped,
+      ...(scan.budget_exceeded ? [decodeBudgetFinding()] : []),
+    ];
   }
 
   const anchored: Finding[] = [];
@@ -607,15 +661,29 @@ function hasUnicodeEvasion(findings: readonly Finding[]): boolean {
   return findings.some((f) => (f as { unicode_detected?: unknown }).unicode_detected !== undefined);
 }
 
-function locateEncoded(text: string, config: GuardConfig, opts?: ScanOptions): { runs: EncodedRun[]; evasion: boolean } {
+function locateEncoded(
+  text: string,
+  config: GuardConfig,
+  opts?: ScanOptions,
+  state?: DecodeState,
+): { runs: EncodedRun[]; evasion: boolean } {
   const runs: EncodedRun[] = [];
   let evasion = false;
 
-  const locate = (candidates: EncodedCandidate[], decode: (s: string) => DecodingResult | null, minConfidence: number): void => {
+  const locate = (
+    candidates: EncodedCandidate[],
+    decode: (s: string) => DecodingResult | null,
+    minConfidence: number,
+    kind: "Base64" | "Hex",
+  ): void => {
     for (const candidate of candidates) {
+      if (state?.exceeded) return;
       const decoded = decode(candidate.text);
       if (!decoded || decoded.confidence < minConfidence) continue;
-      const result = scanTextInternal(decoded.decoded, config, opts);
+      const result = state === undefined
+        ? scanTextInternal(decoded.decoded, config, opts)
+        : scanDecoded(state, kind, decoded.decoded, config, opts);
+      if (result === null) return;
       if (!result.safe) {
         if (hasUnicodeEvasion(result.findings)) evasion = true;
         const type = decoded.encoding_type as "Base64" | "Hex";
@@ -632,18 +700,19 @@ function locateEncoded(text: string, config: GuardConfig, opts?: ScanOptions): {
       }
     }
   };
-  locate(detectBase64Matches(text), tryDecodeBase64, 0.6);
-  locate(detectHexMatches(text), tryDecodeHex, 0.5);
+  locate(detectBase64Matches(text), tryDecodeBase64, 0.6, "Base64");
+  locate(detectHexMatches(text), tryDecodeHex, 0.5, "Hex");
 
-  const locateUrl = (plusAsSpace: boolean): void => {
-    const url = locateUrlRuns(text, config, plusAsSpace, opts);
+  const locateUrl = (plusAsSpace: boolean): boolean => {
+    const url = locateUrlRuns(text, config, plusAsSpace, opts, state);
     runs.push(...url.runs);
     if (url.evasion) evasion = true;
+    return url.budgetExceeded;
   };
-  locateUrl(true);
+  if (locateUrl(true)) return { runs: [], evasion };
   // "+" is ambiguous: as a space it splits "a+b%40example.com" and would leave
   // "a+" unmasked, so also locate with "+" kept literal. Callers merge overlaps.
-  if (text.includes("+")) locateUrl(false);
+  if (text.includes("+") && locateUrl(false)) return { runs: [], evasion };
   return { runs, evasion };
 }
 
@@ -652,7 +721,9 @@ function locateUrlRuns(
   config: GuardConfig,
   plusAsSpace: boolean,
   opts?: ScanOptions,
-): { runs: EncodedRun[]; evasion: boolean } {
+  state?: DecodeState,
+): { runs: EncodedRun[]; evasion: boolean; budgetExceeded: boolean } {
+  if (state?.exceeded) return { runs: [], evasion: false, budgetExceeded: true };
   const pieces: string[] = [];
   // Per decoded UTF-16 unit: the source range it maps to, and whether it came
   // from a decoded run or a "+" (only those can hide a finding from the scan).
@@ -695,11 +766,14 @@ function locateUrlRuns(
     anyHot = true;
   }
   addLiteral(cursor, text.length);
-  if (!anyHot) return { runs: [], evasion: false };
+  if (!anyHot) return { runs: [], evasion: false, budgetExceeded: false };
 
   const decodedText = pieces.join("");
-  const result = scanTextInternal(decodedText, config, opts);
-  if (result.safe || result.was_truncated) return { runs: [], evasion: false };
+  const result = state === undefined
+    ? scanTextInternal(decodedText, config, opts)
+    : scanDecoded(state, "URL", decodedText, config, opts);
+  if (result === null) return { runs: [], evasion: false, budgetExceeded: true };
+  if (result.safe || result.was_truncated) return { runs: [], evasion: false, budgetExceeded: false };
 
   const runs: EncodedRun[] = [];
   for (const finding of result.findings) {
@@ -726,5 +800,5 @@ function locateUrlRuns(
       findings: [{ ...finding, encoding_detected }],
     });
   }
-  return { runs, evasion: hasUnicodeEvasion(result.findings) };
+  return { runs, evasion: hasUnicodeEvasion(result.findings), budgetExceeded: false };
 }

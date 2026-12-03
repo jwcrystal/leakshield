@@ -9,6 +9,7 @@ export const en = {
     "⛔ Please address the above sensitive items before sending to AI services. Use placeholder data or remove sensitive fields, then retry.",
   "scan.warning_encoded": "Encoded content: {types}",
   "scan.warning_truncated": "Content truncated",
+  "scan.warning_decode_budget": "Encoded content not fully scanned: decode budget exceeded",
   "scan.warning_zero_width": "Zero-width characters",
   "scan.warning_suspicious_unicode": "Suspicious Unicode",
 

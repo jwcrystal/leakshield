@@ -1,7 +1,7 @@
 # Encoding detection 設計 review 與分階段實作計畫
 
 - 日期：2026-12-03
-- 狀態：review 完成；步驟 1 已合併（#174）；步驟 2 已開 PR #175（通過 blocking review，待合併），其餘階段待做
+- 狀態：review 完成；步驟 1 合併（#174）、步驟 2 合併（#175）、步驟 3 PR #176（通過 blocking review，待合併），其餘階段待做
 - 基線：LeakShield 0.5.9（`3927000`）
 - Reviewer：`zai-coding-plan/glm-5.4`（session `ses_dc5a8ca44ffeUI53YQ7yf2DCz0`）
 - 一致性 review：`zai-coding-plan/glm-5.4`（session `ses_dc5948725ffeACqEg7NxVODvCF`），已套用其修正
@@ -243,12 +243,27 @@ findings 為空就跳過：只有 `+`、沒有 percent candidate 的 URL run 仍
 
 ### 步驟 3：lossless 成本優化
 
-1. 以解碼後文字去重，取代以候選文字去重。
-2. 解碼後移除非可列印字元再掃（不是跳過）。
+1. 以解碼後文字去重，取代以候選文字去重；hidden occurrence 仍要留下
+   來源標記。
+2. 解碼後移除非可列印字元再掃（不是跳過）。延後到步驟 4：這個轉換必須
+   和 locator 的 per-unit map 共用同一份結果，否則 match_text 對不上會變成
+   大量 fail closed；等 `decodeSegments` 一起做。
 3. 解碼量預算：常數先採 `2 x max_chars`，超額 fail closed 並回
-   `decode_budget`。doctor 只能顯示這個常數與「超額會 fail closed」的
-   行為；是否觸發是每次請求的執行期事件，不是 doctor 當下可見的狀態。
+   `decode_budget`。doctor 顯示常數與行為延後到步驟 5（設定整理時一起
+   做）；目前 `prepare.mask` marker 已會帶 `reason=decode_budget`。
 4. 不新增設定選項，直到有實測需求。
+
+實作結果（2026-12-03，PR #176）：`consider()` 以 `${kind}\\0${decoded}` 去重
+掃描，但保留 hidden 來源標記；`decodedUnits` 超過 `2 x max_chars` 時停止
+解碼。定位器與掃描共用同一個 `DecodeState`（預算＋payload 快取），超額後
+不再解碼或掃描，也不會回傳部分 runs。`scanTextWithDecoding` 回
+`budget_exceeded`，並在自己的結果裡加一個無 span 的 `ENCODED` HIGH finding
+（`safe=false`），`anchorDecodedFindings` 的 fail-closed 路徑也保留它，直接
+使用 exported scanner 的 consumer 不會 fail-open。inline 路徑回
+`decode_budget`。定位器入口（含 plusAsSpace 兩輪）在預算耗盡時直接回空
+runs，不再建 map 或解碼；候選偵測本身仍可能先建陣列，這不是整條管線的
+記憶體硬上限（reviewer 非阻塞提醒）。新增
+`tests/encoding-decode-budget.test.ts`；全套 2,249 tests 綠、`tsc` 乾淨。
 
 ### 步驟 4：提案 2（offset map）
 
@@ -369,13 +384,14 @@ depth === 2（步驟 5.6 開放前）                -> load 失敗
    結果（`pseudonymization.ts:473-475`），否則內層截斷可能被當成乾淨。
 5. 拿掉視窗後，`locateUrlRuns` 的 evasion 判定（`encoding.ts:668`）會從
    視窗內變成整段文字；這是唯一新增的拒絕來源，屬於正確的 fail closed。
-6. depth 2 的 Base64 缺 padding：`encoding.ts:49` 目前拒絕長度 4k+2、
-   4k+3 的無 padding 字串，只有 4k+1 是不可能的長度。這是既有漏報，建議
-   另開 issue，不夾帶進這次。
-7. base64url（`-`、`_`）不在字母表，JWT payload 在 depth 1／2 都會漏；
-   與 padding 一起另案處理。
-8. 解碼預算的常數需要實測；過小會讓大型但正常的檔案被拒。
-9. `urlContextHazard` 重寫是步驟 4 風險最高的一段，現有註解描述了許多
+6. Base64 缺 padding 與 base64url：追蹤 #177。`encoding.ts:49` 目前拒絕
+   長度 4k+2、4k+3 的無 padding 字串（只有 4k+1 不可能）；字母表也缺
+   `-`／`_`。這一項排在步驟 3 之後、depth 2 之前，單獨 PR：depth 沒有內層
+   base64url 沒有意義，而且這是候選規則變更，適合單獨回滾。實作不只要改
+   regex，還要加 round-trip 或可列印比例檢查，測試要有 kebab-case
+   identifier、UUID、git hash 的反例。
+7. 解碼預算的常數需要實測；過小會讓大型但正常的檔案被拒。
+8. `urlContextHazard` 重寫是步驟 4 風險最高的一段，現有註解描述了許多
    邊界（token 片段保留、malformed percent），重寫時要逐條保留。`+` 的
    兩種詮釋在 `locateEncoded`（`encoding.ts:577-585`），`urlContextHazard`
    只做 `+` 轉空格（`pseudonymization.ts:593`、`:604`），兩者不要混為

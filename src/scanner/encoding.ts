@@ -7,6 +7,7 @@ import type { Finding, GuardConfig, ScanResult } from "../types.js";
 import { ZERO_WIDTH_CHARS, scanTextInternal, type ScanOptions } from "./engine.js";
 import { foldConfusables } from "./unicode.js";
 import { getLineCol } from "./utils.js";
+import { t } from "../i18n/index.js";
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
@@ -18,6 +19,18 @@ export interface DecodingResult {
 
 /** Decoded text that hints at a credential; raises the decoder's confidence. */
 const SENSITIVE_HINT = /(?:api|key|secret|token|password|sk-|ghp_|gho_)/i;
+
+/** Fail-closed marker when the decoder stopped before covering the input. */
+function decodeBudgetFinding(): Finding {
+  return {
+    type: "ENCODED",
+    severity: "HIGH",
+    line: 1,
+    column: 1,
+    preview: "****",
+    description: t("scan.warning_decode_budget"),
+  };
+}
 
 /** A detected candidate and where it starts in the text it was detected in. */
 interface EncodedCandidate {
@@ -365,6 +378,13 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
   // Merge results
   const encodingTypesFoundArray = Array.from(encodingTypesFound);
   const mergedResult = mergeScanResults(results, config, encodingTypesFoundArray);
+  if (budgetExceeded) {
+    // Direct consumers of this exported scanner must see an unsafe result even
+    // when the budget ran out before any sensitive payload was decoded.
+    mergedResult.findings.push(decodeBudgetFinding());
+    mergedResult.total_findings += 1;
+    mergedResult.safe = false;
+  }
   // The locator also finds runs the generic decoder did not decode, e.g. a
   // "+" treated as a space in a URL run with no percent candidate, so it
   // must run even when decodedResults is empty.
@@ -539,7 +559,11 @@ export function anchorDecodedFindings(
       const { match_start: _start, match_end: _end, ...rest } = finding;
       stripped.push(rest);
     }
-    return [...scan.original.findings, ...stripped];
+    return [
+      ...scan.original.findings,
+      ...stripped,
+      ...(scan.budget_exceeded ? [decodeBudgetFinding()] : []),
+    ];
   }
 
   const anchored: Finding[] = [];

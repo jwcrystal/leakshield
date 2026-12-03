@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { scanText } from "../src/scanner/engine.js";
+import { scanTextWithDecoding } from "../src/scanner/encoding.js";
 import { createPseudonymizer } from "../src/decision/pseudonymization.js";
 import { toDecisionResult } from "../src/decision/model.js";
 import type { GuardConfig } from "../src/types.js";
@@ -27,6 +28,11 @@ describe("decode budget", () => {
     const scan = scanText(text, config);
     expect(scan.safe).toBe(false);
     expect(scan.findings.some((finding) => finding.type === "ENCODED")).toBe(true);
+
+    const direct = scanTextWithDecoding(text, config);
+    expect(direct.budget_exceeded).toBe(true);
+    expect(direct.safe).toBe(false);
+    expect(direct.findings.some((finding) => finding.type === "ENCODED")).toBe(true);
 
     const created = createPseudonymizer(config);
     expect(created.ok).toBe(true);

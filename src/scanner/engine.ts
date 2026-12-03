@@ -373,18 +373,6 @@ export function scanText(text: string, config: GuardConfig, opts?: ScanOptions):
     // Decoded findings carry offsets of the decoded string; anchor them to
     // spans of `text` so redaction and previews apply to the right bytes.
     const findings = encoding.anchorDecodedFindings(text, result, config, opts);
-    if (result.budget_exceeded) {
-      // Keep the scan fail-closed: the finding has no source span, so no
-      // redacted content or safe preview can be built from it.
-      findings.push({
-        type: "ENCODED",
-        severity: "HIGH",
-        line: 1,
-        column: 1,
-        preview: "****",
-        description: t("scan.warning_decode_budget"),
-      });
-    }
 
     // Generate proper summary based on the anchored results
     const safe = findings.length === 0;

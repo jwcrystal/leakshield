@@ -583,6 +583,15 @@ function urlContextHazard(
     }
     // Token interior in the changed representation: exempt before overlap.
     if (containedInAnySpan({ start, end }, ownedRanges)) continue;
+    // Only a decoded unit can form a crossing the direct scan cannot see. A
+    // finding with no hot unit is byte-identical to the source, so the direct
+    // scan already reported it and the split-around-token path masks it; an
+    // unrelated distant escape must not turn it into a decoded crossing.
+    let decoded = false;
+    for (let index = start; index < end && !decoded; index += 1) {
+      decoded = segments.map.hot[index];
+    }
+    if (!decoded) continue;
     // Everything else is decoded sensitive content. A maskable (input)
     // scan tolerates only findings that touch no retained token fragment
     // (the locator masks those whole); a match overlapping a fragment

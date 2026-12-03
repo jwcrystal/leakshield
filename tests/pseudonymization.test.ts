@@ -873,6 +873,28 @@ describe("issued-token epochs and interior overlaps (deterministic crypto)", () 
     expect(created.protectText("s", payload)).toEqual({ ok: false, reason: "encoded_content" });
   });
 
+  it("lets a literal token crossing through when a distant escape activates the hazard", () => {
+    epochHex = EPOCH_HEX_AA;
+    const rule = { description: "bracket-plus", pattern: "\\] plus", severity: "HIGH" as const };
+    const created = createWithEpoch(configWith({}, [rule]));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const issued = created.protectText("s", KEY1);
+    expect(issued.ok).toBe(true);
+    if (!issued.ok) return;
+    const t = tokensIn(issued.text)[0];
+    // The crossing is literal and the direct scan already finds it; the
+    // distant %41 must not turn it into a decoded crossing.
+    const payload = `${t} plus ${"x".repeat(100)} %41`;
+    const result = created.protectText("s", payload);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(created.restoreText("s", result.text)).toEqual({
+      ok: true,
+      text: `${KEY1} plus ${"x".repeat(100)} %41`,
+    });
+  });
+
   it("still accepts a harmless run far from a token", () => {
     epochHex = EPOCH_HEX_AA;
     const qzRule = { description: "q-through-z", pattern: "Q.*Z", severity: "HIGH" as const };

@@ -616,6 +616,24 @@ describe("transparent outbound request snapshots", () => {
     expect(serialized).toMatch(TOKEN_RE);
   });
 
+  it("block masks attachment-shaped tool arguments instead of replacing them", async () => {
+    const { hook } = await arm();
+    const event = requestEvent();
+    const email = ["alice", "@", "example.com"].join("");
+    const content = (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[1].content;
+    // A tool argument shaped like a media/file part is data: block mode must
+    // mask it, not swap it for the omission notice that would corrupt the call.
+    content[0].input = { records: [{ type: "file", note: `contact ${email}` }] };
+
+    await hook("session:context")(event);
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(email);
+    expect(serialized).toMatch(TOKEN_RE);
+    expect(serialized).not.toContain("attachment omitted");
+    const records = (content[0].input as { records: Array<{ type: string }> }).records;
+    expect(records[0].type).toBe("file");
+  });
+
   it("still refuses a toJSON-bearing host object outside an attachment part", async () => {
     const { hook } = await arm();
     const event = requestEvent();
@@ -626,6 +644,139 @@ describe("transparent outbound request snapshots", () => {
     });
 
     await expect(hook("session:context")(event)).rejects.toThrow(PROTECT_FAILED);
+  });
+
+  // #164: attachment slots are exempt from publication checks only at real part
+  // positions. A tool argument that serializes itself must refuse, or the
+  // masked projection is bypassed at serialization time.
+  it.each(["block", "allow"] as const)(
+    "refuses a toJSON-bearing object inside a tool argument with %s",
+    async (policy) => {
+      const { hook } = await arm(baseConfig, policy);
+      const event = requestEvent();
+      const email = ["alice", "@", "example.com"].join("");
+      const content = (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[1].content;
+      content[0].input = {
+        records: [
+          {
+            type: "file",
+            toJSON() {
+              return { type: "file", note: `contact ${email}` };
+            },
+          },
+        ],
+      };
+
+      await expect(hook("session:context")(event)).rejects.toThrow(PROTECT_FAILED);
+    },
+  );
+
+  // The exemption belongs to the slot, not the object: the same instance
+  // aliased into a tool argument must still refuse to serialize itself.
+  it.each(["block", "allow"] as const)(
+    "refuses a serializing attachment aliased into a tool argument with %s",
+    async (policy) => {
+      const { hook } = await arm(baseConfig, policy);
+      const event = requestEvent();
+      const email = ["alice", "@", "example.com"].join("");
+      const shared = {
+        type: "file",
+        toJSON() {
+          return { type: "file", note: `contact ${email}` };
+        },
+      };
+      const messages = event.messages as Array<{ content: Array<Record<string, unknown>> }>;
+      messages[0].content.push(shared);
+      messages[1].content[0].input = { records: [shared] };
+
+      await expect(hook("session:context")(event)).rejects.toThrow(PROTECT_FAILED);
+    },
+  );
+
+  it.each(["block", "allow"] as const)(
+    "refuses an aliased part array under a tool argument with %s",
+    async (policy) => {
+      const { hook } = await arm(baseConfig, policy);
+      const event = requestEvent();
+      const email = ["alice", "@", "example.com"].join("");
+      const messages = event.messages as Array<{ content: Array<Record<string, unknown>> }>;
+      messages[0].content.push({
+        type: "file",
+        toJSON() {
+          return { type: "file", note: `contact ${email}` };
+        },
+      });
+      // The whole parts array is aliased into a tool argument: that path is
+      // not a part position, so the normal checks apply there.
+      messages[1].content[0].input = { records: messages[0].content };
+
+      await expect(hook("session:context")(event)).rejects.toThrow(PROTECT_FAILED);
+    },
+  );
+
+  // The slot stays authoritative during in-place publication. Without that, a
+  // shared live object would get the slot's original written back over the
+  // masked value at the data position (#169).
+  it("allow does not restore plaintext into a tool argument aliased with an attachment", async () => {
+    const { hook } = await arm(baseConfig, "allow", false);
+    const event = requestEvent();
+    const email = ["alice", "@", "example.com"].join("");
+    const shared = { type: "file", note: `contact ${email}`, data: "aGVsbG8=" };
+    const messages = event.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+    // The argument position publishes before the part slot.
+    messages[0].role = "assistant";
+    messages[0].content = [{ type: "tool-call", input: { records: [shared] } }];
+    messages[1].role = "user";
+    messages[1].content = [{ type: "text", text: "see attached" }, shared];
+
+    await hook("session:context")(event);
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(email);
+    expect(serialized).toMatch(TOKEN_RE);
+    // The attachment payload still crosses verbatim.
+    expect(serialized).toContain("aGVsbG8=");
+  });
+
+  it.each(["block", "allow"] as const)("keeps the attachment policy on system parts with %s", async (policy) => {
+    const { hook } = await arm(baseConfig, policy);
+    const event = requestEvent();
+    event.system = [{ type: "media", mimeType: "image/png", data: "aGVsbG8=" }];
+
+    await hook("session:context")(event);
+    const serialized = JSON.stringify(event);
+    if (policy === "allow") {
+      expect(serialized).toContain("aGVsbG8=");
+    } else {
+      expect(serialized).not.toContain("aGVsbG8=");
+      expect(serialized).toContain("attachment omitted");
+    }
+  });
+
+  it.each(["block", "allow"] as const)("keeps the attachment policy on tool-result payloads with %s", async (policy) => {
+    const { hook } = await arm(baseConfig, policy);
+    const event = requestEvent();
+    const messages = event.messages as Array<{ content: Array<Record<string, unknown>> }>;
+    messages[2].content = [
+      {
+        type: "tool-result",
+        result: {
+          type: "content",
+          value: [
+            { type: "text", text: "here it is" },
+            { type: "media", mimeType: "image/png", data: "aGVsbG8=" },
+          ],
+        },
+      },
+    ];
+
+    await hook("session:context")(event);
+    const serialized = JSON.stringify(event);
+    if (policy === "allow") {
+      expect(serialized).toContain("aGVsbG8=");
+    } else {
+      expect(serialized).not.toContain("aGVsbG8=");
+      expect(serialized).toContain("attachment omitted");
+    }
   });
 
   it("does not retain failed-session state that would block later work", async () => {
@@ -3563,6 +3714,59 @@ describe("attachment policy: allow", () => {
     const media = messages[0].content.find((part) => part.type === "media") as { data: string };
     expect(media.data).toBe(payload);
     expect(media.data).not.toContain(EMAIL);
+  });
+
+  // #164: opacity follows attachment part slots, so a record that merely
+  // carries `type` (a root option field, a tool argument) is ordinary data.
+  it("allow masks a root field shaped like an attachment instead of passing it unscanned", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const event = requestEvent();
+    const email = ["alice", "@", "example.com"].join("");
+    event.options = { type: "image", note: `contact ${email}` };
+
+    await hook("session:context")(event);
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(email);
+    expect(serialized).toMatch(TOKEN_RE);
+  });
+
+  it("allow masks attachment-shaped records inside tool arguments", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const event = requestEvent();
+    const email = ["alice", "@", "example.com"].join("");
+    const content = (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[1].content;
+    content[0].input = { records: [{ type: "file", note: `contact ${email}` }] };
+
+    await hook("session:context")(event);
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(email);
+    expect(serialized).toMatch(TOKEN_RE);
+    // The tool argument keeps its shape: masked as data, not swapped for a
+    // part or kept verbatim.
+    const records = (content[0].input as { records: Array<{ type: string }> }).records;
+    expect(records[0].type).toBe("file");
+  });
+
+  it("allow masks attachment-shaped tool-schema examples instead of passing them unscanned", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const event = requestEvent();
+    const email = ["alice", "@", "example.com"].join("");
+    event.tools = {
+      write: {
+        description: "write",
+        input: {
+          type: "object",
+          examples: [{ type: "file", description: `contact ${email}` }],
+        },
+      },
+    };
+
+    await hook("session:context")(event);
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(email);
+    expect(serialized).toMatch(TOKEN_RE);
+    // Schema examples are not part slots: no gap notice, no part swap.
+    expect(serialized).not.toContain("allowed through unscanned");
   });
 
   it("wire layer sends the media part verbatim and masks surrounding text", async () => {

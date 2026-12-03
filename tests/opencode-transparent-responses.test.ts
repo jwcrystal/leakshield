@@ -720,6 +720,60 @@ describe("responses attachments allow: wire image format", () => {
     expect(JSON.stringify(parts[1])).toContain("aGVsbG8=");
   });
 
+  // #164: opacity follows the positions the validator accepts, so a tool
+  // argument shaped like an input_image part is still ordinary data.
+  it("allow masks a function-call argument shaped like an input_image part", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const email = ["analyst", "@", "example.com"].join("");
+    const body = {
+      model: "gpt-test",
+      input: [
+        { type: "message", role: "user", content: [{ type: "input_text", text: "do it" }] },
+        {
+          type: "function_call",
+          call_id: "call-1",
+          name: "write",
+          arguments: JSON.stringify({ type: "input_image", note: `contact ${email}` }),
+        },
+      ],
+    };
+
+    const event = { sessionID: "session-1", kind: "primary", request: responsesRequest(body) };
+    await hook("session:http.request")(event);
+    const wireBody = JSON.parse(await event.request.clone().text());
+    const item = wireBody.input[1] as { arguments: string };
+    expect(item.arguments).not.toContain(email);
+    expect(JSON.parse(item.arguments)).toEqual({
+      type: "input_image",
+      note: expect.stringMatching(TOKEN_RE),
+    });
+  });
+
+  // A `content` field the validator never reads on this item type is not a
+  // part array; it must be masked like any other extra data.
+  it("allow masks attachment-shaped content spliced onto a function_call item", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const email = ["analyst", "@", "example.com"].join("");
+    const body = {
+      model: "gpt-test",
+      input: [
+        {
+          type: "function_call",
+          call_id: "call-1",
+          name: "write",
+          arguments: "{}",
+          content: [{ type: "input_image", note: `contact ${email}` }],
+        },
+      ],
+    };
+
+    const event = { sessionID: "session-1", kind: "primary", request: responsesRequest(body) };
+    await hook("session:http.request")(event);
+    const wireBody = JSON.stringify(JSON.parse(await event.request.clone().text()));
+    expect(wireBody).not.toContain(email);
+    expect(wireBody).toMatch(TOKEN_RE);
+  });
+
   it("block still refuses input_image parts", async () => {
     const { hook } = await arm(baseConfig, "block");
     const event = { sessionID: "session-1", kind: "primary", request: responsesRequest(imageBody) };

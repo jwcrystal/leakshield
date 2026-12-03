@@ -1,8 +1,9 @@
 /**
- * `withOpaqueAttachments` substitutes attachment parts with sentinels around a
- * masking transaction. It must restore the caller's input as well as the
- * protected result (the session guard compares the two to publish in place),
- * and a result that lost or changed a sentinel must fail closed.
+ * `withOpaqueAttachments` substitutes the attachment parts its caller found at
+ * validated positions with sentinels around a masking transaction. It must
+ * restore the caller's input as well as the protected result (the session
+ * guard compares the two to publish in place), only touch the records it was
+ * given, and fail closed when a result lost or changed a sentinel.
  */
 
 import { describe, expect, it } from "vitest";
@@ -23,7 +24,7 @@ describe("withOpaqueAttachments", () => {
   it("restores the input body as well as the result", () => {
     const attachment = { type: "media", media: { source: { type: "base64", data: "aGVsbG8=" } } };
     const body = bodyWithAttachment(attachment);
-    const result = withOpaqueAttachments("allow", body, (input) =>
+    const result = withOpaqueAttachments("allow", body, [attachment], (input) =>
       JSON.parse(JSON.stringify(input)) as Record<string, unknown>,
     );
 
@@ -31,10 +32,24 @@ describe("withOpaqueAttachments", () => {
     expect(contentOf(result)[1]).toEqual(attachment);
   });
 
+  it("leaves attachment-shaped records outside the given positions to masking", () => {
+    const attachment = { type: "media", media: { source: "x" } };
+    const lookalike = { type: "image_url", note: "ordinary" };
+    const body = bodyWithAttachment(attachment);
+    body.options = lookalike;
+
+    withOpaqueAttachments("allow", body, [attachment], (input) => {
+      // A record the caller did not place is not made opaque by its shape.
+      expect((input as Record<string, unknown>).options).toBe(lookalike);
+      return input;
+    });
+  });
+
   it("fails closed when the result changed a sentinel", () => {
-    const body = bodyWithAttachment({ type: "media", media: { source: "x" } });
+    const attachment = { type: "media", media: { source: "x" } };
+    const body = bodyWithAttachment(attachment);
     expect(() =>
-      withOpaqueAttachments("allow", body, (input) => {
+      withOpaqueAttachments("allow", body, [attachment], (input) => {
         const copy = structuredClone(input) as Record<string, unknown>;
         contentOf(copy)[1] = "changed";
         return copy;
@@ -43,9 +58,10 @@ describe("withOpaqueAttachments", () => {
   });
 
   it("fails closed when the result dropped a sentinel", () => {
-    const body = bodyWithAttachment({ type: "media", media: { source: "x" } });
+    const attachment = { type: "media", media: { source: "x" } };
+    const body = bodyWithAttachment(attachment);
     expect(() =>
-      withOpaqueAttachments("allow", body, (input) => {
+      withOpaqueAttachments("allow", body, [attachment], (input) => {
         const copy = structuredClone(input) as Record<string, unknown>;
         contentOf(copy).splice(1, 1);
         return copy;

@@ -530,20 +530,92 @@ function isAttachmentRecord(item: unknown): item is Record<string, unknown> {
 }
 
 /**
- * In "allow" mode, temporarily substitutes every media/file record with a
- * unique sentinel string around the masking transaction, then restores the
- * originals into the protected result: binary payloads are neither scanned
- * nor altered, and the structural checks outside this wrapper see identical
- * attachment records before and after. Shared by the wire remaskers and the
- * session-layer request guard so "allow means unscanned" holds at both
- * boundaries.
+ * Attachment part records at the positions a dialect's validator accepts as
+ * opaque leaves. Opacity is a property of the position, not of a record's
+ * shape: a record that merely carries `type: "image"` (a tool argument, say)
+ * is ordinary data and must be scanned (issue #164).
+ */
+function attachmentPartsIn(parts: unknown): Array<Record<string, unknown>> {
+  if (!Array.isArray(parts)) return [];
+  const out: Array<Record<string, unknown>> = [];
+  for (const part of parts) if (isAttachmentRecord(part)) out.push(part);
+  return out;
+}
+
+/** Chat Completions: message content parts. */
+function chatCompletionsAttachmentParts(body: Record<string, unknown>): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  if (!Array.isArray(body.messages)) return out;
+  for (const message of body.messages) {
+    if (isRecord(message)) out.push(...attachmentPartsIn(message.content));
+  }
+  return out;
+}
+
+/** Anthropic Messages: content blocks, plus the parts inside a tool_result. */
+function anthropicAttachmentParts(body: Record<string, unknown>): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  if (!Array.isArray(body.messages)) return out;
+  for (const message of body.messages) {
+    if (!isRecord(message) || !Array.isArray(message.content)) continue;
+    out.push(...attachmentPartsIn(message.content));
+    for (const block of message.content) {
+      if (isRecord(block) && block.type === "tool_result") out.push(...attachmentPartsIn(block.content));
+    }
+  }
+  return out;
+}
+
+/** Roles a type-less Responses input item may carry as a message. */
+const RESPONSES_MESSAGE_ROLES = new Set(["system", "developer", "user", "assistant"]);
+
+/** Responses message items: the only input items whose `content` is a part array. */
+function isResponsesMessageItem(item: Record<string, unknown>): boolean {
+  return (
+    item.type === "message" ||
+    (item.type === undefined &&
+      typeof item.role === "string" &&
+      RESPONSES_MESSAGE_ROLES.has(item.role))
+  );
+}
+
+/** Responses: message content parts, plus a tool output that is a part array. */
+function responsesAttachmentParts(body: Record<string, unknown>): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  if (!Array.isArray(body.input)) return out;
+  for (const item of body.input) {
+    if (!isRecord(item)) continue;
+    // Only the positions the validator reads may be opaque: a `content` field
+    // spliced onto any other item type (a function_call, say) is unmasked data.
+    if (isResponsesMessageItem(item)) out.push(...attachmentPartsIn(item.content));
+    if (item.type === "function_call_output" || item.type === "custom_tool_call_output") {
+      out.push(...attachmentPartsIn(item.output));
+    }
+  }
+  return out;
+}
+
+/**
+ * In "allow" mode, temporarily substitutes the attachment parts the caller
+ * found at validated positions with unique sentinel strings around the masking
+ * transaction, then restores the originals into the protected result: binary
+ * payloads are neither scanned nor altered, and the structural checks outside
+ * this wrapper see identical attachment records before and after. Shared by
+ * the wire remaskers and the session-layer request guard so "allow means
+ * unscanned" holds at both boundaries — and only there. Callers pass the
+ * parsed or JSON-projected body, where a listed record cannot also sit at a
+ * data position; substitution matches the listed objects by identity.
  */
 export function withOpaqueAttachments<T extends Record<string, unknown>>(
   policy: "block" | "allow",
   body: T,
+  attachments: readonly Record<string, unknown>[],
   fn: (input: T) => T,
 ): T {
-  if (policy !== "allow") return fn(body);
+  if (policy !== "allow" || attachments.length === 0) return fn(body);
+  const opaque = new Set<Record<string, unknown>>(attachments);
+  const isOpaque = (item: unknown): item is Record<string, unknown> =>
+    item !== null && typeof item === "object" && opaque.has(item as Record<string, unknown>);
   const originals: Array<Record<string, unknown>> = [];
   let counter = 0;
   const substitute = (value: unknown): void => {
@@ -551,7 +623,7 @@ export function withOpaqueAttachments<T extends Record<string, unknown>>(
     if (Array.isArray(value)) {
       for (let index = 0; index < value.length; index++) {
         const item = value[index];
-        if (isAttachmentRecord(item)) {
+        if (isOpaque(item)) {
           originals.push(item);
           value[index] = `${OPAQUE_ATTACHMENT_SENTINEL}_${counter++}`;
         } else substitute(item);
@@ -561,7 +633,7 @@ export function withOpaqueAttachments<T extends Record<string, unknown>>(
     const record = value as Record<string, unknown>;
     for (const key of Object.keys(record)) {
       const item = record[key];
-      if (isAttachmentRecord(item)) {
+      if (isOpaque(item)) {
         originals.push(item);
         record[key] = `${OPAQUE_ATTACHMENT_SENTINEL}_${counter++}`;
       } else substitute(item);
@@ -921,13 +993,18 @@ export async function remaskChatCompletionsRequest(
   if (unsafeNumber) throw new Error(refusal("number-sensitive"));
 
   // Atomic protection: one transaction over the whole body.
-  const next = withOpaqueAttachments(service.attachmentsPolicy ?? "block", body, (input) => {
-    const masked = service.protectJsonForModel(sessionID, input);
-    if (!masked.ok) throw new Error(MASK_FAILURE);
-    const value = masked.value;
-    if (!isRecord(value)) throw new Error(MASK_FAILURE);
-    return value as Record<string, unknown>;
-  });
+  const next = withOpaqueAttachments(
+    service.attachmentsPolicy ?? "block",
+    body,
+    chatCompletionsAttachmentParts(body),
+    (input) => {
+      const masked = service.protectJsonForModel(sessionID, input);
+      if (!masked.ok) throw new Error(MASK_FAILURE);
+      const value = masked.value;
+      if (!isRecord(value)) throw new Error(MASK_FAILURE);
+      return value as Record<string, unknown>;
+    },
+  );
 
   // Defense in depth: no structural identifier may have changed.
   const structuralAfter = collectWireStructuralStrings(next);
@@ -1206,8 +1283,11 @@ export async function remaskAnthropicMessagesRequest(
     if (!isRecord(value)) throw new Error(MASK_FAILURE);
     return value as Record<string, unknown>;
   };
-  const next = withOpaqueAttachments(service.attachmentsPolicy ?? "block", body, (input) =>
-    allowThinking ? withOpaqueThinkingState(input, protect) : protect(input),
+  const next = withOpaqueAttachments(
+    service.attachmentsPolicy ?? "block",
+    body,
+    anthropicAttachmentParts(body),
+    (input) => (allowThinking ? withOpaqueThinkingState(input, protect) : protect(input)),
   );
 
   const structuralAfter = collectAnthropicStructuralStrings(next);
@@ -1314,7 +1394,7 @@ function validateResponsesInputItem(item: unknown, allowAttachments: boolean): v
   // lowering emits this form for system/developer/user/assistant messages.
   // Do not normalize the wire body or infer arbitrary type-less records:
   // require a recognized role plus actual supported content before masking.
-  if (item.type === undefined && typeof item.role === "string" && ["system", "developer", "user", "assistant"].includes(item.role)) {
+  if (item.type === undefined && isResponsesMessageItem(item)) {
     if (item.content === undefined || item.content === null) throw new Error(refusal("responses-content-shape"));
     validateResponsesContentParts(item.content, allowAttachments);
     return;
@@ -1494,8 +1574,9 @@ export async function remaskResponsesRequest(
   });
   if (unsafeNumber) throw new Error(refusal("number-sensitive"));
 
+  const attachments = responsesAttachmentParts(body);
   const next = withOpaqueReasoningContent(body, (stage) =>
-    withOpaqueAttachments(service.attachmentsPolicy ?? "block", stage, (input) => {
+    withOpaqueAttachments(service.attachmentsPolicy ?? "block", stage, attachments, (input) => {
       const masked = service.protectJsonForModel(sessionID, input);
       if (!masked.ok) throw new Error(MASK_FAILURE);
       const value = masked.value;

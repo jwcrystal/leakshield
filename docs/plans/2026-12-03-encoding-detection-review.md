@@ -285,8 +285,9 @@ decodedMatches 相符的 hidden run。URL 的 ±50 前後文差異若不在 perc
 不能借用可見 run。locator 映射不到的 hidden suffix 仍拒絕，等 4b 的 offset
 map。測試翻轉：#46 的同形字／零寬編碼秘密、#48 的 hidden run、zero-width
 在 run 內、`decide` 的 hidden duplicate，改成「遮罩且可還原」；#48 的
-hidden suffix + 完整副本仍維持 fail closed。全套 2,250 tests 綠、`tsc`
-乾淨。
+hidden suffix + 完整副本仍維持 fail closed。percent run 範圍每個來源只建一次
+索引，避免每個 candidate 重掃整段來源；新增 168k 字元／8,000 個 hidden URL
+occurrence 的回歸測試。全套 2,251 tests 綠、`tsc` 乾淨。
 
 #### 4b：decodeSegments 與 ±50 視窗（待做）
 

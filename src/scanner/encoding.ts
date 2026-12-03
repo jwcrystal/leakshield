@@ -508,17 +508,22 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     }
     return false;
   };
+  const percentRangesBySource = new Map<DecodedSource, Array<[number, number]>>();
+  const percentRangesFor = (source: DecodedSource): Array<[number, number]> => {
+    const cached = percentRangesBySource.get(source);
+    if (cached !== undefined) return cached;
+    const sourceText = source === "stripped" ? stripped : folded;
+    const ranges: Array<[number, number]> = [];
+    for (const match of sourceText.matchAll(PERCENT_RUNS)) {
+      ranges.push([match.index, match.index + match[0].length]);
+    }
+    percentRangesBySource.set(source, ranges);
+    return ranges;
+  };
   const hiddenPointInEncodedRegion = (result: DecodedScanResult): boolean => {
     const sourceText = result.source === "stripped" ? stripped : folded;
     const candidateEnd = result.candidateIndex + result.candidateLength;
-    const percentRanges: Array<[number, number]> = [];
-    if (result.kind === "URL") {
-      for (const match of sourceText.matchAll(PERCENT_RUNS)) {
-        const start = match.index;
-        const end = start + match[0].length;
-        if (start < candidateEnd && end > result.candidateIndex) percentRanges.push([start, end]);
-      }
-    }
+    const percentRanges = result.kind === "URL" ? percentRangesFor(result.source) : [];
     for (let index = result.candidateIndex; index < candidateEnd; index += 1) {
       const rawIndex = strippedIndex === null ? index : strippedIndex[index];
       const changed = rawIndex !== undefined && text[rawIndex] !== sourceText[index];

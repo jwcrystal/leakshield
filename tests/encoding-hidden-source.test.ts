@@ -148,6 +148,12 @@ describe("decoded source attribution", () => {
     expect(decision.recommendedAction).toBe("BLOCK");
   });
 
+  it("scans many hidden URL occurrences without quadratic range search", () => {
+    const text = ("user%4" + ZERO_WIDTH + "0example.com!!").repeat(8000);
+    const scan = scanText(text, config);
+    expect(scan.safe).toBe(false);
+  });
+
   it("scans many harmless candidates and a far zero-width without a blowup", () => {
     const chunks = Array.from({ length: 2000 }, (_, index) => base64("harmless-" + index));
     const text = chunks.join(" ") + ZERO_WIDTH + " tail";

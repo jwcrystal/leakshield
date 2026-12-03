@@ -44,6 +44,13 @@ const phoneConfig: GuardConfig = {
   settings: { ...baseConfig.settings, rule_overrides: { "phone-tw": true } },
 };
 
+// A numeric JSON value that a content rule still matches after the word-boundary
+// tightening: a standalone business number (8 digits, checksum valid).
+const businessNoConfig: GuardConfig = {
+  ...baseConfig,
+  settings: { ...baseConfig.settings, rule_overrides: { "tw-business-no": true } },
+};
+
 const PROTECT_FAILED = "LeakShield blocked a model request because it could not be masked safely.";
 const INIT_FAILED = "LeakShield initialization failed";
 const AWS_KEY = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
@@ -2669,10 +2676,10 @@ describe("transparent http.request wire mask", () => {
   });
 
   it("refuses sensitive numeric tool arguments before committing capacity", async () => {
-    const { hook } = await arm(phoneConfig);
-    // A JSON-encoded numeric pin that the phone detector matches. Protecting it
-    // as a raw string would corrupt the JSON after the commit; it must refuse
-    // BEFORE any mapping is issued.
+    const { hook } = await arm(businessNoConfig);
+    // A JSON-encoded numeric business number that the checksum rule matches.
+    // Protecting it as a raw string would corrupt the JSON after the commit;
+    // it must refuse BEFORE any mapping is issued.
     for (let index = 0; index < 200; index++) {
       const request = chatRequest({
         model: "g",
@@ -2684,7 +2691,7 @@ describe("transparent http.request wire mask", () => {
               {
                 id: "c1",
                 type: "function",
-                function: { name: "write", arguments: JSON.stringify({ pin: 10912345678 }) },
+                function: { name: "write", arguments: JSON.stringify({ pin: 22099131 }) },
               },
             ],
           },
@@ -2721,7 +2728,7 @@ describe("transparent http.request wire mask", () => {
   });
 
   it("rejects unsafe numeric values inside legacy arguments before committing capacity", async () => {
-    const { hook } = await arm(phoneConfig);
+    const { hook } = await arm(businessNoConfig);
     for (let index = 0; index < 200; index++) {
       const request = chatRequest({
         model: "g",
@@ -2729,7 +2736,7 @@ describe("transparent http.request wire mask", () => {
           {
             role: "assistant",
             content: null,
-            function_call: { name: "write", arguments: JSON.stringify({ pin: 10912345678 }) },
+            function_call: { name: "write", arguments: JSON.stringify({ pin: 22099131 }) },
           },
         ],
       });

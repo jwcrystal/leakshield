@@ -71,6 +71,18 @@ describe("scanText() — PII 偵測", () => {
     expect(finding).toBeDefined();
   });
 
+  it("緊貼英數字或底線的數字段不算手機號碼（宿主 message id）", () => {
+    const phoneOn: GuardConfig = {
+      ...defaultConfig,
+      settings: { ...defaultConfig.settings, rule_overrides: { "phone-tw": true } },
+    };
+    const hit = (text: string) =>
+      scanText(text, phoneOn).findings.some((f) => f.type === "PII_PHONE_TW");
+    expect(hit("msg_0912345678abcdef")).toBe(false);
+    expect(hit("call_0912345678_z")).toBe(false);
+    expect(hit("電話:0912345678")).toBe(true);
+  });
+
   it("電話規則預設關閉（P2，2026-10-06 決策；漏真電話風險見 README）", () => {
     const result = scanText("電話：0912345678 或 +14155552671", defaultConfig);
     expect(result.findings.some((f) => f.type === "PII_PHONE_TW" || f.type === "PII_PHONE_INTL")).toBe(false);

@@ -152,14 +152,14 @@ Before relying on any host, read [what this protects — and what it does not](#
 | BIC/SWIFT | **Opt-in** — `rule_overrides["bic-swift"]: true`; 8 characters need a `SWIFT`/`BIC` label, 11 characters are bare only with a digit or a label; ISO 3166 country code required | 🟡 MEDIUM |
 | Passport (MRZ) | TD3 line 2 only: 44 uppercase characters plus four ICAO 9303 check digits | 🔴 HIGH |
 | US SSN | **Opt-in** — `rule_overrides["ssn-us"]: true`; hyphenated form only, invalid areas, groups and serials excluded | 🔴 HIGH |
-| Taiwan Business No | **Opt-in** — `rule_overrides["tw-business-no"]: true`; 8 digits, divisible-by-5 checksum (2023 rule); about one in five random numbers passes, so dates can match | 🟡 MEDIUM |
+| Taiwan Business No | **Opt-in** — `rule_overrides["tw-business-no"]: true`; standalone 8 digits (not adjacent to an ASCII letter, digit, or `_`), divisible-by-5 checksum (2023 rule); about one in five random numbers passes, so dates can match | 🟡 MEDIUM |
 | Credit Card Number | 13–19 digits, Luhn checksum required | 🔴 HIGH |
 | IBAN | Compact or 4-char groups, mod-97 checksum required | 🔴 HIGH |
 | Public IPv4 Address | Private/loopback/CGNAT/reserved ranges excluded; runs longer than four groups are reported whole | 🟡 MEDIUM |
 | Private IPv4 / VPN CIDR | **Opt-in** — disabled by default (`rule_overrides["private-ipv4"]: true`); networks from `settings.private_cidrs`, default RFC 1918 + CGNAT + link-local | 🟡 MEDIUM |
 | Email Address | All email formats | 🟡 MEDIUM |
 | URL Embedded Credential | `scheme://user:password@host` — only the userinfo span is masked | 🔴 HIGH |
-| Taiwan Mobile Number | **Opt-in** — disabled by default (`rule_overrides["phone-tw"]: true`); `09xx` or `+886 9xx`, with optional spaces or hyphens; digit runs are a measured false-positive source | 🟡 MEDIUM |
+| Taiwan Mobile Number | **Opt-in** — disabled by default (`rule_overrides["phone-tw"]: true`); `09xx` or `+886 9xx`, with optional spaces or hyphens; the number must not be adjacent to an ASCII letter, digit, or `_`; digit runs are a measured false-positive source | 🟡 MEDIUM |
 | International Phone | **Opt-in** — disabled by default (`rule_overrides["phone-intl"]: true`); `+` and 7–15 digits, one space or hyphen allowed between digits; same trade-off as above | 🟢 LOW |
 | HTTP(S) URL | **Opt-in** — disabled by default (`rule_overrides.url: true`) | 🟢 LOW |
 | NDA Keywords | Defaults plus your own (see [Configuration](#configuration)) | 🔴 HIGH |

@@ -490,8 +490,10 @@ export const BUILTIN_RULES: Rule[] = [
     // Opt-in（P2, 2026-10-06 owner 拍板；2026-10-07 實作）：數字段對 SGP1
     // token 類字串的誤報是量測到的主要 FP 源（0.294%）。要開啟：
     // settings.rule_overrides["phone-tw"]: true。漏真電話風險見 README。
+    // 前後緊貼英數字或底線時不算獨立號碼：宿主產生的 message id 是隨機
+    // 英數字串，裡面的數字段不是電話，命中只會讓整個結構識別碼被拒。
     optIn: true,
-    pattern: /(?:\+886[-\s]?|0)9\d{2}[-\s]?\d{3}[-\s]?\d{3}/g,
+    pattern: /(?<!\w)(?:\+886[-\s]?|0)9\d{2}[-\s]?\d{3}[-\s]?\d{3}(?!\w)/g,
   },
   {
     id: "phone-intl",
@@ -540,8 +542,10 @@ export const BUILTIN_RULES: Rule[] = [
     description: "台灣統一編號",
     // Opt-in：新制檢查碼只約掉八成，日期、流水號與版本號都可能通過，不算低誤報。
     // 要開啟：settings.rule_overrides["tw-business-no"]: true
+    // 前後緊貼英數字或底線時不算獨立統編：宿主產生的 message id 是隨機
+    // 英數字串，裡面的 8 位數字曾通過檢查碼並讓整個請求被拒。
     optIn: true,
-    pattern: /(?<!\d)[0-9]{8}(?!\d)/g,
+    pattern: /(?<!\w)[0-9]{8}(?!\w)/g,
     validate: twBusinessNoValid,
   },
 

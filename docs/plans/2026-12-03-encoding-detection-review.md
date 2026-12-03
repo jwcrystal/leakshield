@@ -1,7 +1,7 @@
 # Encoding detection 設計 review 與分階段實作計畫
 
 - 日期：2026-12-03
-- 狀態：review 完成；步驟 1 已合併（#174）；步驟 2 已實作（PR 待開），其餘階段待做
+- 狀態：review 完成；步驟 1 已合併（#174）；步驟 2 已開 PR #175（通過 blocking review，待合併），其餘階段待做
 - 基線：LeakShield 0.5.9（`3927000`）
 - Reviewer：`zai-coding-plan/glm-5.4`（session `ses_dc5a8ca44ffeUI53YQ7yf2DCz0`）
 - 一致性 review：`zai-coding-plan/glm-5.4`（session `ses_dc5948725ffeACqEg7NxVODvCF`），已套用其修正
@@ -232,7 +232,7 @@ fail closed。
    `engine.ts:371-375`）。不再各自呼叫 `locateEncoded`／`locateEncodedRuns`。
 3. 行為零變化；`tests/benchmark/encoding-detection.test.ts` 把關成本。
 
-實作結果（2026-12-03，PR 待開）：`segmentDecodingHazard` 回傳該 segment 的
+實作結果（2026-12-03，PR #175）：`segmentDecodingHazard` 回傳該 segment 的
 `runs`，`scanForModelBoundary` 收集並加回 full-text offset，`protectStringTx`
 直接使用，不再重跑 `locateEncodedRuns`。`anchorDecodedFindings` 改用
 `scan.runs`／`scan.attributable`。locator 一律執行，不能因為 decoded

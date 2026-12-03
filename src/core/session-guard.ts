@@ -301,8 +301,8 @@ function withOpaqueProviderState(plain: RecordLike, fn: (input: RecordLike) => R
  * part: binary or base64 content cannot be scanned, so it never crosses the
  * boundary — the conversation continues with a notice instead of the whole
  * session failing. (2026-10-05 product decision, owner-approved; spec
- * revised.) A media/file record found in a NON-part slot (a bare object
- * value) is an unexpected shape and still fails closed.
+ * revised.) A media/file record outside those slots is ordinary data: it is
+ * masked like any other value, never treated as a part (issue #164).
  */
 const ATTACHMENT_PLACEHOLDER_TEXT =
   "[leakshield: attachment omitted — binary content is never sent to the model]";
@@ -316,48 +316,58 @@ function isAttachmentPart(item: unknown): boolean {
 }
 
 /**
- * Applies the attachment policy to a live event field.
- * "block": media/file parts in part arrays become omission-notice text parts
- * (the attachment is not sent; the conversation continues).
- * "allow": parts are left intact and ONE notice text part is appended to the
- * field so the choice stays visible to the user and the model.
- * A media/file record in a non-part slot (a bare object value) is an
- * unexpected shape and fails closed in BOTH policies.
+ * Visits every part array of a session event: the system array, each message's
+ * content, and a tool-result payload's value array. Nothing else is a part
+ * position — tool arguments, tool schemas and options are data, even when a
+ * record inside them carries `type: "file"` (issue #164).
  */
-function applyAttachmentPolicy(
-  value: unknown,
-  seen: WeakSet<object>,
-  policy: "block" | "allow",
-): boolean {
-  if (value === null || typeof value !== "object") return false;
-  if (seen.has(value)) return false;
-  seen.add(value);
-  let changed = false;
-  if (Array.isArray(value)) {
-    for (let index = 0; index < value.length; index++) {
-      const item = value[index];
-      if (isAttachmentPart(item)) {
-        if (policy === "block") {
-          value[index] = { type: "text", text: ATTACHMENT_PLACEHOLDER_TEXT };
-          changed = true;
-        }
-        // allow mode: leave the attachment intact; the caller appends the notice.
-      } else if (applyAttachmentPolicy(item, seen, policy)) {
-        changed = true;
+function forEachAttachmentPartArray(
+  event: RecordLike,
+  visit: (parts: unknown[], path: string) => void,
+): void {
+  if (Array.isArray(event.system)) visit(event.system, "system");
+  if (!Array.isArray(event.messages)) return;
+  event.messages.forEach((message, messageIndex) => {
+    if (!isRecordLike(message) || !Array.isArray(message.content)) return;
+    const base = `messages.${messageIndex}.content`;
+    visit(message.content, base);
+    message.content.forEach((part, partIndex) => {
+      if (!isRecordLike(part) || part.type !== "tool-result") return;
+      const result = part.result;
+      if (isRecordLike(result) && result.type === "content" && Array.isArray(result.value)) {
+        visit(result.value, `${base}.${partIndex}.result.value`);
       }
+    });
+  });
+}
+
+/**
+ * Applies the attachment policy to a live event.
+ * "block": media/file parts become omission-notice text parts (the attachment
+ * is not sent; the conversation continues).
+ * "allow": parts are left intact; the caller appends ONE notice.
+ * Returns true when the event carries at least one attachment part.
+ */
+function applyAttachmentPolicy(event: RecordLike, policy: "block" | "allow"): boolean {
+  let found = false;
+  forEachAttachmentPartArray(event, (parts) => {
+    for (let index = 0; index < parts.length; index++) {
+      if (!isAttachmentPart(parts[index])) continue;
+      found = true;
+      if (policy === "block") parts[index] = { type: "text", text: ATTACHMENT_PLACEHOLDER_TEXT };
     }
-    return changed;
-  }
-  const record = value as RecordLike;
-  for (const key of Object.keys(record)) {
-    const item = record[key];
-    if (isAttachmentPart(item)) {
-      // Not a parts-array slot: unexpected shape, fail closed.
-      throw new Error(PROTECT_FAILED_ERROR);
-    }
-    if (applyAttachmentPolicy(item, seen, policy)) changed = true;
-  }
-  return changed;
+  });
+  return found;
+}
+
+/**
+ * Attachment part records in a JSON projection of the event. Masking treats
+ * exactly these as opaque; every other record is scanned like ordinary data.
+ */
+function collectAttachmentParts(event: RecordLike, out: Array<Record<string, unknown>>): void {
+  forEachAttachmentPartArray(event, (parts) => {
+    for (const part of parts) if (isAttachmentPart(part)) out.push(part as Record<string, unknown>);
+  });
 }
 
 /**
@@ -378,25 +388,6 @@ function appendAllowNotice(event: RecordLike, found: boolean): void {
     message.content.push({ type: "text", text: ATTACHMENT_ALLOW_NOTICE_TEXT });
     return;
   }
-}
-
-function hasAttachmentPart(value: unknown, seen: WeakSet<object>): boolean {
-  if (value === null || typeof value !== "object") return false;
-  if (seen.has(value)) return false;
-  seen.add(value);
-  if (Array.isArray(value)) {
-    return value.some(
-      (item) =>
-        (isRecordLike(item) && (item.type === "media" || item.type === "file")) ||
-        hasAttachmentPart(item, seen),
-    );
-  }
-  const record = value as RecordLike;
-  return Object.values(record).some(
-    (item) =>
-      (isRecordLike(item) && (item.type === "media" || item.type === "file")) ||
-      hasAttachmentPart(item, seen),
-  );
 }
 
 /**
@@ -808,33 +799,46 @@ export function createGuardCore(
   /**
    * Puts the live attachment instances back into a protected projection that
    * must replace its field (masking renamed an object key, so the live
-   * container cannot be mutated in place). Only allow-mode attachment part
-   * slots are eligible: the projection holds their JSON form, and forwarding
-   * that would drop host methods the protocol serializer calls. A bare object
-   * shaped like an attachment (a root field, say) is not a slot and must stay
-   * fully masked.
+   * container cannot be mutated in place). Only the attachment part slots of
+   * `system` and `messages` are eligible: the projection holds their JSON form,
+   * and forwarding that would drop host methods the protocol serializer calls.
+   * Everything else — a record shaped like an attachment elsewhere, tool
+   * arguments, tool schemas — keeps the masked projection (issue #164).
    */
-  const keepLiveAttachments = (live: unknown, published: unknown): unknown => {
-    if (Array.isArray(live) && Array.isArray(published)) {
-      for (let index = 0; index < published.length && index < live.length; index++) {
-        if (
-          attachmentsPolicy === "allow" &&
-          isAttachmentPart(live[index]) &&
-          isAttachmentPart(published[index])
-        ) {
-          published[index] = live[index];
-        } else {
-          published[index] = keepLiveAttachments(live[index], published[index]);
-        }
+  const restoreAttachmentParts = (live: unknown, published: unknown): void => {
+    if (!Array.isArray(live) || !Array.isArray(published)) return;
+    for (let index = 0; index < live.length && index < published.length; index++) {
+      if (isAttachmentPart(live[index]) && isAttachmentPart(published[index])) {
+        published[index] = live[index];
       }
+    }
+  };
+
+  const keepLiveAttachments = (
+    field: "system" | "messages" | "options" | "tools",
+    live: unknown,
+    published: unknown,
+  ): unknown => {
+    if (attachmentsPolicy !== "allow") return published;
+    if (field === "system") {
+      restoreAttachmentParts(live, published);
       return published;
     }
-    if (isRecordLike(live) && isRecordLike(published)) {
-      for (const key of Object.keys(published)) {
-        if (!(key in live)) continue;
-        published[key] = keepLiveAttachments(live[key], published[key]);
+    if (field !== "messages" || !Array.isArray(live) || !Array.isArray(published)) return published;
+    for (let index = 0; index < live.length && index < published.length; index++) {
+      const liveMessage = live[index];
+      const publishedMessage = published[index];
+      if (!isRecordLike(liveMessage) || !isRecordLike(publishedMessage)) continue;
+      restoreAttachmentParts(liveMessage.content, publishedMessage.content);
+      if (!Array.isArray(liveMessage.content) || !Array.isArray(publishedMessage.content)) continue;
+      for (let part = 0; part < liveMessage.content.length && part < publishedMessage.content.length; part++) {
+        const livePart = liveMessage.content[part];
+        const publishedPart = publishedMessage.content[part];
+        if (!isRecordLike(livePart) || !isRecordLike(publishedPart) || livePart.type !== "tool-result") continue;
+        if (!isRecordLike(livePart.result) || livePart.result.type !== "content") continue;
+        if (!isRecordLike(publishedPart.result)) continue;
+        restoreAttachmentParts(livePart.result.value, publishedPart.result.value);
       }
-      return published;
     }
     return published;
   };
@@ -866,45 +870,67 @@ export function createGuardCore(
     }
   };
 
-  const assertPublishable = (value: unknown, seen: WeakSet<object>): void => {
+  const assertPublishable = (
+    value: unknown,
+    path: string,
+    attachmentPaths: ReadonlySet<string>,
+    active: WeakSet<object>,
+  ): void => {
     if (value === null || typeof value !== "object") return;
     if (types.isProxy(value)) throw new Error(PROTECT_FAILED_ERROR);
-    if (seen.has(value)) return;
-    seen.add(value);
-    if (Object.isFrozen(value)) throw new Error(PROTECT_FAILED_ERROR);
-    for (let prototype: object | null = value; prototype !== null && prototype !== Object.prototype; prototype = Object.getPrototypeOf(prototype)) {
-      if (Object.getOwnPropertyDescriptor(prototype, "toJSON") !== undefined) {
+    // A cycle cannot be projected as JSON. Refuse it instead of recursing, and
+    // do not memoise across paths: a shared object must be checked again where
+    // it is aliased, since only a real slot path is exempt (issue #164).
+    if (active.has(value)) throw new Error(PROTECT_FAILED_ERROR);
+    active.add(value);
+    try {
+      if (Object.isFrozen(value)) throw new Error(PROTECT_FAILED_ERROR);
+      // A custom serializer would re-emit plaintext that publication cannot
+      // reach (an own toJSON included, not only one on a prototype).
+      if (Object.getOwnPropertyDescriptor(value, "toJSON") !== undefined) {
         throw new Error(PROTECT_FAILED_ERROR);
       }
-    }
-    if (Array.isArray(value)) {
-      for (const key of Object.keys(value)) {
-        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      for (let prototype: object | null = value; prototype !== null && prototype !== Object.prototype; prototype = Object.getPrototypeOf(prototype)) {
+        if (Object.getOwnPropertyDescriptor(prototype, "toJSON") !== undefined) {
+          throw new Error(PROTECT_FAILED_ERROR);
+        }
+      }
+      if (Array.isArray(value)) {
+        for (const key of Object.keys(value)) {
+          const descriptor = Object.getOwnPropertyDescriptor(value, key);
+          if (descriptor === undefined || !("value" in descriptor)) throw new Error(PROTECT_FAILED_ERROR);
+          const item = descriptor.value;
+          const childPath = `${path}.${key}`;
+          // Attachment parts are opaque: block replaces the whole part, allow
+          // passes it unscanned. Nothing inside them is ever published leaf by
+          // leaf, so a host class there (v2 wraps image bytes in a `Media`
+          // instance whose prototype has toJSON) is not a JSON-projection
+          // hazard. Refusing it failed compaction and any turn replaying an
+          // image. Only the path of a real slot is exempt: the same object
+          // aliased into a tool argument or a tool schema — or an aliased array
+          // — is ordinary data and keeps the normal checks (issue #164). Every
+          // supported slot is an array element, so only this branch consults
+          // the set.
+          if (attachmentPaths.has(childPath)) continue;
+          if (typeof item === "string" && descriptor.writable !== true) {
+            throw new Error(PROTECT_FAILED_ERROR);
+          }
+          assertPublishable(item, childPath, attachmentPaths, active);
+        }
+        return;
+      }
+      const record = value as RecordLike;
+      for (const key of Object.keys(record)) {
+        const descriptor = Object.getOwnPropertyDescriptor(record, key);
         if (descriptor === undefined || !("value" in descriptor)) throw new Error(PROTECT_FAILED_ERROR);
         const item = descriptor.value;
-        // Attachment parts are opaque: block replaces the whole part, allow
-        // passes it unscanned. Nothing inside them is ever published leaf by
-        // leaf, so a host class there (v2 wraps image bytes in a `Media`
-        // instance whose prototype has toJSON) is not a JSON-projection
-        // hazard. Refusing it failed compaction and any turn replaying an
-        // image.
-        if (isAttachmentPart(item)) continue;
         if (typeof item === "string" && descriptor.writable !== true) {
           throw new Error(PROTECT_FAILED_ERROR);
         }
-        assertPublishable(item, seen);
+        assertPublishable(item, `${path}.${key}`, attachmentPaths, active);
       }
-      return;
-    }
-    const record = value as RecordLike;
-    for (const key of Object.keys(record)) {
-      const descriptor = Object.getOwnPropertyDescriptor(record, key);
-      if (descriptor === undefined || !("value" in descriptor)) throw new Error(PROTECT_FAILED_ERROR);
-      const item = descriptor.value;
-      if (typeof item === "string" && descriptor.writable !== true) {
-        throw new Error(PROTECT_FAILED_ERROR);
-      }
-      assertPublishable(item, seen);
+    } finally {
+      active.delete(value);
     }
   };
 
@@ -919,11 +945,21 @@ export function createGuardCore(
     assertTrackable(sessionID);
     ensureSeeded(sessionID);
     if (types.isProxy(event)) throw new Error(PROTECT_FAILED_ERROR);
+    // Only real attachment part slots are exempt from publication checks; a
+    // record shaped like one elsewhere (tool arguments, tool schemas) is
+    // ordinary data and keeps them — even when it is the same object (issue
+    // #164). Paths, not identities: an aliased array gets no exemption either.
+    const attachmentPaths = new Set<string>();
+    forEachAttachmentPartArray(event, (parts, path) => {
+      for (let index = 0; index < parts.length; index++) {
+        if (isAttachmentPart(parts[index])) attachmentPaths.add(`${path}.${index}`);
+      }
+    });
     for (const field of ["system", "messages", "options", "tools"] as const) {
       if (field in event) {
         assertWritableDataProperty(event, field);
         try {
-          assertPublishable(event[field], new WeakSet());
+          assertPublishable(event[field], field, attachmentPaths, new WeakSet());
         } catch (error) {
           // Content-free: the field is enough to tell a host-shape refusal
           // (class instance/toJSON/frozen) from a masking refusal next time.
@@ -934,14 +970,8 @@ export function createGuardCore(
         }
       }
     }
-    const allowFound =
-      attachmentsPolicy === "allow" &&
-      ["system", "messages", "options", "tools"].some((field) => hasAttachmentPart(event[field], new WeakSet()));
-    applyAttachmentPolicy(event.system, new WeakSet(), attachmentsPolicy);
-    applyAttachmentPolicy(event.messages, new WeakSet(), attachmentsPolicy);
-    applyAttachmentPolicy(event.options, new WeakSet(), attachmentsPolicy);
-    applyAttachmentPolicy(event.tools, new WeakSet(), attachmentsPolicy);
-    if (attachmentsPolicy === "allow") appendAllowNotice(event, allowFound);
+    const attachmentsFound = applyAttachmentPolicy(event, attachmentsPolicy);
+    if (attachmentsPolicy === "allow") appendAllowNotice(event, attachmentsFound);
     const snapshot: Record<string, unknown> = {
       system: event.system,
       messages: event.messages,
@@ -983,7 +1013,13 @@ export function createGuardCore(
     };
     // Provider-authenticated reasoning/compaction state is substituted the
     // same way, so a detector false positive cannot corrupt its bytes.
-    const value = withOpaqueProviderState(plain, (input) => withOpaqueAttachments(attachmentsPolicy, input, protectTree));
+    const opaqueAttachments: Array<Record<string, unknown>> = [];
+    if (attachmentsPolicy === "allow") {
+      collectAttachmentParts(plain, opaqueAttachments);
+    }
+    const value = withOpaqueProviderState(plain, (input) =>
+      withOpaqueAttachments(attachmentsPolicy, input, opaqueAttachments, protectTree),
+    );
     // Defense in depth: no structural identifier may have changed.
     const structuralAfter = collectStructuralStrings(value);
     if (
@@ -1002,7 +1038,7 @@ export function createGuardCore(
         const before = plain[field];
         const after = value[field];
         if (sameStructure(before, after)) publishInPlace(event[field], after);
-        else event[field] = keepLiveAttachments(event[field], after);
+        else event[field] = keepLiveAttachments(field, event[field], after);
       }
     } catch {
       throw new Error(PROTECT_FAILED_ERROR);

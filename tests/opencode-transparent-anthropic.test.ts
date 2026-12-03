@@ -469,4 +469,63 @@ describe("anthropic attachments allow: wire image format", () => {
       /anthropic-tool-result-part:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow", pi LEAKSHIELD_PI_ATTACHMENTS=allow/,
     );
   });
+
+  // #164: opacity follows the positions the validator accepts. A tool_use
+  // input shaped like an image block is ordinary argument data.
+  it("allow masks a tool_use input shaped like an image block", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const email = ["analyst", "@", "example.com"].join("");
+    const body = {
+      model: "claude-test",
+      max_tokens: 16,
+      tools: [{ name: "write", input_schema: { type: "object" } }],
+      messages: [
+        { role: "user", content: [{ type: "text", text: "do it" }] },
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "tool-1",
+              name: "write",
+              input: { type: "image", note: `contact ${email}` },
+            },
+          ],
+        },
+      ],
+    };
+
+    const { wireBody } = await wire(hook, body);
+    const block = (wireBody.messages as Array<{ content: Array<Record<string, unknown>> }>)[1].content[0];
+    expect(JSON.stringify(block)).not.toContain(email);
+    expect(block!.input).toEqual({ type: "image", note: expect.stringMatching(TOKEN_RE) });
+  });
+
+  it("allow passes an image inside a tool_result unscanned", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const email = ["analyst", "@", "example.com"].join("");
+    const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "aGVsbG8=" } };
+    const body = {
+      model: "claude-test",
+      max_tokens: 16,
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "tool-1",
+              content: [{ type: "text", text: `see ${email}` }, image],
+            },
+          ],
+        },
+      ],
+    };
+
+    const { wireBody } = await wire(hook, body);
+    const result = (wireBody.messages as Array<{ content: Array<{ content: Array<Record<string, unknown>> }> }>)[0]
+      .content[0];
+    expect(result.content[1]).toEqual(image);
+    expect(result.content[0].text).toMatch(TOKEN_RE);
+  });
 });

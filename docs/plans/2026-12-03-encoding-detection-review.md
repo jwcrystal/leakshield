@@ -278,14 +278,15 @@ match_text；同一 span 的多個 run 合併 findings，保留最高 severity�
 實作結果（2026-12-03，PR 待開）：`scanTextWithDecoding` 在有非 raw decoded
 finding 時，對 stripped／folded 再跑一次 locator，用 `mapToRaw` 把 span 映
 回原文；同 span 的 runs 合併 findings／decodedMatches 並取最高 severity，
-不再只留第一個。`DecodedScanResult` 記錄 candidate 的來源與位置，
-attribution 要求每個 hidden decoded finding 都有「同一來源、span 與該
-candidate 重疊、decodedMatches 相符」的 hidden run；可見 run 或另一個
-occurrence 不能代打。locator 映射不到的 hidden suffix 仍拒絕，等 4b 的
-offset map。測試翻轉：#46 的同形字／零寬編碼秘密、#48 的 hidden run、
-zero-width 在 run 內、`decide` 的 hidden duplicate，改成「遮罩且可還原」；
-#48 的 hidden suffix + 完整副本仍維持 fail closed。全套 2,250 tests 綠、
-`tsc` 乾淨。
+不再只留第一個。`DecodedScanResult` 記錄 candidate 的來源、位置與編碼種類；
+hidden finding 只有在「隱藏點落在編碼區」時才要求同來源、覆蓋該點、
+decodedMatches 相符的 hidden run。URL 的 ±50 前後文差異若不在 percent run
+內，視為可見 run 的視窗變體，不額外要求 hidden run；落在 percent run 內則
+不能借用可見 run。locator 映射不到的 hidden suffix 仍拒絕，等 4b 的 offset
+map。測試翻轉：#46 的同形字／零寬編碼秘密、#48 的 hidden run、zero-width
+在 run 內、`decide` 的 hidden duplicate，改成「遮罩且可還原」；#48 的
+hidden suffix + 完整副本仍維持 fail closed。全套 2,250 tests 綠、`tsc`
+乾淨。
 
 #### 4b：decodeSegments 與 ±50 視窗（待做）
 

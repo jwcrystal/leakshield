@@ -256,6 +256,8 @@ export interface DecodedScanResult extends ScanResult {
   candidateIndex: number;
   /** Candidate length in that representation. */
   candidateLength: number;
+  /** Encoding that produced this result. */
+  kind: "Base64" | "URL" | "Hex";
 }
 
 export interface ScanWithDecodingResult {
@@ -367,6 +369,7 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
           source: sourceKind,
           candidateIndex: candidate.index,
           candidateLength: candidate.text.length,
+          kind,
         });
         results.push(decodedResult);
         encodingTypesFound.add(kind);
@@ -483,26 +486,74 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
   const directMatches = originalResult.findings.flatMap((f) =>
     typeof f.match_text === "string" ? [f.match_text] : [],
   );
-  // A hidden occurrence may only be covered by a run located in the hidden
-  // source at the same occurrence. A visible run (or a run for another hidden
-  // occurrence of the same text) proves nothing about this span; borrowing it
-  // would leave this copy in the output.
+  // A finding whose hidden point sits in the encoded part of the candidate
+  // needs a run located in the hidden source that covers that point. A hidden
+  // point only in the +/-50 context is a duplicate of the visible run, not a
+  // hidden copy, so the ordinary coverage may satisfy it.
   const hiddenDecoded = decodedResults.filter((result) => result.source !== "raw");
+  const runCoversHiddenPoint = (result: DecodedScanResult, run: LocatedHiddenRun): boolean => {
+    const start = Math.max(run.start, result.candidateIndex);
+    const end = Math.min(run.end, result.candidateIndex + result.candidateLength);
+    for (let index = start; index < end; index += 1) {
+      const rawIndex = strippedIndex === null ? index : strippedIndex[index];
+      const sourceText = result.source === "stripped" ? stripped : folded;
+      if (rawIndex !== undefined && text[rawIndex] !== sourceText[index]) return true;
+      if (
+        strippedIndex !== null &&
+        index + 1 < end &&
+        strippedIndex[index + 1] > strippedIndex[index] + 1
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const hiddenPointInEncodedRegion = (result: DecodedScanResult): boolean => {
+    const sourceText = result.source === "stripped" ? stripped : folded;
+    const candidateEnd = result.candidateIndex + result.candidateLength;
+    const percentRanges: Array<[number, number]> = [];
+    if (result.kind === "URL") {
+      for (const match of sourceText.matchAll(PERCENT_RUNS)) {
+        const start = match.index;
+        const end = start + match[0].length;
+        if (start < candidateEnd && end > result.candidateIndex) percentRanges.push([start, end]);
+      }
+    }
+    for (let index = result.candidateIndex; index < candidateEnd; index += 1) {
+      const rawIndex = strippedIndex === null ? index : strippedIndex[index];
+      const changed = rawIndex !== undefined && text[rawIndex] !== sourceText[index];
+      const gap =
+        strippedIndex !== null &&
+        index + 1 < candidateEnd &&
+        strippedIndex[index + 1] > strippedIndex[index] + 1;
+      if (!changed && !gap) continue;
+      if (result.kind !== "URL") return true;
+      if (percentRanges.some(([start, end]) => index >= start && index < end)) return true;
+    }
+    return false;
+  };
+  const matchCoveredBy = (decodedMatches: readonly string[], match: string): boolean =>
+    decodedMatches.some((decodedMatch) => decodedMatch === match || decodedMatch.includes(match));
   let hiddenAttributable = true;
   for (const result of hiddenDecoded) {
     const candidateStart = result.candidateIndex;
     const candidateEnd = candidateStart + result.candidateLength;
+    const needsHiddenRun = hiddenPointInEncodedRegion(result);
     for (const finding of result.findings) {
       const match = finding.match_text;
       if (typeof match !== "string") {
         hiddenAttributable = false;
         break;
       }
-      const covered = hiddenRuns.some((run) =>
-        run.source === result.source &&
-        run.start < candidateEnd && run.end > candidateStart &&
-        run.decodedMatches.some((decodedMatch) => decodedMatch === match || decodedMatch.includes(match)),
-      );
+      const covered = needsHiddenRun
+        ? hiddenRuns.some((run) =>
+            run.source === result.source &&
+            run.start < candidateEnd && run.end > candidateStart &&
+            runCoversHiddenPoint(result, run) &&
+            matchCoveredBy(run.decodedMatches, match),
+          )
+        : runs.some((run) => matchCoveredBy(run.decodedMatches, match)) ||
+          directMatches.some((direct) => direct === match || direct.includes(match));
       if (!covered) {
         hiddenAttributable = false;
         break;

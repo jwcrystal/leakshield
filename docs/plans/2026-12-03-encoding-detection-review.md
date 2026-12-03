@@ -1,7 +1,7 @@
 # Encoding detection 設計 review 與分階段實作計畫
 
 - 日期：2026-12-03
-- 狀態：review 完成；步驟 1-4 已合併或實作（#174/#175/#176/#178，4b PR 待開），步驟 5 待做
+- 狀態：review 完成；步驟 1-4 已合併（#174/#175/#176/#178/#179）、#177 已實作（PR 待開）；步驟 5 待做
 - 基線：LeakShield 0.5.9（`3927000`）
 - Reviewer：`zai-coding-plan/glm-5.4`（session `ses_dc5a8ca44ffeUI53YQ7yf2DCz0`）
 - 一致性 review：`zai-coding-plan/glm-5.4`（session `ses_dc5948725ffeACqEg7NxVODvCF`），已套用其修正
@@ -440,6 +440,16 @@ depth === 2（步驟 5.6 開放前）                -> load 失敗
    base64url 沒有意義，而且這是候選規則變更，適合單獨回滾。實作不只要改
    regex，還要加 round-trip 或可列印比例檢查，測試要有 kebab-case
    identifier、UUID、git hash 的反例。
+   實作結果（2026-12-03，PR 待開）：`detectBase64Matches` 對標準與 url-safe
+   各掃一次（`[A-Za-z0-9+/]`、`[A-Za-z0-9_-]`）。用單一聯集字母表會讓文字裡
+   的 `-`／`_` 把相鄰的 Base64 run 黏成一個 binary candidate，兩邊都失去；
+   分開掃再以 span＋文字去重。unpadded 長度只排除 4k+1（4k+2／4k+3 可解）。
+   `tryDecodeBase64` 把 `-`／`_` 正規化後補 padding；新形態（unpadded 或
+   url-safe）要求解碼結果是文字（無 U+FFFD、無控制字元），canonical padded
+   Base64 保留原本行為（既有測試依賴 binary 前綴後接文字仍可掃到）。新增
+   `tests/encoding-base64url.test.ts`：`-`／`_` 各一、4k+2／4k+3 遮罩與還原、
+   4k+1 拒絕、kebab identifier／UUID／git hash 反例。全套 2,272 tests 綠、
+   `tsc` 乾淨。
 7. 解碼預算的常數需要實測；過小會讓大型但正常的檔案被拒。
 8. `urlContextHazard` 重寫是步驟 4 風險最高的一段，現有註解描述了許多
    邊界（token 片段保留、malformed percent），重寫時要逐條保留。`+` 的

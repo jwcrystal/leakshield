@@ -714,6 +714,71 @@ describe("transparent outbound request snapshots", () => {
     },
   );
 
+  // The slot stays authoritative during in-place publication. Without that, a
+  // shared live object would get the slot's original written back over the
+  // masked value at the data position (#169).
+  it("allow does not restore plaintext into a tool argument aliased with an attachment", async () => {
+    const { hook } = await arm(baseConfig, "allow", false);
+    const event = requestEvent();
+    const email = ["alice", "@", "example.com"].join("");
+    const shared = { type: "file", note: `contact ${email}`, data: "aGVsbG8=" };
+    const messages = event.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+    // The argument position publishes before the part slot.
+    messages[0].role = "assistant";
+    messages[0].content = [{ type: "tool-call", input: { records: [shared] } }];
+    messages[1].role = "user";
+    messages[1].content = [{ type: "text", text: "see attached" }, shared];
+
+    await hook("session:context")(event);
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(email);
+    expect(serialized).toMatch(TOKEN_RE);
+    // The attachment payload still crosses verbatim.
+    expect(serialized).toContain("aGVsbG8=");
+  });
+
+  it.each(["block", "allow"] as const)("keeps the attachment policy on system parts with %s", async (policy) => {
+    const { hook } = await arm(baseConfig, policy);
+    const event = requestEvent();
+    event.system = [{ type: "media", mimeType: "image/png", data: "aGVsbG8=" }];
+
+    await hook("session:context")(event);
+    const serialized = JSON.stringify(event);
+    if (policy === "allow") {
+      expect(serialized).toContain("aGVsbG8=");
+    } else {
+      expect(serialized).not.toContain("aGVsbG8=");
+      expect(serialized).toContain("attachment omitted");
+    }
+  });
+
+  it.each(["block", "allow"] as const)("keeps the attachment policy on tool-result payloads with %s", async (policy) => {
+    const { hook } = await arm(baseConfig, policy);
+    const event = requestEvent();
+    const messages = event.messages as Array<{ content: Array<Record<string, unknown>> }>;
+    messages[2].content = [
+      {
+        type: "tool-result",
+        result: {
+          type: "content",
+          value: [
+            { type: "text", text: "here it is" },
+            { type: "media", mimeType: "image/png", data: "aGVsbG8=" },
+          ],
+        },
+      },
+    ];
+
+    await hook("session:context")(event);
+    const serialized = JSON.stringify(event);
+    if (policy === "allow") {
+      expect(serialized).toContain("aGVsbG8=");
+    } else {
+      expect(serialized).not.toContain("aGVsbG8=");
+      expect(serialized).toContain("attachment omitted");
+    }
+  });
+
   it("does not retain failed-session state that would block later work", async () => {
     const { hook } = await arm();
     const bad = requestEvent("session-x");

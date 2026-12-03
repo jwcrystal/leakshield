@@ -202,4 +202,33 @@ describe("chat-completions attachments allow: wire image format", () => {
       note: expect.stringMatching(TOKEN_RE),
     });
   });
+
+  it("allow masks attachment-shaped records nested in tool arguments", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const email = ["analyst", "@", "example.com"].join("");
+    const body = {
+      model: "gpt-test",
+      messages: [
+        { role: "user", content: "do it" },
+        {
+          role: "assistant",
+          tool_calls: [
+            {
+              id: "call-1",
+              type: "function",
+              function: {
+                name: "write",
+                arguments: JSON.stringify({ records: [{ type: "image_url", note: `contact ${email}` }] }),
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const wireBody = await wire(hook, body);
+    const serialized = JSON.stringify(wireBody);
+    expect(serialized).not.toContain(email);
+    expect(serialized).toMatch(TOKEN_RE);
+  });
 });

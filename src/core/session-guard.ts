@@ -765,18 +765,29 @@ export function createGuardCore(
    * Publishes protected string leaves back into the live event in place. The
    * host keeps its own (possibly class-instance) option/message objects, so we
    * must mutate them rather than replace them with plain projections.
+   * A real attachment part slot is authoritative — its live value holds the
+   * bytes we promised to pass through, so it is never overwritten from the
+   * projection. That also keeps a masked value from being replaced by the
+   * original when the same object is aliased into a data position (#169).
    */
-  const publishInPlace = (original: unknown, protectedValue: unknown): void => {
+  const publishInPlace = (
+    original: unknown,
+    protectedValue: unknown,
+    path: string,
+    attachmentPaths: ReadonlySet<string>,
+  ): void => {
     if (original === null || typeof original !== "object") return;
     if (Array.isArray(original)) {
       if (!Array.isArray(protectedValue)) return;
       for (let index = 0; index < original.length; index++) {
+        const childPath = `${path}.${index}`;
+        if (attachmentPaths.has(childPath)) continue;
         const current = original[index];
         const next = protectedValue[index];
         if (typeof current === "string") {
           if (typeof next === "string" && next !== current) original[index] = next;
         } else {
-          publishInPlace(current, next);
+          publishInPlace(current, next, childPath, attachmentPaths);
         }
       }
       return;
@@ -791,7 +802,7 @@ export function createGuardCore(
       if (typeof current === "string") {
         if (typeof next === "string" && next !== current) record[key] = next;
       } else {
-        publishInPlace(current, next);
+        publishInPlace(current, next, `${path}.${key}`, attachmentPaths);
       }
     }
   };
@@ -1037,7 +1048,7 @@ export function createGuardCore(
         if (!(field in snapshot)) continue;
         const before = plain[field];
         const after = value[field];
-        if (sameStructure(before, after)) publishInPlace(event[field], after);
+        if (sameStructure(before, after)) publishInPlace(event[field], after, field, attachmentPaths);
         else event[field] = keepLiveAttachments(field, event[field], after);
       }
     } catch {

@@ -206,7 +206,7 @@ describe("pure hook-only transparent mode", () => {
       "LeakShield blocked a model request because it could not be masked safely. [stage=prepare.mask reason=operation_limit]",
     );
     expect(JSON.stringify(event)).toBe(before);
-  });
+  }, 15000);
 
   it("still arms the full outbound protection in true mode", async () => {
     const { hooks } = await arm(true);

@@ -237,18 +237,52 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
   results.push(originalResult);
 
   // A zero-width character inside an encoded run breaks candidate detection
-  // (a ZWSP in Base64 or hex), so decode the stripped form as well. Each
-  // candidate is decoded once even when both forms contain it.
+  // (a ZWSP in Base64 or hex), so decode the stripped form as well. A
+  // candidate that occurs more often in the normalized source than in the raw
+  // text is decoded again as a hidden occurrence; a plain duplicate of the
+  // visible run is skipped.
   const stripped = text.replace(ZERO_WIDTH_CHARS, "");
   // A Cyrillic/Greek look-alike swapped into an encoded run hides it the same
   // way, so decode the folded form too (#46). Decoding never recurses.
   const folded = foldConfusables(stripped);
   const sources = [...new Set([text, stripped, folded])];
   const decodedCandidates = new Set<string>();
+  const hiddenCandidates = new Set<string>();
+  const countIn = (haystack: string, needle: string): number => {
+    let count = 0;
+    let at = 0;
+    while ((at = haystack.indexOf(needle, at)) !== -1) {
+      count += 1;
+      at += needle.length;
+    }
+    return count;
+  };
+  const occurrenceCounts = new Map<string, number>();
+  const countFor = (where: string, kind: string, candidate: string): number => {
+    const key = `${where}\0${kind}\0${candidate}`;
+    const cached = occurrenceCounts.get(key);
+    if (cached !== undefined) return cached;
+    const count = countIn(where, candidate);
+    occurrenceCounts.set(key, count);
+    return count;
+  };
+  // A candidate from a normalized source that occurs more often there than in
+  // the raw text includes at least one occurrence hidden by a zero-width or a
+  // look-alike. Decode it as hidden instead of skipping it as a duplicate of
+  // the visible run: masking only the visible run would leave the hidden copy
+  // in redacted content and safe previews.
+  const isHiddenOccurrence = (source: string, kind: string, candidate: string): boolean =>
+    source !== text && countFor(source, kind, candidate) > countFor(text, kind, candidate);
   const firstSighting = (kind: string, candidate: string): boolean => {
     const id = `${kind}\0${candidate}`;
     if (decodedCandidates.has(id)) return false;
     decodedCandidates.add(id);
+    return true;
+  };
+  const firstHidden = (kind: string, candidate: string): boolean => {
+    const id = `${kind}\0${candidate}`;
+    if (hiddenCandidates.has(id)) return false;
+    hiddenCandidates.add(id);
     return true;
   };
 
@@ -258,7 +292,8 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     // 2. Try Base64 decoding
     const base64Candidates = detectBase64(source);
     for (const candidate of base64Candidates) {
-      if (!firstSighting("base64", candidate)) continue;
+      const hidden = isHiddenOccurrence(source, "base64", candidate);
+      if (hidden ? !firstHidden("base64", candidate) : !firstSighting("base64", candidate)) continue;
       const decoded = tryDecodeBase64(candidate);
       if (decoded && decoded.confidence >= 0.6) {
         const decodedResult = scanTextInternal(decoded.decoded, config, opts);
@@ -283,7 +318,8 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     // 3. Try URL decoding
     const urlCandidates = detectUrlEncoding(source);
     for (const candidate of urlCandidates) {
-      if (!firstSighting("url", candidate)) continue;
+      const hidden = isHiddenOccurrence(source, "url", candidate);
+      if (hidden ? !firstHidden("url", candidate) : !firstSighting("url", candidate)) continue;
       const decoded = tryDecodeUrl(candidate);
       if (decoded && decoded.confidence >= 0.5) {
         const decodedResult = scanTextInternal(decoded.decoded, config, opts);
@@ -305,7 +341,8 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     // 4. Try Hex decoding
     const hexCandidates = detectHexEncoding(source);
     for (const candidate of hexCandidates) {
-      if (!firstSighting("hex", candidate)) continue;
+      const hidden = isHiddenOccurrence(source, "hex", candidate);
+      if (hidden ? !firstHidden("hex", candidate) : !firstSighting("hex", candidate)) continue;
       const decoded = tryDecodeHex(candidate);
       if (decoded && decoded.confidence >= 0.5) {
         const decodedResult = scanTextInternal(decoded.decoded, config, opts);

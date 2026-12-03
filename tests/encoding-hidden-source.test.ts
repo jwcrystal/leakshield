@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { scanText } from "../src/scanner/engine.js";
 import { scanTextWithDecoding } from "../src/scanner/encoding.js";
 import { redactAndVerify } from "../src/scanner/redaction-verifier.js";
+import { toDecisionResult } from "../src/decision/model.js";
 import { createPseudonymizer } from "../src/decision/pseudonymization.js";
 import type { GuardConfig } from "../src/types.js";
 
@@ -98,5 +99,14 @@ describe("decoded source attribution", () => {
     const verified = redactAndVerify(text, config);
     expect(verified.verified).toBe(false);
     expect(verified.residualFindings).toBeGreaterThan(0);
+  });
+
+  it("emits no redacted content or safe preview for a hidden duplicate", () => {
+    const encoded = base64(AWS_KEY);
+    const hidden = encoded.slice(0, 8) + ZERO_WIDTH + encoded.slice(8);
+    const text = encoded + " " + hidden;
+    const decision = toDecisionResult(scanText(text, config), text, config);
+    expect(decision.redactedContent).toBeUndefined();
+    expect(decision.safePreview).toBeUndefined();
   });
 });

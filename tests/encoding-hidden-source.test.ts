@@ -168,3 +168,25 @@ describe("decoded source attribution", () => {
     expect(result.text).not.toBe("project+alpha");
   });
 });
+
+
+describe("whole-source URL decoding", () => {
+  const rule = { description: "far-prefix", pattern: "LEAKTEST-[a-z]{60}1234", severity: "HIGH" as const };
+  const farConfig: GuardConfig = { ...config, custom_rules: [rule] };
+  const text = `LEAKTEST-${"a".repeat(60)}%31%32%33%34`;
+
+  it("finds a value whose literal part runs past the old context window", () => {
+    // The match starts 60 units before the percent run, outside the old
+    // +/-50 window: the clipped window never produced a full match.
+    expect(scanText(text, farConfig).safe).toBe(false);
+  });
+
+  it("masks the whole value and restores it", () => {
+    const created = pseudonymizer(farConfig);
+    const result = created.protectText("s", text);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.text).not.toContain("LEAKTEST");
+    expect(created.restoreText("s", result.text)).toEqual({ ok: true, text });
+  });
+});

@@ -50,7 +50,8 @@ cat .env | ./leakshield --redact --stdin
 
 | 位置 | 範圍 |
 |------|------|
-| `./config/guard.config.yaml` | 當前目錄 |
+| `./.leakshield/guard.config.yaml` | 當前目錄（建議） |
+| `./config/guard.config.yaml` | 當前目錄（舊位置） |
 | `~/.leakshield/guard.config.yaml` | 所有目錄（家目錄） |
 
 ```bash

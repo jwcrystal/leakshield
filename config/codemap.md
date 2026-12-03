@@ -4,7 +4,7 @@
 Defines operator-maintained scanner inputs that extend the built-in detection engine with project- or organization-specific confidentiality markers.
 
 ## Design
-- `guard.config.example.yaml` is the template users copy to `guard.config.yaml` (the repository does not track that file and Git ignores it). It separates configuration into three concerns:
+- `guard.config.example.yaml` is the template users copy to `.leakshield/guard.config.yaml` in a project or `~/.leakshield/guard.config.yaml` in the home directory (the repository does not track either file and Git ignores them). It separates configuration into three concerns:
   - `nda_keywords`: high-severity custom keyword matches
   - `private_domains`: medium-severity internal domain matches
   - `settings`: scanner execution limits and output behavior

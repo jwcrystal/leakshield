@@ -40,7 +40,7 @@ function createEnvQueryService(
   return new EnvQueryService({
     envFiles: loaded.config.settings.env_files ?? [],
     workspaceRoot,
-    resolveConfigPath: () => findConfigPath(options.configPath),
+    resolveConfigPath: () => findConfigPath(options.configPath, workspaceRoot),
     configFingerprint: loaded.fingerprint,
   });
 }

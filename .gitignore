@@ -11,6 +11,7 @@ coverage/
 
 # Local environment and private keys
 # Local scanner config (start from config/guard.config.example.yaml)
+/.leakshield/
 /config/guard.config.yaml
 .env
 .env.*

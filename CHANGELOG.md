@@ -2,6 +2,10 @@
 
 All notable changes are listed here.
 
+## Unreleased
+### Changed
+- Guard config discovery prefers `<project>/.leakshield/guard.config.yaml` and still reads `<project>/config/guard.config.yaml` as a deprecated fallback; the LeakShield package directory is no longer a candidate. Project candidates resolve against the workspace root instead of the process cwd, the home fallback uses `os.homedir()`, and `leakshield --doctor` names the file it loaded and warns when it is the deprecated location. A generic `config/guard.config.yaml` from an unrelated project could parse as a guard config (unknown keys are stripped) and silently replace the user's keywords, domains and env files with the defaults.
+
 ## 0.5.8 — 2026-12-02
 
 ### Fixed

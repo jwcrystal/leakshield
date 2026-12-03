@@ -284,7 +284,7 @@ Exit codes: `0` = safe, `1` = findings, `2` = path error. Options, redaction, en
 
 ## Configuration
 
-LeakShield loads the first config file it finds: `./config/guard.config.yaml`, then `config/guard.config.yaml` in the LeakShield directory (source builds only), then `~/.leakshield/guard.config.yaml`. With no file, the built-in defaults apply. The OpenCode plugin also accepts a `configPath` option. The repository does not ship a `config/guard.config.yaml`, and Git ignores one you create there, so your keywords stay local. To start a new file, copy [`config/guard.config.example.yaml`](config/guard.config.example.yaml) and add your own keywords and domains. Listing `nda_keywords` replaces the four defaults (`CONFIDENTIAL`, `INTERNAL ONLY`, `DO NOT SHARE`, `NDA`); the example keeps them.
+LeakShield loads the first config file it finds: `./.leakshield/guard.config.yaml`, then `./config/guard.config.yaml` (the older per-project location, still read but deprecated), then `~/.leakshield/guard.config.yaml`. With no file, the built-in defaults apply. The OpenCode plugin also accepts a `configPath` option. The repository does not ship either per-project file, and Git ignores them, so your keywords stay local. To start a new file, create `.leakshield/guard.config.yaml` from [`config/guard.config.example.yaml`](config/guard.config.example.yaml) and add your own keywords and domains. Listing `nda_keywords` replaces the four defaults (`CONFIDENTIAL`, `INTERNAL ONLY`, `DO NOT SHARE`, `NDA`); the example keeps them.
 
 Without a checkout (npm or binary install), download the example into your home directory:
 

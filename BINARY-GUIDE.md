@@ -50,7 +50,8 @@ The binary works out of the box. To add custom rules (NDA keywords, private doma
 
 | Path | Scope |
 |------|-------|
-| `./config/guard.config.yaml` | Current directory |
+| `./.leakshield/guard.config.yaml` | Current directory (recommended) |
+| `./config/guard.config.yaml` | Current directory (deprecated) |
 | `~/.leakshield/guard.config.yaml` | All sessions (home) |
 
 ```bash

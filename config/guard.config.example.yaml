@@ -2,7 +2,8 @@
 #
 # How to use:
 #   1. Copy this file to ~/.leakshield/guard.config.yaml (all projects)
-#      or ./config/guard.config.yaml (one project).
+#      or ./.leakshield/guard.config.yaml (one project; ./config/guard.config.yaml
+#      is still read but deprecated).
 #   2. Add your own keywords and domains below.
 #   3. Restart OpenCode, pi, the Claude Code proxy or the Web UI. The CLI picks
 #      up changes on its next run.

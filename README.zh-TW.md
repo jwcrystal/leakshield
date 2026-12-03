@@ -280,7 +280,7 @@ Exit code：`0` = 安全，`1` = 有命中，`2` = 路徑錯誤。選項、脫�
 
 ## 設定檔
 
-LeakShield 會載入找到的第一個設定檔：`./config/guard.config.yaml`，接著是 LeakShield 目錄內的 `config/guard.config.yaml`（僅限原始碼建置），最後是 `~/.leakshield/guard.config.yaml`。都沒有時使用內建預設值。OpenCode plugin 另外接受 `configPath` 選項。Repo 不附 `config/guard.config.yaml`，你在那裡建立的檔案也會被 Git 忽略，關鍵字只留在本機。要新建設定檔，請複製 [`config/guard.config.example.yaml`](config/guard.config.example.yaml)，再加入自己的關鍵字與域名。列出 `nda_keywords` 會取代四個預設值（`CONFIDENTIAL`、`INTERNAL ONLY`、`DO NOT SHARE`、`NDA`）；範例檔已保留它們。
+LeakShield 會載入找到的第一個設定檔：`./.leakshield/guard.config.yaml`，接著是 `./config/guard.config.yaml`（專案的舊位置，仍會讀取但已不建議），最後是 `~/.leakshield/guard.config.yaml`。都沒有時使用內建預設值。OpenCode plugin 另外接受 `configPath` 選項。Repo 不附這兩種位置的設定檔，你在那裡建立的檔案也會被 Git 忽略，關鍵字只留在本機。要新建設定檔，請用 [`config/guard.config.example.yaml`](config/guard.config.example.yaml) 建立 `.leakshield/guard.config.yaml`，再加入自己的關鍵字與域名。列出 `nda_keywords` 會取代四個預設值（`CONFIDENTIAL`、`INTERNAL ONLY`、`DO NOT SHARE`、`NDA`）；範例檔已保留它們。
 
 沒有 clone repo（用 npm 或執行檔安裝）時，可以直接下載範例檔到家目錄：
 

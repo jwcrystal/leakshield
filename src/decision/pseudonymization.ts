@@ -43,7 +43,7 @@
 
 import { randomBytes } from "node:crypto";
 import { types } from "node:util";
-import { decodedFindingsAttributable, locateEncodedRuns, scanTextWithDecoding } from "../scanner/encoding.js";
+import { scanTextWithDecoding, type EncodedRun } from "../scanner/encoding.js";
 import { scanTextInternal, type ScanOptions } from "../scanner/engine.js";
 import type { Finding, FindingType, GuardConfig, ScanResult } from "../types.js";
 import { FINDING_TYPES } from "../types.js";
@@ -446,7 +446,7 @@ function scanOwnedTokenSpans(
 /** The model boundary never honors in-text ignore directives. */
 const MODEL_BOUNDARY_SCAN: ScanOptions = { honorIgnoreDirectives: false };
 
-type RawScanOutcome = { ok: true; original: ScanResult } | PseudonymFailure;
+type RawScanOutcome = { ok: true; original: ScanResult; runs?: EncodedRun[] } | PseudonymFailure;
 
 function rawScan(text: string, config: GuardConfig): RawScanOutcome {
   try {
@@ -461,30 +461,39 @@ function rawScan(text: string, config: GuardConfig): RawScanOutcome {
  * Any truncated scanned representation or any decoded sensitive finding
  * fails closed with a static reason.
  */
+interface SegmentScanOutcome {
+  failure: PseudonymFailure | null;
+  /** Encoded runs of this segment, at segment-relative offsets. */
+  runs: EncodedRun[];
+}
+
+/**
+ * Decoding hazards of ONE non-token segment, scanned strictly in isolation.
+ * Any truncated scanned representation or any decoded sensitive finding
+ * fails closed with a static reason. On success the scan's located runs are
+ * returned so the caller can mask them without locating them a second time.
+ */
 function segmentDecodingHazard(
   segment: string,
   config: GuardConfig,
   encodedMaskable: boolean,
-): PseudonymFailure | null {
-  if (segment.length === 0) return null;
+): SegmentScanOutcome {
+  if (segment.length === 0) return { failure: null, runs: [] };
   try {
     const scan = scanTextWithDecoding(segment, config, MODEL_BOUNDARY_SCAN);
-    if (scan.original.was_truncated) return fail("truncated_content");
+    if (scan.original.was_truncated) return { failure: fail("truncated_content"), runs: [] };
     for (const decoded of scan.decoded) {
-      if (decoded.was_truncated) return fail("truncated_content");
+      if (decoded.was_truncated) return { failure: fail("truncated_content"), runs: [] };
     }
     // `decoded` results only exist when a decoded representation was unsafe,
     // i.e. encoded sensitive content was detected in this segment. The input
-    // scan of protectStringTx tolerates it (encodedMaskable) only when every
-    // decoded finding is known to be covered by a located run (see
-    // decodedFindingsAttributable) AND came from the raw source. A finding
-    // decoded only after stripping zero-width or folding look-alikes has no
-    // mapped run yet, so masking the located runs could leave it in the text.
+    // scan of protectStringTx tolerates it (encodedMaskable) only when the
+    // scan's attributable check says every decoded finding is covered by a
+    // located run and came from the raw source. A finding decoded only after
+    // stripping zero-width or folding look-alikes has no mapped run yet, so
+    // masking the located runs could leave it in the text.
     if (scan.decoded.length > 0) {
-      if (!encodedMaskable) return fail("encoded_content");
-      const decodedMatches = scan.decoded.flatMap((result) =>
-        result.findings.flatMap((f) => (typeof f.match_text === "string" ? [f.match_text] : [])),
-      );
+      if (!encodedMaskable) return { failure: fail("encoded_content"), runs: [] };
       // A decoded Unicode evasion hides a finding with no source span, so it
       // always refuses, even if another occurrence decodes to the same text.
       const hasUnreadable = scan.decoded.some((result) =>
@@ -493,17 +502,13 @@ function segmentDecodingHazard(
           (f as { unicode_detected?: unknown }).unicode_detected !== undefined,
         ),
       );
-      const hasHiddenSource = scan.decoded.some((result) => result.source !== "raw");
-      const directMatches = scan.original.findings.flatMap((f) =>
-        typeof f.match_text === "string" ? [f.match_text] : [],
-      );
-      if (hasUnreadable || hasHiddenSource || !decodedFindingsAttributable(segment, config, MODEL_BOUNDARY_SCAN, decodedMatches, directMatches)) {
-        return fail("encoded_content");
+      if (hasUnreadable || !scan.attributable) {
+        return { failure: fail("encoded_content"), runs: [] };
       }
     }
-    return null;
+    return { failure: null, runs: scan.runs };
   } catch {
-    return fail("scanner_failure");
+    return { failure: fail("scanner_failure"), runs: [] };
   }
 }
 
@@ -688,19 +693,26 @@ function scanForModelBoundary(
   if (direct.original.was_truncated) return fail("truncated_content");
   const urlHazard = urlContextHazard(text, config, tokenSpans, encodedMaskable);
   if (urlHazard !== null) return urlHazard;
+  const runs: EncodedRun[] = [];
+  const scanSegment = (from: number, to: number): PseudonymFailure | null => {
+    if (to <= from) return null;
+    const segment = text.slice(from, to);
+    const outcome = segmentDecodingHazard(segment, config, encodedMaskable);
+    if (outcome.failure !== null) return outcome.failure;
+    for (const run of outcome.runs) {
+      runs.push({ ...run, start: from + run.start, end: from + run.end });
+    }
+    return null;
+  };
   let cursor = 0;
   for (const span of tokenSpans) {
-    if (span.start > cursor) {
-      const hazard = segmentDecodingHazard(text.slice(cursor, span.start), config, encodedMaskable);
-      if (hazard !== null) return hazard;
-    }
+    const hazard = scanSegment(cursor, span.start);
+    if (hazard !== null) return hazard;
     cursor = span.end;
   }
-  if (cursor < text.length) {
-    const hazard = segmentDecodingHazard(text.slice(cursor), config, encodedMaskable);
-    if (hazard !== null) return hazard;
-  }
-  return direct;
+  const tailHazard = scanSegment(cursor, text.length);
+  if (tailHazard !== null) return tailHazard;
+  return { ...direct, runs };
 }
 
 /**
@@ -1000,27 +1012,15 @@ function protectStringTx(
   const collected = validateFindingSpans(text, scanned.original.findings);
   if (!collected.ok) return collected;
 
-  // Locate encoded runs per non-token segment (the same segmentation as
-  // scanForModelBoundary) and offset them back into the full text.
-  const encodedSpans: FindingSpan[] = [];
-  try {
-    let segmentStart = 0;
-    const locateIn = (from: number, to: number): void => {
-      if (to <= from) return;
-      for (const run of locateEncodedRuns(text.slice(from, to), config, MODEL_BOUNDARY_SCAN)) {
-        const start = from + run.start;
-        const end = from + run.end;
-        encodedSpans.push({ start, end, value: text.slice(start, end), type: "ENCODED", severity: run.severity });
-      }
-    };
-    for (const tokenSpan of owned.spans) {
-      locateIn(segmentStart, tokenSpan.start);
-      segmentStart = tokenSpan.end;
-    }
-    locateIn(segmentStart, text.length);
-  } catch {
-    return fail("scanner_failure");
-  }
+  // Mask the runs the input scan already located per non-token segment;
+  // scanForModelBoundary offsets them into the full text.
+  const encodedSpans: FindingSpan[] = (scanned.runs ?? []).map((run): FindingSpan => ({
+    start: run.start,
+    end: run.end,
+    value: text.slice(run.start, run.end),
+    type: "ENCODED",
+    severity: run.severity,
+  }));
 
   // P1 (2026-10-06b): parse uncertainty degrades to best-effort masking.
   // (1) Findings wholly inside a validated owned token are that token's own

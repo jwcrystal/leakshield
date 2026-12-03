@@ -2108,12 +2108,13 @@ describe("encoded runs are masked when their source span is attributable (#48)",
       expect(ps.restoreText("s", result.text)).toEqual({ ok: true, text: input });
     });
 
-  it("commits the mapping when these hidden cases are masked", () => {
+  it("commits no mapping when an unmappable hidden suffix is refused", () => {
     const created = createPseudonymizer(baseConfig, { maxSessions: 1 });
     expect(created.ok).toBe(true);
     if (!created.ok) return;
-    expect(created.protectText("a", `${EMAIL1} ${hiddenKey}`).ok).toBe(true);
-    expect(created.protectText("b", EMAIL1)).toEqual({ ok: false, reason: "session_limit" });
+    expect(created.protectText("a", `${EMAIL1} ${hiddenKey}`)).toEqual({ ok: false, reason: "encoded_content" });
+    // The refusal commits nothing, so the single session slot is still free.
+    expect(created.protectText("b", EMAIL1).ok).toBe(true);
   });
   });
 });

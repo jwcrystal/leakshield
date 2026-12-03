@@ -497,14 +497,19 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     for (let index = start; index < end; index += 1) {
       const rawIndex = strippedIndex === null ? index : strippedIndex[index];
       const sourceText = result.source === "stripped" ? stripped : folded;
-      if (rawIndex !== undefined && text[rawIndex] !== sourceText[index]) return true;
-      if (
+      const changed = rawIndex !== undefined && text[rawIndex] !== sourceText[index];
+      const gap =
         strippedIndex !== null &&
         index + 1 < end &&
-        strippedIndex[index + 1] > strippedIndex[index] + 1
-      ) {
-        return true;
+        strippedIndex[index + 1] > strippedIndex[index] + 1;
+      if (!changed && !gap) continue;
+      // For a URL candidate, only a hidden point inside a percent run is part
+      // of the encoded material; context-only changes belong to the visible
+      // run variant.
+      if (result.kind === "URL" && !percentRangesFor(result.source).some(([rangeStart, rangeEnd]) => index >= rangeStart && index < rangeEnd)) {
+        continue;
       }
+      return true;
     }
     return false;
   };

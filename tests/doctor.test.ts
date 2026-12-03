@@ -243,6 +243,40 @@ describe("runDoctor", () => {
     expect(check?.detail).toContain(`guard config file not found: ${missing}`);
   });
 
+  it("names the config source and warns when it is the deprecated config/ path", async () => {
+    const { loadConfig } = await import("../src/config/loader.js");
+    const { deps, tmp } = makeFixture({
+      distFiles: true,
+      config: (t) => ({ plugins: [{ package: distRef(t), options: {} }] }),
+      options: { loadGuardConfig: (overridePath, workspaceRoot) => loadConfig(overridePath, workspaceRoot) },
+    });
+    const legacy = path.join(tmp, "config", "guard.config.yaml");
+    fs.mkdirSync(path.dirname(legacy), { recursive: true });
+    fs.writeFileSync(legacy, "nda_keywords:\n  - DEPRECATED\n", "utf-8");
+    const report = await runDoctor(deps);
+    expect(report.status).toBe("PROTECTED");
+    expect(report.checks.find((c) => c.id === "guard-config")?.detail).toBe(`Loaded ${legacy}.`);
+    const check = report.checks.find((c) => c.id === "guard-config-path");
+    expect(check?.state).toBe("warn");
+    expect(check?.detail).toContain(legacy);
+    expect(check?.fix).toContain(path.join(tmp, ".leakshield", "guard.config.yaml"));
+  });
+
+  it("names the .leakshield/ source without a deprecation warning", async () => {
+    const { loadConfig } = await import("../src/config/loader.js");
+    const { deps, tmp } = makeFixture({
+      distFiles: true,
+      config: (t) => ({ plugins: [{ package: distRef(t), options: {} }] }),
+      options: { loadGuardConfig: (overridePath, workspaceRoot) => loadConfig(overridePath, workspaceRoot) },
+    });
+    const hidden = path.join(tmp, ".leakshield", "guard.config.yaml");
+    fs.mkdirSync(path.dirname(hidden), { recursive: true });
+    fs.writeFileSync(hidden, "nda_keywords:\n  - HIDDEN\n", "utf-8");
+    const report = await runDoctor(deps);
+    expect(report.checks.find((c) => c.id === "guard-config")?.detail).toBe(`Loaded ${hidden}.`);
+    expect(report.checks.find((c) => c.id === "guard-config-path")).toBeUndefined();
+  });
+
   it("warns about custom rules the scanner skips without failing the install (#33)", async () => {
     const guardConfig = {
       nda_keywords: [],

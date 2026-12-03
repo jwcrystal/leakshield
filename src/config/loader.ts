@@ -1,8 +1,8 @@
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { createHash } from "crypto";
 import * as yaml from "js-yaml";
-import { fileURLToPath } from "url";
 import { z } from "zod";
 import { loadExactValueDetector } from "../scanner/exact-values.js";
 import { parseCidr } from "../scanner/cidr.js";
@@ -18,8 +18,6 @@ import {
   MIN_MAX_OPERATION_UNITS,
   type GuardConfig,
 } from "../types.js";
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const MAX_DYNAMIC_RULE_LENGTH = 200;
 const MAX_PRIVATE_DOMAIN_LENGTH = 255;
@@ -119,18 +117,38 @@ function finalizeConfig(config: GuardConfig, workspaceRoot: string): GuardConfig
   };
 }
 
+/** The per-project hidden-directory config path the loader prefers. */
+export function projectConfigPath(workspaceRoot = process.cwd()): string {
+  return path.resolve(workspaceRoot, ".leakshield/guard.config.yaml");
+}
+
+/**
+ * The per-project `config/` path the loader still reads for compatibility.
+ * It is a generic name in a generic directory: an unrelated project's file of
+ * the same name would parse as a valid guard config (unknown keys are
+ * stripped) and shadow `~/.leakshield/guard.config.yaml` with the defaults.
+ */
+export function legacyProjectConfigPath(workspaceRoot = process.cwd()): string {
+  return path.resolve(workspaceRoot, "config/guard.config.yaml");
+}
+
 /**
  * Resolves the guard config path exactly like `loadConfig` does: the override
  * when it exists, otherwise the first default candidate that exists. Returns
- * undefined when no config file is present (defaults apply).
+ * undefined when no config file is present (defaults apply). Candidates are
+ * resolved against `workspaceRoot`, never the process cwd, so a host started
+ * from another directory still reads the project it is serving.
  */
-export function findConfigPath(overridePath?: string): string | undefined {
+export function findConfigPath(
+  overridePath?: string,
+  workspaceRoot = process.cwd(),
+): string | undefined {
   const configPaths = overridePath
     ? [overridePath]
     : [
-        path.resolve(process.cwd(), "config/guard.config.yaml"),
-        path.resolve(__dirname, "../../config/guard.config.yaml"),
-        path.resolve(process.env.HOME ?? "~", ".leakshield/guard.config.yaml"),
+        projectConfigPath(workspaceRoot),
+        legacyProjectConfigPath(workspaceRoot),
+        path.join(os.homedir(), ".leakshield/guard.config.yaml"),
       ];
 
   for (const p of configPaths) {
@@ -169,7 +187,7 @@ export function loadConfigWithFingerprint(
   if (overridePath && !fs.existsSync(overridePath)) {
     throw new Error(`guard config file not found: ${overridePath}`);
   }
-  const configPath = findConfigPath(overridePath);
+  const configPath = findConfigPath(overridePath, workspaceRoot);
   if (!configPath) {
     return {
       config: finalizeConfig(GuardConfigSchema.parse({}), workspaceRoot),

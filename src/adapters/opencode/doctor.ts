@@ -24,7 +24,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadConfig } from "../../config/loader.js";
+import { findConfigPath, legacyProjectConfigPath, loadConfig, projectConfigPath } from "../../config/loader.js";
 import { defaultKeyfilePath, defaultStorePath } from "../../decision/mapping-key.js";
 import { InMemoryMappingKeyProvider, openMappingStore } from "../../decision/mapping-store.js";
 import { validatePluginOptions, type PluginOptions } from "../../guard-options.js";
@@ -773,15 +773,32 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
     });
     return { status: "BROKEN", hostVersion: host.version, hostGeneration: host.generation, configPath, checks, wireProtection };
   }
+  // Name the file the deciding entry actually read: resolving again with the
+  // same loader call keeps the report from naming a source the run did not use.
+  const guardConfigPath = findConfigPath(options.configPath, deps.cwd);
   checks.push({
     id: "guard-config",
     state: "ok",
     detail: options.configPath
       ? `Loaded ${options.configPath}.`
       : validated.length > 1
-        ? `Guard configs resolved for ${validated.length} entries.`
-        : "Default guard config resolved.",
+        ? `Guard configs resolved for ${validated.length} entries; this entry: ${guardConfigPath ?? "built-in defaults"}.`
+        : guardConfigPath
+          ? `Loaded ${guardConfigPath}.`
+          : "No guard config file; built-in defaults apply.",
   });
+  if (
+    !options.configPath &&
+    guardConfigPath !== undefined &&
+    path.resolve(guardConfigPath) === legacyProjectConfigPath(deps.cwd)
+  ) {
+    checks.push({
+      id: "guard-config-path",
+      state: "warn",
+      detail: `${guardConfigPath} is the deprecated per-project location and will stop being read in a later release.`,
+      fix: `Move the file to ${projectConfigPath(deps.cwd)}.`,
+    });
+  }
   const guardSettings = guardConfig.settings;
   checks.push({
     id: "limits",

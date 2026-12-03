@@ -1,10 +1,17 @@
-import { describe, it, expect, afterEach, vi } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { createHash } from "node:crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { z } from "zod";
-import { GuardConfigSchema, loadConfig, loadConfigWithFingerprint } from "../src/config/loader.js";
+import {
+  GuardConfigSchema,
+  findConfigPath,
+  legacyProjectConfigPath,
+  loadConfig,
+  loadConfigWithFingerprint,
+  projectConfigPath,
+} from "../src/config/loader.js";
 
 // The ESM namespace of fs cannot be spied on directly; a transparent spread
 // of the actual module keeps everything real while the single-read test can
@@ -14,7 +21,7 @@ vi.mock("fs", async (importOriginal) => {
   return { ...actual };
 });
 
-// ─── 使用預設搜尋路徑（repo 不附 config/guard.config.yaml）──────────────────────
+// ─── 使用預設搜尋路徑（repo 不附 .leakshield/ 或 config/guard.config.yaml）──────
 
 describe("loadConfig() — 讀取真實設定檔", () => {
   it("應回傳含三個頂層 key 的物件", () => {
@@ -36,6 +43,62 @@ describe("loadConfig() — 讀取真實設定檔", () => {
     expect(settings.max_chars).toBeGreaterThan(0);
     expect(typeof settings.show_line_numbers).toBe("boolean");
     expect(typeof settings.preview_length).toBe("number");
+  });
+});
+
+// ─── 搜尋順序：<root>/.leakshield/ > <root>/config/ > ~/.leakshield/ ────────────
+describe("findConfigPath() — 預設搜尋順序", () => {
+  const ORIGINAL_HOME = process.env.HOME;
+  let root: string;
+  let home: string;
+
+  function writeConfig(file: string, keyword: string) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `nda_keywords:\n  - ${keyword}\n`, "utf-8");
+  }
+  const homeConfig = () => path.join(home, ".leakshield", "guard.config.yaml");
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "guard-root-"));
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "guard-home-"));
+    process.env.HOME = home;
+  });
+
+  afterEach(() => {
+    if (ORIGINAL_HOME === undefined) delete process.env.HOME;
+    else process.env.HOME = ORIGINAL_HOME;
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it("專案的 .leakshield/ 優先於 config/ 與家目錄", () => {
+    writeConfig(projectConfigPath(root), "HIDDEN");
+    writeConfig(legacyProjectConfigPath(root), "LEGACY");
+    writeConfig(homeConfig(), "HOME");
+    expect(findConfigPath(undefined, root)).toBe(projectConfigPath(root));
+    expect(loadConfig(undefined, root).nda_keywords).toEqual(["HIDDEN"]);
+  });
+
+  it("沒有 .leakshield/ 時回退到 config/（deprecated 仍可讀）", () => {
+    writeConfig(legacyProjectConfigPath(root), "LEGACY");
+    writeConfig(homeConfig(), "HOME");
+    expect(findConfigPath(undefined, root)).toBe(legacyProjectConfigPath(root));
+  });
+
+  it("專案都沒有設定檔時使用家目錄", () => {
+    writeConfig(homeConfig(), "HOME");
+    expect(findConfigPath(undefined, root)).toBe(homeConfig());
+  });
+
+  it("全都沒有時回傳 undefined，改用內建預設值", () => {
+    expect(findConfigPath(undefined, root)).toBeUndefined();
+  });
+
+  it("明確指定的路徑優先於所有候選", () => {
+    const override = path.join(root, "custom.yml");
+    writeConfig(override, "OVERRIDE");
+    writeConfig(projectConfigPath(root), "HIDDEN");
+    expect(findConfigPath(override, root)).toBe(override);
   });
 });
 

@@ -1,7 +1,7 @@
 # Encoding detection 設計 review 與分階段實作計畫
 
 - 日期：2026-12-03
-- 狀態：review 完成；步驟 1 已實作並通過 blocking review（PR #174，待合併），其餘階段待做
+- 狀態：review 完成；步驟 1 已合併（#174）；步驟 2 已開 PR #175（通過 blocking review，待合併），其餘階段待做
 - 基線：LeakShield 0.5.9（`3927000`）
 - Reviewer：`zai-coding-plan/glm-5.4`（session `ses_dc5a8ca44ffeUI53YQ7yf2DCz0`）
 - 一致性 review：`zai-coding-plan/glm-5.4`（session `ses_dc5948725ffeACqEg7NxVODvCF`），已套用其修正
@@ -231,6 +231,15 @@ fail closed。
    （`encoding.ts:462` 與 `encoding.ts:492`，`scanText` 路徑的唯一入口是
    `engine.ts:371-375`）。不再各自呼叫 `locateEncoded`／`locateEncodedRuns`。
 3. 行為零變化；`tests/benchmark/encoding-detection.test.ts` 把關成本。
+
+實作結果（2026-12-03，PR #175）：`segmentDecodingHazard` 回傳該 segment 的
+`runs`，`scanForModelBoundary` 收集並加回 full-text offset，`protectStringTx`
+直接使用，不再重跑 `locateEncodedRuns`。`anchorDecodedFindings` 改用
+`scan.runs`／`scan.attributable`。locator 一律執行，不能因為 decoded
+findings 為空就跳過：只有 `+`、沒有 percent candidate 的 URL run 仍會把
+`+` 當空白而找到 NDA 命中，這是舊 `protectStringTx` 既有的涵蓋範圍。
+全套 2,247 tests 綠、`tsc` 乾淨；同一台機器上的測試時間由約 7.5s 降到約
+4.2s。
 
 ### 步驟 3：lossless 成本優化
 

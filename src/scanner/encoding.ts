@@ -212,6 +212,10 @@ export interface ScanWithDecodingResult {
   decoded: DecodedScanResult[];
   was_decoded: boolean;
   encoding_types_found: string[];
+  /** Runs in the raw text whose decoded form holds a finding. */
+  runs: EncodedRun[];
+  /** True when every decoded finding is covered by a located run. */
+  attributable: boolean;
   safe: boolean;
   total_findings: number;
   findings: import("../types.js").Finding[];
@@ -359,12 +363,28 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
   // Merge results
   const encodingTypesFoundArray = Array.from(encodingTypesFound);
   const mergedResult = mergeScanResults(results, config, encodingTypesFoundArray);
+  // The locator also finds runs the generic decoder did not decode, e.g. a
+  // "+" treated as a space in a URL run with no percent candidate, so it
+  // must run even when decodedResults is empty.
+  const located = locateEncoded(text, config, opts);
+  const decodedMatches = decodedResults.flatMap((result) =>
+    result.findings.flatMap((f) => (typeof f.match_text === "string" ? [f.match_text] : [])),
+  );
+  const directMatches = originalResult.findings.flatMap((f) =>
+    typeof f.match_text === "string" ? [f.match_text] : [],
+  );
+  const attributable =
+    decodedResults.length === 0 ||
+    (!decodedResults.some((result) => result.source !== "raw") &&
+      decodedFindingsAttributable(text, config, opts, decodedMatches, directMatches, located));
 
   return {
     original: originalResult,
     decoded: decodedResults,
     was_decoded: encodingTypesFound.size > 0,
     encoding_types_found: Array.from(encodingTypesFound),
+    runs: located.runs,
+    attributable,
     ...mergedResult,
   };
 }
@@ -445,8 +465,9 @@ export function decodedFindingsAttributable(
   opts: ScanOptions | undefined,
   decodedMatches: readonly string[],
   directMatches: readonly string[],
+  precomputed?: { runs: EncodedRun[]; evasion: boolean },
 ): boolean {
-  const { runs, evasion } = locateEncoded(text, config, opts);
+  const { runs, evasion } = precomputed ?? locateEncoded(text, config, opts);
   if (evasion) return false;
   const located = new Set<string>(directMatches);
   for (const run of runs) {
@@ -494,25 +515,11 @@ export function anchorDecodedFindings(
   if (scan.decoded.length === 0) return scan.findings;
 
   const decodedFindings = scan.decoded.flatMap((r) => r.findings);
-  const decodedMatches: string[] = [];
-  let attributable = true;
+  let attributable = scan.attributable;
   for (const finding of decodedFindings) {
     if (typeof finding.match_text !== "string" || (finding as { unicode_detected?: unknown }).unicode_detected !== undefined) {
       attributable = false;
       break;
-    }
-    decodedMatches.push(finding.match_text);
-  }
-  if (attributable) {
-    // Until stripped/folded runs can be mapped back to source spans, a
-    // finding decoded only from those sources has no span to mask. Strip all
-    // decoded offsets so the redaction/decide path stays fail-closed; the
-    // inline guard rejects the same case in segmentDecodingHazard.
-    if (scan.decoded.some((result) => result.source !== "raw")) {
-      attributable = false;
-    } else {
-      const directMatches = scan.original.findings.flatMap((f) => (typeof f.match_text === "string" ? [f.match_text] : []));
-      attributable = decodedFindingsAttributable(text, config, opts, decodedMatches, directMatches);
     }
   }
   if (!attributable) {
@@ -543,7 +550,7 @@ export function anchorDecodedFindings(
     anchored.push(finding);
   };
   for (const finding of scan.original.findings) add(finding, findingIdentity(finding));
-  for (const run of locateEncodedRuns(text, config, opts)) {
+  for (const run of scan.runs) {
     const { line, col } = getLineCol(text, run.start);
     for (const finding of run.findings) {
       add(

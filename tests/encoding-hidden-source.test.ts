@@ -34,8 +34,8 @@ function base64(value: string): string {
   return Buffer.from(value).toString("base64");
 }
 
-function pseudonymizer() {
-  const created = createPseudonymizer(config);
+function pseudonymizer(base: GuardConfig = config) {
+  const created = createPseudonymizer(base);
   expect(created.ok).toBe(true);
   if (!created.ok) throw new Error("expected a pseudonymizer");
   return created;
@@ -125,5 +125,13 @@ describe("decoded source attribution", () => {
     const chunks = Array.from({ length: 2000 }, (_, index) => base64("harmless-" + index));
     const text = chunks.join(" ") + ZERO_WIDTH + " tail";
     expect(scanText(text, config).safe).toBe(true);
+  });
+
+  it("masks a plus-only URL run the generic decoder never decoded", () => {
+    const ndaConfig: GuardConfig = { ...config, nda_keywords: ["project alpha"] };
+    const result = pseudonymizer(ndaConfig).protectTextForModel("s", "project+alpha");
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.text).not.toBe("project+alpha");
   });
 });

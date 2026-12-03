@@ -296,7 +296,9 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
   // skipped.
   const stripped = text.replace(ZERO_WIDTH_CHARS, "");
   // A Cyrillic/Greek look-alike swapped into an encoded run hides it the same
-  // way, so decode the folded form too (#46). Decoding never recurses.
+  // way, so decode the folded form too (#46). Folding is length-preserving on
+  // the stripped text, so folded indexes map through strippedIndex unchanged.
+  // Decoding never recurses.
   const folded = foldConfusables(stripped);
   const sources = [...new Set([text, stripped, folded])];
   // Map a code-unit index of `stripped` (same length as `folded`) back to the
@@ -491,28 +493,6 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
   // point only in the +/-50 context is a duplicate of the visible run, not a
   // hidden copy, so the ordinary coverage may satisfy it.
   const hiddenDecoded = decodedResults.filter((result) => result.source !== "raw");
-  const runCoversHiddenPoint = (result: DecodedScanResult, run: LocatedHiddenRun): boolean => {
-    const start = Math.max(run.start, result.candidateIndex);
-    const end = Math.min(run.end, result.candidateIndex + result.candidateLength);
-    for (let index = start; index < end; index += 1) {
-      const rawIndex = strippedIndex === null ? index : strippedIndex[index];
-      const sourceText = result.source === "stripped" ? stripped : folded;
-      const changed = rawIndex !== undefined && text[rawIndex] !== sourceText[index];
-      const gap =
-        strippedIndex !== null &&
-        index + 1 < end &&
-        strippedIndex[index + 1] > strippedIndex[index] + 1;
-      if (!changed && !gap) continue;
-      // For a URL candidate, only a hidden point inside a percent run is part
-      // of the encoded material; context-only changes belong to the visible
-      // run variant.
-      if (result.kind === "URL" && !percentRangesFor(result.source).some(([rangeStart, rangeEnd]) => index >= rangeStart && index < rangeEnd)) {
-        continue;
-      }
-      return true;
-    }
-    return false;
-  };
   const percentRangesBySource = new Map<DecodedSource, Array<[number, number]>>();
   const percentRangesFor = (source: DecodedSource): Array<[number, number]> => {
     const cached = percentRangesBySource.get(source);
@@ -525,23 +505,37 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     percentRangesBySource.set(source, ranges);
     return ranges;
   };
-  const hiddenPointInEncodedRegion = (result: DecodedScanResult): boolean => {
+  /**
+   * True when [from, to) contains a point changed by normalization. For a URL
+   * candidate only a point inside a percent run counts; context-only changes
+   * belong to the visible run variant.
+   */
+  const hiddenPointIn = (result: DecodedScanResult, from: number, to: number): boolean => {
     const sourceText = result.source === "stripped" ? stripped : folded;
-    const candidateEnd = result.candidateIndex + result.candidateLength;
-    const percentRanges = result.kind === "URL" ? percentRangesFor(result.source) : [];
-    for (let index = result.candidateIndex; index < candidateEnd; index += 1) {
+    const percentRanges = result.kind === "URL" ? percentRangesFor(result.source) : null;
+    for (let index = from; index < to; index += 1) {
       const rawIndex = strippedIndex === null ? index : strippedIndex[index];
       const changed = rawIndex !== undefined && text[rawIndex] !== sourceText[index];
       const gap =
         strippedIndex !== null &&
-        index + 1 < candidateEnd &&
+        index + 1 < to &&
         strippedIndex[index + 1] > strippedIndex[index] + 1;
       if (!changed && !gap) continue;
-      if (result.kind !== "URL") return true;
-      if (percentRanges.some(([start, end]) => index >= start && index < end)) return true;
+      if (percentRanges !== null && !percentRanges.some(([rangeStart, rangeEnd]) => index >= rangeStart && index < rangeEnd)) {
+        continue;
+      }
+      return true;
     }
     return false;
   };
+  const runCoversHiddenPoint = (result: DecodedScanResult, run: LocatedHiddenRun): boolean =>
+    hiddenPointIn(
+      result,
+      Math.max(run.start, result.candidateIndex),
+      Math.min(run.end, result.candidateIndex + result.candidateLength),
+    );
+  const hiddenPointInEncodedRegion = (result: DecodedScanResult): boolean =>
+    hiddenPointIn(result, result.candidateIndex, result.candidateIndex + result.candidateLength);
   const matchCoveredBy = (decodedMatches: readonly string[], match: string): boolean =>
     decodedMatches.some((decodedMatch) => decodedMatch === match || decodedMatch.includes(match));
   let hiddenAttributable = true;

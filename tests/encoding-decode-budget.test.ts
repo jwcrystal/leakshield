@@ -33,6 +33,9 @@ describe("decode budget", () => {
     expect(direct.budget_exceeded).toBe(true);
     expect(direct.safe).toBe(false);
     expect(direct.findings.some((finding) => finding.type === "ENCODED")).toBe(true);
+    // The locator shares the budget: after exhaustion it must not return
+    // partial runs for masking.
+    expect(direct.runs).toHaveLength(0);
 
     const created = createPseudonymizer(config);
     expect(created.ok).toBe(true);

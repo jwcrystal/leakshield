@@ -150,6 +150,37 @@ describe("OpenCode plugin entry", () => {
     expect(event.prompt.text).not.toContain(exactSecret);
   });
 
+  it("resolves the default guard config from the OpenCode workspace, not the process cwd (v2 setup)", async () => {
+    // The project file must win over whatever the process cwd would resolve.
+    // The repo checkout has no .leakshield/ or config/guard.config.yaml, so a
+    // cwd-based resolver can only reach the built-in defaults (or a home file).
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "leakshield-"));
+    temporaryDirectories.push(directory);
+    const marker = "PROJECT-ONLY-MARKER";
+    fs.mkdirSync(path.join(directory, ".leakshield"), { recursive: true });
+    fs.writeFileSync(
+      path.join(directory, ".leakshield", "guard.config.yaml"),
+      `nda_keywords:\n  - ${marker}\n`,
+      "utf8",
+    );
+    const registered: Array<{ name: string; callback: unknown }> = [];
+    await leakshieldPlugin.setup({
+      options: { mode: "block" },
+      location: { directory },
+      session: {
+        hook: async (name: string, callback: unknown) => {
+          registered.push({ name, callback });
+          return { dispose: async () => {} };
+        },
+      },
+      tool: { hook: async () => ({ dispose: async () => {} }) },
+    } as never);
+    const promptHook = registered.find((r) => r.name === "prompt")!.callback as (event: unknown) => Promise<void>;
+    const event = { prompt: { text: `status ${marker}`, files: [] } };
+    await promptHook(event);
+    expect(event.prompt.text).not.toContain(marker);
+    expect(event.prompt.text).toContain("LeakShield blocked message text");
+  });
   it("registers protecting hooks on the OpenCode v2 context (v2 setup)", async () => {
     const registered: Array<{ domain: string; name: string; callback: unknown }> = [];
     const ctx = {

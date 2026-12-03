@@ -1,7 +1,7 @@
 # Encoding detection 設計 review 與分階段實作計畫
 
 - 日期：2026-12-03
-- 狀態：review 完成；步驟 1 合併（#174）、步驟 2 合併（#175）、步驟 3 PR #176（待合併），其餘階段待做
+- 狀態：review 完成；步驟 1 合併（#174）、步驟 2 合併（#175）、步驟 3 PR #176（通過 blocking review，待合併），其餘階段待做
 - 基線：LeakShield 0.5.9（`3927000`）
 - Reviewer：`zai-coding-plan/glm-5.4`（session `ses_dc5a8ca44ffeUI53YQ7yf2DCz0`）
 - 一致性 review：`zai-coding-plan/glm-5.4`（session `ses_dc5948725ffeACqEg7NxVODvCF`），已套用其修正
@@ -260,8 +260,10 @@ findings 為空就跳過：只有 `+`、沒有 percent candidate 的 URL run 仍
 `budget_exceeded`，並在自己的結果裡加一個無 span 的 `ENCODED` HIGH finding
 （`safe=false`），`anchorDecodedFindings` 的 fail-closed 路徑也保留它，直接
 使用 exported scanner 的 consumer 不會 fail-open。inline 路徑回
-`decode_budget`。新增 `tests/encoding-decode-budget.test.ts`；全套 2,249
-tests 綠、`tsc` 乾淨。
+`decode_budget`。定位器入口（含 plusAsSpace 兩輪）在預算耗盡時直接回空
+runs，不再建 map 或解碼；候選偵測本身仍可能先建陣列，這不是整條管線的
+記憶體硬上限（reviewer 非阻塞提醒）。新增
+`tests/encoding-decode-budget.test.ts`；全套 2,249 tests 綠、`tsc` 乾淨。
 
 ### 步驟 4：提案 2（offset map）
 

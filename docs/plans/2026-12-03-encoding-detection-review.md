@@ -1,7 +1,7 @@
 # Encoding detection 設計 review 與分階段實作計畫
 
 - 日期：2026-12-03
-- 狀態：review 完成；步驟 1 已實作（程式與測試未 commit），其餘階段待做
+- 狀態：review 完成；步驟 1 已實作並通過 blocking review（PR #174，待合併），其餘階段待做
 - 基線：LeakShield 0.5.9（`3927000`）
 - Reviewer：`zai-coding-plan/glm-5.4`（session `ses_dc5a8ca44ffeUI53YQ7yf2DCz0`）
 - 一致性 review：`zai-coding-plan/glm-5.4`（session `ses_dc5948725ffeACqEg7NxVODvCF`），已套用其修正
@@ -208,7 +208,7 @@ hidden H/V 在 anchor 路徑仍不錨定。`redactAndVerify` 對純編碼內容�
 `verified: false`（`redactText` 不重寫編碼內容，這是既有契約）。
 review 估「約 20 行」只是樂觀估計，實際觸點（含型別與四處註解）會更多。
 
-實作結果（2026-12-03，未 commit）：`tests/encoding-hidden-source.test.ts`
+實作結果（2026-12-03，PR #174）：`tests/encoding-hidden-source.test.ts`
 新增 11 個測試（含 URL 重疊視窗與 45k 候選的效能回歸）；全套
 `npx vitest run` 2,246 passed、`npx tsc --noEmit` 綠。以真實的
 `tests/encoding-redaction.test.ts`（7,744 字）重跑，`protectText` 從

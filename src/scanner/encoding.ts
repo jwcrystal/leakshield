@@ -160,11 +160,16 @@ function tryDecodeBase64(encoded: string): DecodingResult | null {
     // Check if it looks like text (contains letters)
     if (!/[a-zA-Z]{2,}/.test(decoded)) return null;
 
-    // Canonical padded Base64 keeps its historical decode (binary included),
-    // which can also carry text after a binary prefix. The newly accepted
-    // forms -- unpadded and url-safe -- must decode to text, so an identifier
-    // that merely fits the alphabet does not become a decode candidate.
-    const extended = !encoded.endsWith("=") || encoded.includes("-") || encoded.includes("_");
+    // Canonical Base64 keeps its historical decode (binary included), which
+    // can carry text after a binary prefix: 4k standard values are canonical
+    // without padding, so padding alone cannot select the new forms. Only the
+    // forms this PR adds -- url-safe, or an unpadded 4k+2/4k+3 length -- must
+    // decode to text, so an identifier that fits the alphabet stays out.
+    const unpaddedLength = encoded.length - (encoded.match(/=+$/)?.[0].length ?? 0);
+    const extended =
+      encoded.includes("-") ||
+      encoded.includes("_") ||
+      (!encoded.includes("=") && unpaddedLength % 4 !== 0);
     if (extended && !looksLikeDecodedText(decoded)) return null;
 
     // Check for common sensitive patterns in decoded text

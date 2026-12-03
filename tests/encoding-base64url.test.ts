@@ -83,6 +83,20 @@ describe("base64url and unpadded Base64 candidates", () => {
     expect(decodedKinds(impossible)).not.toContain("Base64");
   });
 
+  it("keeps a canonical 4k unpadded value readable after a binary prefix", () => {
+    // 24 bytes decode to 32 Base64 chars with no '='. That is canonical and
+    // was supported before this PR; the binary prefix must not turn it into a
+    // rejected new form.
+    const payload = Buffer.concat([
+      Buffer.from([0xff, 0xfe, 0x00, 0x01]),
+      Buffer.from(AWS_KEY),
+    ]);
+    const encoded = payload.toString("base64");
+    expect(encoded.length % 4).toBe(0);
+    expect(encoded).not.toContain("=");
+    expect(decodedKinds(encoded)).toContain("Base64");
+  });
+
   it.each([
     ["a kebab-case identifier", "my-super-long-kebab-case-component-name-abc"],
     ["a UUID", "550e8400-e29b-41d4-a716-446655440000"],

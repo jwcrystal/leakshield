@@ -30,8 +30,8 @@
  *   and a crossing match is split at the token boundary — the token stays
  *   whole and the fragments around it are masked. Token epochs are never
  *   decoded as user content — decoding runs only over separate non-token
- *   segments, while the decoder's URL-context windows crossing a token retain
- *   that token's fragment verbatim and decode only the surrounding pieces.
+ *   segments, while the URL-context view crossing a token retains
+ *   that token's fragment verbatim and decodes only the surrounding pieces.
  * - Failures carry ONLY a static reason string: no originals, findings,
  *   previews, exception messages, partial output, or blocked-content notices.
  *
@@ -43,7 +43,7 @@
 
 import { randomBytes } from "node:crypto";
 import { types } from "node:util";
-import { scanTextWithDecoding, type EncodedRun } from "../scanner/encoding.js";
+import { decodeSegments, scanTextWithDecoding, type DecodedSegments, type EncodedRun } from "../scanner/encoding.js";
 import { scanTextInternal, type ScanOptions } from "../scanner/engine.js";
 import type { Finding, FindingType, GuardConfig, ScanResult } from "../types.js";
 import { FINDING_TYPES } from "../types.js";
@@ -514,144 +514,103 @@ function segmentDecodingHazard(
   }
 }
 
-// Percent-run detector identical to the generic decoder's URL detection
-// (src/scanner/encoding.ts detectUrlEncoding), evaluated over the FULL text
-// so candidate discovery matches exactly; only decoding differs below.
-const URL_PERCENT_RUN = /(?:%[0-9A-Fa-f]{2}){1,}/g;
-const URL_CONTEXT_UNITS = 50;
-
 /**
  * URL-decoded context hazard across validated owned tokens — the seam
- * per-segment decoding cannot cover. The generic decoder URL-decodes a
- * window of up to 50 units before and after every percent run of the WHOLE
- * text; that is exactly how a percent-encoded marker plus text inside an
- * issued token forms a sensitive match ACROSS the token. This private check
- * re-evaluates those windows without ever decoding token interiors:
+ * per-segment decoding cannot cover. The decoder and the hazard share
+ * decodeSegments: it decodes every percent run and "+" of the whole text and
+ * re-inserts each issued token VERBATIM (a fragment's ownership derives from
+ * the full validated token in the source, never from a grammar lookalike).
+ * Token grammar contains no "%" or "+", so no percent run can cross a token
+ * and decoding the surrounding pieces separately equals decoding the
+ * user-authored parts of the whole text.
  *
- * - Only windows intersecting a validated owned-token span are examined. A
- *   window intersecting no token lies wholly inside one non-token segment,
- *   where segmentDecodingHazard already decodes it with identical bounds.
- * - The window is split at token boundaries. Owned-token fragments are
- *   retained VERBATIM (a clipped fragment's ownership derives from the full
- *   validated token in the source, never from a grammar lookalike) and only
- *   the separate non-token pieces are decoded with the exact tryDecodeUrl
- *   transform, decodeURIComponent(piece.replace(/\+/g, " ")). Token grammar
- *   contains no "%" or "+", so no percent run can cross a fragment and the
- *   separately decoded pieces equal whole-window decoding of the
- *   user-authored parts without decoding the token as content. Token-free
- *   gaps are never concatenated with each other.
- * - The reassembled changed representation is scanned ONCE with the raw
- *   direct scanner (no recursive decoding) and truncation is enforced.
- *   Each retained fragment's decoded-coordinate range is tracked; findings
- *   wholly inside a fragment are that token's own interior and are exempt
- *   BEFORE any overlap consideration, exactly like the full-text seam.
- *   Every other finding — crossing matches and suspicious-Unicode
- *   synthetics included — fails encoded_content (unless the scan is
- *   encodedMaskable, see scanForModelBoundary); malformed ordinary spans
- *   fail statically. This function never maps decoded offsets back to the
- *   source; that mapping lives only in locateEncodedRuns.
- * - URIError in any piece skips the whole candidate, matching the existing
- *   decoder's null return; unexpected exceptions fail scanner_failure.
+ * The reassembled representation is scanned ONCE with the raw direct scanner
+ * (no recursive decoding) and truncation is enforced. Each retained fragment's
+ * decoded-coordinate range is tracked; a finding wholly inside a fragment is
+ * that token's own interior and is exempt BEFORE any overlap consideration.
+ * Every other finding — crossing matches and suspicious-Unicode synthetics
+ * included — fails encoded_content (unless the scan is encodedMaskable, see
+ * scanForModelBoundary); malformed ordinary spans fail statically. No decoded
+ * offset is mapped back to the source here; that mapping lives in the scanner.
  *
- * Bounds: candidates come from the source text itself (URI decoding never
- * expands UTF-16 length beyond its piece), windows are processed
- * sequentially with a monotonically advanced token cursor (window starts
- * never move backwards), and each reassembled scan covers at most the
- * percent run plus 100 units.
+ * The old implementation decoded a +/-50 window around each percent run and
+ * skipped windows that touched no token. The whole text is decoded instead, so
+ * a crossing more than one window away is no longer missed, and a malformed
+ * escape only leaves its own run literal instead of suppressing the rest.
+ * Bounds: URI decoding never expands UTF-16 length, so the reassembled scan is
+ * never longer than the already truncation-checked input.
  */
 function urlContextHazard(
   text: string,
   config: GuardConfig,
   tokenSpans: readonly Span[],
   encodedMaskable: boolean,
+  directFindings: readonly Finding[],
 ): PseudonymFailure | null {
   if (tokenSpans.length === 0) return null;
-  URL_PERCENT_RUN.lastIndex = 0;
-  let tokenCursor = 0;
-  for (
-    let run = URL_PERCENT_RUN.exec(text);
-    run !== null;
-    run = URL_PERCENT_RUN.exec(text)
-  ) {
-    const winStart = Math.max(0, run.index - URL_CONTEXT_UNITS);
-    const winEnd = Math.min(text.length, run.index + run[0].length + URL_CONTEXT_UNITS);
-    // Window starts are non-decreasing, so spans ending at or before this
-    // window's start can never intersect a later window: advance past them.
-    while (tokenCursor < tokenSpans.length && tokenSpans[tokenCursor].end <= winStart) {
-      tokenCursor += 1;
+  // Cheap pre-filter: no escape and no "+" means decodeSegments has nothing to
+  // decode, and its per-unit map is not worth building on every request.
+  if (!text.includes("%") && !text.includes("+")) return null;
+  let segments: DecodedSegments;
+  try {
+    segments = decodeSegments(text, { plusAsSpace: true, retain: tokenSpans });
+  } catch {
+    return fail("scanner_failure");
+  }
+  if (!segments.changed) return null;
+  const reassembled = segments.decoded;
+  const ownedRanges = segments.retained;
+  const directSpans = new Set<string>();
+  for (const finding of directFindings) {
+    directSpans.add(`${finding.match_start}:${finding.match_end}:${finding.match_text}`);
+  }
+  let scan: ScanResult;
+  try {
+    scan = scanTextInternal(reassembled, config, MODEL_BOUNDARY_SCAN);
+  } catch {
+    return fail("scanner_failure");
+  }
+  if (scan.was_truncated) return fail("truncated_content");
+  for (const finding of scan.findings) {
+    if ((finding as { unicode_detected?: unknown }).unicode_detected !== undefined) {
+      return fail("unicode_evasion");
     }
-    // Fragment of every validated token intersecting the window.
-    const fragments: Span[] = [];
-    for (let i = tokenCursor; i < tokenSpans.length && tokenSpans[i].start < winEnd; i += 1) {
-      const span = tokenSpans[i];
-      if (span.end > winStart) {
-        fragments.push({ start: Math.max(span.start, winStart), end: Math.min(span.end, winEnd) });
-      }
+    const start = finding.match_start;
+    const end = finding.match_end;
+    const matched = finding.match_text;
+    if (
+      typeof start !== "number" || typeof end !== "number" || typeof matched !== "string" ||
+      !Number.isInteger(start) || !Number.isInteger(end) ||
+      start < 0 || start >= end || end > reassembled.length ||
+      reassembled.slice(start, end) !== matched
+    ) {
+      return fail("invalid_finding_span");
     }
-    if (fragments.length === 0) continue; // covered by segment decoding
-
-    const ownedRanges: Array<Span> = []; // decoded-coordinate fragment ranges
-    let reassembled: string;
-    try {
-      const pieces: string[] = [];
-      let decodedUnits = 0;
-      let pos = winStart;
-      for (const fragment of fragments) {
-        if (fragment.start > pos) {
-          const decoded = decodeURIComponent(
-            text.slice(pos, fragment.start).replace(/\+/g, " "),
-          );
-          pieces.push(decoded);
-          decodedUnits += decoded.length;
-        }
-        pieces.push(text.slice(fragment.start, fragment.end));
-        ownedRanges.push({ start: decodedUnits, end: decodedUnits + (fragment.end - fragment.start) });
-        decodedUnits += fragment.end - fragment.start;
-        pos = fragment.end;
-      }
-      if (pos < winEnd) {
-        const decoded = decodeURIComponent(text.slice(pos, winEnd).replace(/\+/g, " "));
-        pieces.push(decoded);
-        decodedUnits += decoded.length;
-      }
-      reassembled = pieces.join("");
-    } catch (error) {
-      if (error instanceof URIError) continue; // skip whole candidate, like tryDecodeUrl
-      return fail("scanner_failure");
+    // Token interior in the changed representation: exempt before overlap.
+    if (containedInAnySpan({ start, end }, ownedRanges)) continue;
+    // Only a decoded unit can form a crossing the direct scan cannot see. A
+    // finding with no hot unit is byte-identical to the source, so the direct
+    // scan reports it at the same span and splitAroundOwnedTokens masks it; an
+    // unrelated distant escape must not turn it into a decoded crossing. The
+    // direct finding is required because a lookaround outside the span can
+    // still be enabled by a neighbouring decoded unit: without it, keep the
+    // fail-closed rejection.
+    let decoded = false;
+    for (let index = start; index < end && !decoded; index += 1) {
+      decoded = segments.map.hot[index];
     }
-
-    let scan: ScanResult;
-    try {
-      scan = scanTextInternal(reassembled, config, MODEL_BOUNDARY_SCAN);
-    } catch {
-      return fail("scanner_failure");
+    if (!decoded) {
+      const spanStart = segments.map.start[start];
+      const spanEnd = segments.map.end[end - 1];
+      if (directSpans.has(`${spanStart}:${spanEnd}:${matched}`)) continue;
     }
-    if (scan.was_truncated) return fail("truncated_content");
-    for (const finding of scan.findings) {
-      if ((finding as { unicode_detected?: unknown }).unicode_detected !== undefined) {
-        return fail("unicode_evasion");
-      }
-      const start = finding.match_start;
-      const end = finding.match_end;
-      const matched = finding.match_text;
-      if (
-        typeof start !== "number" || typeof end !== "number" || typeof matched !== "string" ||
-        !Number.isInteger(start) || !Number.isInteger(end) ||
-        start < 0 || start >= end || end > reassembled.length ||
-        reassembled.slice(start, end) !== matched
-      ) {
-        return fail("invalid_finding_span");
-      }
-      // Token interior in the changed representation: exempt before overlap.
-      if (containedInAnySpan({ start, end }, ownedRanges)) continue;
-      // Everything else is decoded sensitive content. A maskable (input)
-      // scan tolerates only findings that touch no retained token fragment
-      // (the locator masks those whole); a match overlapping a fragment
-      // crosses a token and can never be masked, so it refuses here
-      // regardless of encodedMaskable.
-      if (encodedMaskable && !ownedRanges.some((range) => spansOverlap({ start, end }, range))) continue;
-      return fail("encoded_content");
-    }
+    // Everything else is decoded sensitive content. A maskable (input)
+    // scan tolerates only findings that touch no retained token fragment
+    // (the locator masks those whole); a match overlapping a fragment
+    // crosses a token and can never be masked, so it refuses here
+    // regardless of encodedMaskable.
+    if (encodedMaskable && !ownedRanges.some((range) => spansOverlap({ start, end }, range))) continue;
+    return fail("encoded_content");
   }
   return null;
 }
@@ -660,7 +619,7 @@ function urlContextHazard(
  * The model-boundary scan seam. The RAW DIRECT scanner runs over the FULL
  * string — including validated token spans — so findings that CROSS a token
  * boundary keep their full-text offsets. The URL-context hazard re-examines
- * the decoder's percent-run windows that cross validated tokens, retaining
+ * the whole decoded form where it crosses validated tokens, retaining
  * token fragments verbatim while decoding the surrounding pieces. Decoding
  * then runs over each separate non-token segment: an issued token's epoch
  * hex is never decoded as user-encoded content, and no encoding candidate
@@ -692,7 +651,13 @@ function scanForModelBoundary(
   // Full-text truncation is checked on the whole string, independent of any
   // per-segment accounting.
   if (direct.original.was_truncated) return fail("truncated_content");
-  const urlHazard = urlContextHazard(text, config, tokenSpans, encodedMaskable);
+  const urlHazard = urlContextHazard(
+    text,
+    config,
+    tokenSpans,
+    encodedMaskable,
+    direct.original.findings,
+  );
   if (urlHazard !== null) return urlHazard;
   const runs: EncodedRun[] = [];
   const scanSegment = (from: number, to: number): PseudonymFailure | null => {
@@ -1000,7 +965,7 @@ function protectStringTx(
   // Raw direct scan over the FULL string (cross-boundary findings keep
   // full-text offsets); decoding runs only over each separate non-token
   // segment, so issued-token epochs are never decoded as user content,
-  // while URL-context windows crossing tokens are checked with the token
+  // while the URL-context view where it crosses tokens keeps the token
   // fragments retained verbatim (see scanForModelBoundary).
   // This INPUT scan tolerates encoded_content (#48) only where every decoded
   // finding is known to be covered by a located run (no token crossing);
@@ -1114,7 +1079,7 @@ function protectStringTx(
   // Rescan the substituted output (defense in depth against engine collapse).
   // Current/staged issued tokens are validated FIRST and never decoded as
   // user content; the shared scanForModelBoundary seam also re-examines
-  // URL-context windows the replacement may have pulled a token into.
+  // the URL-context view where the replacement may have pulled a token into it.
   // Every remaining finding must live fully inside a validated token.
   // Crossing findings and any residual content are rejected.
   const outTokens = scanOwnedTokenSpans(

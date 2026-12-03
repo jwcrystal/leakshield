@@ -1,7 +1,7 @@
 # Encoding detection 設計 review 與分階段實作計畫
 
 - 日期：2026-12-03
-- 狀態：review 完成；步驟 1-3 已合併（#174/#175/#176）、步驟 4a 已實作（PR 待開），其餘階段待做
+- 狀態：review 完成；步驟 1-4 已合併或實作（#174/#175/#176/#178，4b PR 待開），步驟 5 待做
 - 基線：LeakShield 0.5.9（`3927000`）
 - Reviewer：`zai-coding-plan/glm-5.4`（session `ses_dc5a8ca44ffeUI53YQ7yf2DCz0`）
 - 一致性 review：`zai-coding-plan/glm-5.4`（session `ses_dc5948725ffeACqEg7NxVODvCF`），已套用其修正
@@ -289,7 +289,7 @@ hidden suffix + 完整副本仍維持 fail closed。percent run 範圍每個來�
 索引，避免每個 candidate 重掃整段來源；新增 168k 字元／8,000 個 hidden URL
 occurrence 的回歸測試。全套 2,251 tests 綠、`tsc` 乾淨。
 
-#### 4b：decodeSegments 與 ±50 視窗（待做）
+#### 4b：decodeSegments 與 ±50 視窗（已實作）
 
 
 1. `decodeSegments(text)` 回 `{ decoded, map }`；map 同時支援
@@ -320,6 +320,35 @@ occurrence 的回歸測試。全套 2,251 tests 綠、`tsc` 乾淨。
 - 既有跨 token percent seam 測試全綠。
 - 成本基準從 3x 降到 1x。
 - `npx vitest run`、`npx tsc --noEmit` 綠。
+
+實作結果（2026-12-03，PR 待開）：`decodeSegments(text, { plusAsSpace, retain })`
+回 `{ decoded, map, retained, changed }`；`map` 是每個 decoded UTF-16 unit 的
+來源 span 與 hot 標記。malformed percent run 只讓自己保持 literal，不再讓
+整個視窗放棄解碼。掃描端每個來源只做一次 whole-source URL 解碼，
+`DecodedScanResult` 帶 `findingSpans`（每個 finding 的來源 span），hidden
+attribution 改成 per-finding span，同一個 decoded 值不會再借用另一個
+occurrence 的 run；coverage 的子字串比對改成精確 set membership。
+`locateUrlRuns` 與 `urlContextHazard` 共用同一份 `decodeSegments`；
+`URL_CONTEXT_UNITS = 50` 與 `URL_PERCENT_RUN` 刪除，token 片段以 `retain`
+保留原樣。4a 留下的「映射不到的 hidden suffix」因此可以遮罩（測試由拒絕翻成
+遮罩＋還原）。
+
+副作用與刻意變更：
+- malformed percent（`%zz` 不構成 run；`%FF` 這種無效位元組留在自己的 run）
+  不再讓整個候選跳過解碼，同段文字裡有效的 run 仍會解碼。這是移除視窗後
+  唯一合理的 policy，也讓 malformed escape 不能用來壓掉鄰近的 crossing。
+- 三個來源各做一次 whole-source URL 解碼，不再計入 decode budget：那是
+  結構上 O(n) 的工作，計入會讓「大段多語文字＋一個 percent run」誤觸
+  `decode_budget`。budget 保留給可重複的 Base64／Hex 候選解碼，測試改用
+  `max_chars: 10` 的候選量測。
+- hidden attribution 的 run 查詢以 span 建索引（精確命中 O(1)，重疊情形才
+  回退線性搜尋）；percent run 判定改用 per-source mask。
+
+效能（同機、143,129 字元、4,000 個 percent run）：`scanTextWithDecoding`
+平均 50.1ms → 24.4ms；168,000 字元／8,000 個 hidden occurrence 首次掃描
+2.7s → 1.8s（後者主要成本是規則掃描本身）。全套 2,263 tests 綠、`tsc` 乾淨；
+以真實的 `tests/encoding-redaction.test.ts`（7,813 字元）重跑，`protectText`
+成功遮罩。
 
 ### 步驟 5：提案 1（設定與 depth）
 

@@ -56,10 +56,17 @@ function scanDecoded(
   const key = `${kind}\0${decoded}`;
   const cached = state.scans.get(key);
   if (cached !== undefined) return cached;
-  state.units += decoded.length;
-  if (state.units > state.limit) {
-    state.exceeded = true;
-    return null;
+  // A whole-source URL view is structurally bounded: at most one per source
+  // (plus the two "+" readings), each no longer than the source it came from.
+  // Charging it against the budget made a large text with a zero-width, a
+  // look-alike and one percent run refuse itself. The budget stays for
+  // candidate-driven decodes, which can repeat across many candidates.
+  if (kind !== "URL") {
+    state.units += decoded.length;
+    if (state.units > state.limit) {
+      state.exceeded = true;
+      return null;
+    }
   }
   const result = scanTextInternal(decoded, config, opts);
   state.scans.set(key, result);
@@ -146,51 +153,154 @@ function tryDecodeBase64(encoded: string): DecodingResult | null {
 }
 
 // ─── URL Encoding Detection & Decoding ───────────────────────────────────────────
-
-/**
- * Detects potential URL-encoded strings.
- * Looks for percent-encoded characters like %20, %2F, etc.
- */
-function detectUrlMatches(text: string): EncodedCandidate[] {
-  const candidates: EncodedCandidate[] = [];
-
-  // Look for strings with percent-encoded characters (lowered threshold)
-  const urlEncodedPattern = /(?:%[0-9A-Fa-f]{2}){1,}/g;
-  const matches = text.matchAll(urlEncodedPattern);
-
-  for (const match of matches) {
-    const candidate = match[0];
-
-    // Extract a larger context (up to 200 chars around the encoded part)
-    const start = Math.max(0, match.index - 50);
-    const end = Math.min(text.length, match.index + candidate.length + 50);
-    const context = text.slice(start, end);
-
-    candidates.push({ text: context, index: start });
-  }
-
-  return candidates;
+/** A percent-encoded run: one or more `%XX` escapes with no text between. */
+const PERCENT_RUNS = /(?:%[0-9A-Fa-f]{2})+/g;
+/** Non-global probe for "this source has at least one percent run". */
+const PERCENT_RUN = /%[0-9A-Fa-f]{2}/;
+/** A half-open [start, end) span of a source text. */
+export interface SourceSpan {
+  start: number;
+  end: number;
 }
-
+/** Per decoded UTF-16 unit, the source range it came from. */
+export interface DecodedUnitMap {
+  /** Source start of the unit's origin. */
+  start: number[];
+  /** Source end (exclusive) of the unit's origin. */
+  end: number[];
+  /** True when decoding or "+" folding produced the unit. */
+  hot: boolean[];
+}
+export interface DecodedSegments {
+  /** The text with percent runs decoded; retained spans stay verbatim. */
+  decoded: string;
+  map: DecodedUnitMap;
+  /** Decoded-coordinate ranges of `retain` spans, kept verbatim. */
+  retained: SourceSpan[];
+  /** False when no percent run decoded and no "+" folded. */
+  changed: boolean;
+}
+export interface DecodeSegmentsOptions {
+  /** Read "+" as a space (application/x-www-form-urlencoded). */
+  plusAsSpace?: boolean;
+  /** Source spans kept verbatim in ascending order, e.g. issued tokens. */
+  retain?: readonly SourceSpan[];
+}
 /**
- * Attempts to decode URL-encoded text.
+ * Decodes the URL form of `text` once, with a per-UTF-16-unit map back to the
+ * source. This is the single decoder both the scan and its run locator use, so
+ * a decoded value and the span it came from can never disagree.
+ *
+ * - Percent runs are decoded with decodeURIComponent; a run that throws
+ *   URIError stays literal instead of disabling the rest of the text.
+ * - `plusAsSpace` selects the two readings of "+"; a folded "+" is a hot unit
+ *   because it can hide a finding from the literal scan.
+ * - `retain` spans are copied verbatim (an issued token must never be decoded
+ *   as user content) and reported in decoded coordinates.
  */
-function tryDecodeUrl(encoded: string): DecodingResult | null {
-  try {
-    const decoded = decodeURIComponent(encoded.replace(/\+/g, ' '));
-
-    if (decoded === encoded) return null; // Nothing was decoded
-
-    const hasSensitivePattern = SENSITIVE_HINT.test(decoded);
-
-    return {
-      decoded,
-      encoding_type: 'URL',
-      confidence: hasSensitivePattern ? 0.85 : 0.5,
-    };
-  } catch {
+export function decodeSegments(text: string, opts: DecodeSegmentsOptions = {}): DecodedSegments {
+  const plusAsSpace = opts.plusAsSpace === true;
+  const retained = (opts.retain ?? [])
+    .filter((span) =>
+      Number.isInteger(span.start) &&
+      Number.isInteger(span.end) &&
+      span.start >= 0 &&
+      span.start < span.end &&
+      span.end <= text.length,
+    )
+    .sort((a, b) => a.start - b.start);
+  const decoded: string[] = [];
+  const unitStart: number[] = [];
+  const unitEnd: number[] = [];
+  const unitHot: boolean[] = [];
+  const retainedRanges: SourceSpan[] = [];
+  let changed = false;
+  const appendPlain = (from: number, to: number): void => {
+    for (let index = from; index < to; index += 1) {
+      const plus = plusAsSpace && text[index] === "+";
+      decoded.push(plus ? " " : text[index]);
+      unitStart.push(index);
+      unitEnd.push(index + 1);
+      unitHot.push(plus);
+      if (plus) changed = true;
+    }
+  };
+  const appendDecoded = (from: number, to: number): void => {
+    let cursor = from;
+    for (const match of text.slice(from, to).matchAll(PERCENT_RUNS)) {
+      const start = from + match.index;
+      const end = start + match[0].length;
+      appendPlain(cursor, start);
+      let run: string;
+      try {
+        run = decodeURIComponent(match[0]);
+      } catch (error) {
+        if (!(error instanceof URIError)) throw error;
+        // Malformed bytes stay literal; only this run is left undecoded.
+        appendPlain(start, end);
+        cursor = end;
+        continue;
+      }
+      for (let index = 0; index < run.length; index += 1) {
+        decoded.push(run[index]);
+        unitStart.push(start);
+        unitEnd.push(end);
+        unitHot.push(true);
+      }
+      changed = true;
+      cursor = end;
+    }
+    appendPlain(cursor, to);
+  };
+  let cursor = 0;
+  for (const span of retained) {
+    if (span.start < cursor) continue;
+    appendDecoded(cursor, span.start);
+    const retainedStart = unitStart.length;
+    for (let index = span.start; index < span.end; index += 1) {
+      decoded.push(text[index]);
+      unitStart.push(index);
+      unitEnd.push(index + 1);
+      unitHot.push(false);
+    }
+    retainedRanges.push({ start: retainedStart, end: unitStart.length });
+    cursor = span.end;
+  }
+  appendDecoded(cursor, text.length);
+  return {
+    decoded: decoded.join(""),
+    map: { start: unitStart, end: unitEnd, hot: unitHot },
+    retained: retainedRanges,
+    changed,
+  };
+}
+/** Source extent of everything a decode produced, for diagnostics and fallbacks. */
+function hotExtent(map: DecodedUnitMap): SourceSpan {
+  let first = -1;
+  let last = -1;
+  for (let index = 0; index < map.hot.length; index += 1) {
+    if (!map.hot[index]) continue;
+    if (first < 0) first = index;
+    last = index;
+  }
+  return first < 0 ? { start: 0, end: 0 } : { start: map.start[first], end: map.end[last] };
+}
+/** Source span of a finding whose offsets are in the decoded text. */
+function spanInMap(map: DecodedUnitMap, finding: Finding): SourceSpan | null {
+  const start = finding.match_start;
+  const end = finding.match_end;
+  if (
+    typeof start !== "number" ||
+    typeof end !== "number" ||
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    start < 0 ||
+    start >= end ||
+    end > map.start.length
+  ) {
     return null;
   }
+  return { start: map.start[start], end: map.end[end - 1] };
 }
 
 // ─── Hex Encoding Detection ──────────────────────────────────────────────────────
@@ -258,6 +368,13 @@ export interface DecodedScanResult extends ScanResult {
   candidateLength: number;
   /** Encoding that produced this result. */
   kind: "Base64" | "URL" | "Hex";
+  /**
+   * Source span of each finding, parallel to `findings`. Whole-source URL
+   * decoding has no single candidate span, so attribution needs the span of
+   * the decoded material each finding came from. Null when it cannot be
+   * mapped exactly.
+   */
+  findingSpans?: Array<SourceSpan | null>;
 }
 
 export interface ScanWithDecodingResult {
@@ -353,15 +470,16 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     const consider = (
       kind: "Base64" | "URL" | "Hex",
       decoded: DecodingResult,
-      candidate: EncodedCandidate,
+      span: SourceSpan,
       minConfidence: number,
+      map?: DecodedUnitMap,
     ): void => {
       if (decoded.confidence < minConfidence) return;
       const decodedResult = scanDecoded(decodeState, kind, decoded.decoded, config, opts);
       if (decodedResult === null) return;
       if (!decodedResult.safe) {
         const encoding_detected: NonNullable<Finding["encoding_detected"]> = kind === "Base64"
-          ? { type: kind, confidence: decoded.confidence, encoded_length: candidate.text.length, decoded_length: decoded.decoded.length }
+          ? { type: kind, confidence: decoded.confidence, encoded_length: span.end - span.start, decoded_length: decoded.decoded.length }
           : { type: kind, confidence: decoded.confidence };
         decodedResult.findings.forEach((f) => {
           (f as any).encoding_detected = { ...encoding_detected };
@@ -369,40 +487,61 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
         decodedResults.push({
           ...decodedResult,
           source: sourceKind,
-          candidateIndex: candidate.index,
-          candidateLength: candidate.text.length,
+          candidateIndex: span.start,
+          candidateLength: span.end - span.start,
           kind,
+          ...(map === undefined
+            ? {}
+            : { findingSpans: decodedResult.findings.map((finding) => spanInMap(map, finding)) }),
         });
         results.push(decodedResult);
         encodingTypesFound.add(kind);
       }
     };
-
     // 2. Try Base64 decoding
     for (const candidate of detectBase64Matches(source)) {
       if (decodeState.exceeded) break;
       const hidden = isHiddenOccurrence(source, candidate);
       if (!hidden && !firstSighting("base64", candidate.text)) continue;
       const decoded = tryDecodeBase64(candidate.text);
-      if (decoded) consider("Base64", decoded, candidate, 0.6);
+      if (decoded) {
+        consider(
+          "Base64",
+          decoded,
+          { start: candidate.index, end: candidate.index + candidate.text.length },
+          0.6,
+        );
+      }
     }
-
     // 3. Try URL decoding
-    for (const candidate of detectUrlMatches(source)) {
-      if (decodeState.exceeded) break;
-      const hidden = isHiddenOccurrence(source, candidate);
-      if (!hidden && !firstSighting("url", candidate.text)) continue;
-      const decoded = tryDecodeUrl(candidate.text);
-      if (decoded) consider("URL", decoded, candidate, 0.5);
+    // One whole-source decode replaces the old per-run +/-50 windows: a value
+    // split between encoded and literal units is scanned as the single string
+    // its reader sees, and each finding keeps an exact source span.
+    if (PERCENT_RUN.test(source)) {
+      const segments = decodeSegments(source, { plusAsSpace: true });
+      if (segments.changed) {
+        const decoded: DecodingResult = {
+          decoded: segments.decoded,
+          encoding_type: "URL",
+          confidence: SENSITIVE_HINT.test(segments.decoded) ? 0.85 : 0.5,
+        };
+        consider("URL", decoded, hotExtent(segments.map), 0.5, segments.map);
+      }
     }
-
     // 4. Try Hex decoding
     for (const candidate of detectHexMatches(source)) {
       if (decodeState.exceeded) break;
       const hidden = isHiddenOccurrence(source, candidate);
       if (!hidden && !firstSighting("hex", candidate.text)) continue;
       const decoded = tryDecodeHex(candidate.text);
-      if (decoded) consider("Hex", decoded, candidate, 0.5);
+      if (decoded) {
+        consider(
+          "Hex",
+          decoded,
+          { start: candidate.index, end: candidate.index + candidate.text.length },
+          0.5,
+        );
+      }
     }
   }
 
@@ -488,31 +627,32 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
   const directMatches = originalResult.findings.flatMap((f) =>
     typeof f.match_text === "string" ? [f.match_text] : [],
   );
-  // A finding whose hidden point sits in the encoded part of the candidate
-  // needs a run located in the hidden source that covers that point. A hidden
-  // point only in the +/-50 context is a duplicate of the visible run, not a
-  // hidden copy, so the ordinary coverage may satisfy it.
+  // A hidden finding needs a hidden run only when the encoded material its
+  // decoded span covers holds a hidden point. For URL that means a percent run
+  // the finding covers; a normalized point only in literal text belongs to the
+  // visible run variant. Without the old +/-50 windows a finding maps to its
+  // own source span, so one occurrence cannot borrow another's coverage.
   const hiddenDecoded = decodedResults.filter((result) => result.source !== "raw");
-  const percentRangesBySource = new Map<DecodedSource, Array<[number, number]>>();
-  const percentRangesFor = (source: DecodedSource): Array<[number, number]> => {
-    const cached = percentRangesBySource.get(source);
+  const percentMasksBySource = new Map<DecodedSource, Uint8Array>();
+  const percentMaskFor = (source: DecodedSource): Uint8Array => {
+    const cached = percentMasksBySource.get(source);
     if (cached !== undefined) return cached;
     const sourceText = source === "stripped" ? stripped : folded;
-    const ranges: Array<[number, number]> = [];
+    const mask = new Uint8Array(sourceText.length);
     for (const match of sourceText.matchAll(PERCENT_RUNS)) {
-      ranges.push([match.index, match.index + match[0].length]);
+      mask.fill(1, match.index, match.index + match[0].length);
     }
-    percentRangesBySource.set(source, ranges);
-    return ranges;
+    percentMasksBySource.set(source, mask);
+    return mask;
   };
   /**
    * True when [from, to) contains a point changed by normalization. For a URL
-   * candidate only a point inside a percent run counts; context-only changes
-   * belong to the visible run variant.
+   * result only a point inside a percent run counts; a changed point only in
+   * literal context belongs to the visible run variant.
    */
   const hiddenPointIn = (result: DecodedScanResult, from: number, to: number): boolean => {
     const sourceText = result.source === "stripped" ? stripped : folded;
-    const percentRanges = result.kind === "URL" ? percentRangesFor(result.source) : null;
+    const percentMask = result.kind === "URL" ? percentMaskFor(result.source) : null;
     for (let index = from; index < to; index += 1) {
       const rawIndex = strippedIndex === null ? index : strippedIndex[index];
       const changed = rawIndex !== undefined && text[rawIndex] !== sourceText[index];
@@ -521,43 +661,63 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
         index + 1 < to &&
         strippedIndex[index + 1] > strippedIndex[index] + 1;
       if (!changed && !gap) continue;
-      if (percentRanges !== null && !percentRanges.some(([rangeStart, rangeEnd]) => index >= rangeStart && index < rangeEnd)) {
-        continue;
-      }
+      if (percentMask !== null && percentMask[index] === 0) continue;
       return true;
     }
     return false;
   };
-  const runCoversHiddenPoint = (result: DecodedScanResult, run: LocatedHiddenRun): boolean =>
-    hiddenPointIn(
-      result,
-      Math.max(run.start, result.candidateIndex),
-      Math.min(run.end, result.candidateIndex + result.candidateLength),
-    );
-  const hiddenPointInEncodedRegion = (result: DecodedScanResult): boolean =>
-    hiddenPointIn(result, result.candidateIndex, result.candidateIndex + result.candidateLength);
-  const matchCoveredBy = (decodedMatches: readonly string[], match: string): boolean =>
-    decodedMatches.some((decodedMatch) => decodedMatch === match || decodedMatch.includes(match));
+  /** Source span of finding `index` in the representation it was decoded from. */
+  const findingSpan = (result: DecodedScanResult, index: number): SourceSpan | null => {
+    const spans = result.findingSpans;
+    if (spans !== undefined) return spans[index] ?? null;
+    // A URL result without a map cannot be attributed; failing closed beats
+    // borrowing the run of another occurrence.
+    if (result.kind === "URL") return null;
+    return { start: result.candidateIndex, end: result.candidateIndex + result.candidateLength };
+  };
+  // The scan and the locator decode a source with the same decodeSegments
+  // view, so a finding's span equals the span of the run it came from. Index
+  // the runs by that key: the overlap search below is only a fallback for the
+  // nested or merged spans the exact key cannot express. Without the index,
+  // many hidden occurrences compared every finding with every run.
+  const hiddenRunsBySpan = new Map<string, LocatedHiddenRun[]>();
+  for (const run of hiddenRuns) {
+    const key = `${run.source}\0${run.start}:${run.end}`;
+    const bucket = hiddenRunsBySpan.get(key);
+    if (bucket === undefined) hiddenRunsBySpan.set(key, [run]);
+    else bucket.push(run);
+  }
+  const coveredByAnyRun = new Set<string>(directMatches);
+  for (const run of runs) {
+    for (const match of run.decodedMatches) coveredByAnyRun.add(match);
+  }
   let hiddenAttributable = true;
   for (const result of hiddenDecoded) {
-    const candidateStart = result.candidateIndex;
-    const candidateEnd = candidateStart + result.candidateLength;
-    const needsHiddenRun = hiddenPointInEncodedRegion(result);
-    for (const finding of result.findings) {
+    for (let index = 0; index < result.findings.length; index += 1) {
+      const finding = result.findings[index];
       const match = finding.match_text;
-      if (typeof match !== "string") {
+      const span = findingSpan(result, index);
+      if (typeof match !== "string" || span === null) {
         hiddenAttributable = false;
         break;
       }
-      const covered = needsHiddenRun
-        ? hiddenRuns.some((run) =>
+      const needsHiddenRun = hiddenPointIn(result, span.start, span.end);
+      let covered = false;
+      if (needsHiddenRun) {
+        const exact = hiddenRunsBySpan.get(`${result.source}\0${span.start}:${span.end}`);
+        covered = exact?.some((run) => run.decodedMatches.includes(match)) ?? false;
+        if (!covered) {
+          covered = hiddenRuns.some((run) =>
             run.source === result.source &&
-            run.start < candidateEnd && run.end > candidateStart &&
-            runCoversHiddenPoint(result, run) &&
-            matchCoveredBy(run.decodedMatches, match),
-          )
-        : runs.some((run) => matchCoveredBy(run.decodedMatches, match)) ||
-          directMatches.some((direct) => direct === match || direct.includes(match));
+            run.start < span.end &&
+            run.end > span.start &&
+            hiddenPointIn(result, Math.max(run.start, span.start), Math.min(run.end, span.end)) &&
+            run.decodedMatches.includes(match),
+          );
+        }
+      } else {
+        covered = coveredByAnyRun.has(match);
+      }
       if (!covered) {
         hiddenAttributable = false;
         break;
@@ -666,16 +826,11 @@ export function decodedFindingsAttributable(
   for (const run of runs) {
     for (const match of run.decodedMatches) located.add(match);
   }
+  // Every decoded finding comes from the same decodeSegments view as the runs,
+  // so its match text is either a run's match or a direct finding; the old
+  // substring tolerance only existed for the clipped +/-50 windows.
   for (const wanted of new Set(decodedMatches)) {
-    if (located.has(wanted)) continue;
-    let covered = false;
-    for (const match of located) {
-      if (match.includes(wanted)) {
-        covered = true;
-        break;
-      }
-    }
-    if (!covered) return false;
+    if (!located.has(wanted)) return false;
   }
   return true;
 }
@@ -776,25 +931,17 @@ function highestSeverity(findings: readonly Finding[]): Finding["severity"] {
   return best;
 }
 
-const PERCENT_RUNS = /(?:%[0-9A-Fa-f]{2})+/g;
-
 /**
  * Locates the encoded runs of `text` whose decoded form holds a finding, as
- * exact spans of `text` itself. This is the ONLY place decoded offsets are
- * mapped back to the source, and it works on `text` alone: the zero-width
- * stripped and confusable-folded sources that scanTextWithDecoding also
- * decodes have offsets that do not map back, so runs hidden that way are not
- * located (the caller's strict rescan keeps refusing them).
+ * exact spans of `text` itself. It works on `text` alone; callers that also
+ * decode a normalized source map these spans back through their own index map.
  *
  * - Base64 and hex: the span is the whole candidate match, decoded with the
  *   same functions and confidence thresholds as scanTextWithDecoding.
- * - URL: the generic decoder's +/-50 window is NOT used, because a clipped
- *   window would mask part of a value and leak the rest. The text is split
- *   into percent runs and literal pieces and decoded into one string with a
- *   decoded-unit to source-range map: literal units map one to one, every
- *   unit of a decoded run maps to the WHOLE run. A finding becomes a span
- *   only if it covers a decoded-run unit or a "+" turned into a space (the
- *   direct scan already handles the rest) and its offsets are exact.
+ * - URL: decodeSegments produces the decoded string and its per-unit source
+ *   map, the same view the scanner uses. A finding becomes a span only if it
+ *   covers a decoded-run unit or a "+" turned into a space (the direct scan
+ *   already handles the rest) and its offsets are exact.
  */
 export function locateEncodedRuns(text: string, config: GuardConfig, opts?: ScanOptions): EncodedRun[] {
   return locateEncoded(text, config, opts).runs;
@@ -867,51 +1014,13 @@ function locateUrlRuns(
   state?: DecodeState,
 ): { runs: EncodedRun[]; evasion: boolean; budgetExceeded: boolean } {
   if (state?.exceeded) return { runs: [], evasion: false, budgetExceeded: true };
-  const pieces: string[] = [];
-  // Per decoded UTF-16 unit: the source range it maps to, and whether it came
-  // from a decoded run or a "+" (only those can hide a finding from the scan).
-  const unitStart: number[] = [];
-  const unitEnd: number[] = [];
-  const unitHot: boolean[] = [];
-  let anyHot = false;
+  const segments = decodeSegments(text, { plusAsSpace });
+  if (!segments.changed) return { runs: [], evasion: false, budgetExceeded: false };
+  const decodedText = segments.decoded;
+  const unitStart = segments.map.start;
+  const unitEnd = segments.map.end;
+  const unitHot = segments.map.hot;
 
-  const addLiteral = (from: number, to: number): void => {
-    for (let i = from; i < to; i += 1) {
-      const plus = plusAsSpace && text[i] === "+";
-      pieces.push(plus ? " " : text[i]);
-      unitStart.push(i);
-      unitEnd.push(i + 1);
-      unitHot.push(plus);
-      if (plus) anyHot = true;
-    }
-  };
-
-  let cursor = 0;
-  for (const match of text.matchAll(PERCENT_RUNS)) {
-    const start = match.index;
-    const end = start + match[0].length;
-    addLiteral(cursor, start);
-    cursor = end;
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(match[0]);
-    } catch (error) {
-      if (!(error instanceof URIError)) throw error;
-      addLiteral(start, end); // malformed run stays literal
-      continue;
-    }
-    pieces.push(decoded);
-    for (let i = 0; i < decoded.length; i += 1) {
-      unitStart.push(start);
-      unitEnd.push(end);
-      unitHot.push(true);
-    }
-    anyHot = true;
-  }
-  addLiteral(cursor, text.length);
-  if (!anyHot) return { runs: [], evasion: false, budgetExceeded: false };
-
-  const decodedText = pieces.join("");
   const result = state === undefined
     ? scanTextInternal(decodedText, config, opts)
     : scanDecoded(state, "URL", decodedText, config, opts);

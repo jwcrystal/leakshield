@@ -824,7 +824,7 @@ describe("issued-token epochs and interior overlaps (deterministic crypto)", () 
     expect(created.restoreText("s", payload)).toEqual({ ok: true, text: `${KEY1}yyy%41` });
   });
 
-  it("skips a URL candidate whose window piece is malformed, like the existing decoder", () => {
+  it("keeps decoding valid runs beside a malformed escape", () => {
     epochHex = EPOCH_HEX_AA;
     const qzRule = { description: "q-through-z", pattern: "Q.*Z", severity: "HIGH" as const };
     const created = createWithEpoch(configWith({}, [qzRule]));
@@ -834,11 +834,11 @@ describe("issued-token epochs and interior overlaps (deterministic crypto)", () 
     expect(issued.ok).toBe(true);
     if (!issued.ok) return;
     const t = tokensIn(issued.text)[0];
-    // %zz is not a valid escape: decoding the window's leading piece throws
-    // URIError, so the WHOLE candidate is skipped (tryDecodeUrl semantics),
-    // even though it would otherwise decode to the crossing Q + token + Z.
+    // %zz is not a percent run and stays literal; the valid %51 still
+    // decodes, so the crossing Q + token + Z is detected. A malformed escape
+    // must not be able to suppress the rest of the text.
     const payload = `%zz%51${t}Z`;
-    expect(created.protectText("s", payload)).toEqual({ ok: true, text: payload });
+    expect(created.protectText("s", payload)).toEqual({ ok: false, reason: "encoded_content" });
   });
 
   it("does not let a malformed percent outside the candidate window suppress a valid crossing", () => {
@@ -851,11 +851,62 @@ describe("issued-token epochs and interior overlaps (deterministic crypto)", () 
     expect(issued.ok).toBe(true);
     if (!issued.ok) return;
     const t = tokensIn(issued.text)[0];
-    // The %zz tail forms no percent run and sits outside the %51 window's
-    // 50-char after-context: it cannot skip the candidate that reassembles
-    // to a crossing Q + token + Z.
+    // The %zz tail forms no percent run, so it stays literal and cannot
+    // suppress the candidate that reassembles to a crossing Q + token + Z.
     const payload = `%51${t}Z${" ".repeat(60)}%zz`;
     expect(created.protectText("s", payload)).toEqual({ ok: false, reason: "encoded_content" });
+  });
+
+  it("detects a crossing farther than the old 50-unit window", () => {
+    epochHex = EPOCH_HEX_AA;
+    const qzRule = { description: "q-through-z", pattern: "Q.*Z", severity: "HIGH" as const };
+    const created = createWithEpoch(configWith({}, [qzRule]));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const issued = created.protectText("s", KEY1);
+    expect(issued.ok).toBe(true);
+    if (!issued.ok) return;
+    const t = tokensIn(issued.text)[0];
+    // The percent run is 60 units before the token, outside the old window:
+    // the whole-text hazard is the only view that reassembles Q + token + Z.
+    const payload = `%51${" ".repeat(60)}${t}Z`;
+    expect(created.protectText("s", payload)).toEqual({ ok: false, reason: "encoded_content" });
+  });
+
+  it("lets a literal token crossing through when a distant escape activates the hazard", () => {
+    epochHex = EPOCH_HEX_AA;
+    const rule = { description: "bracket-plus", pattern: "\\] plus", severity: "HIGH" as const };
+    const created = createWithEpoch(configWith({}, [rule]));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const issued = created.protectText("s", KEY1);
+    expect(issued.ok).toBe(true);
+    if (!issued.ok) return;
+    const t = tokensIn(issued.text)[0];
+    // The crossing is literal and the direct scan already finds it; the
+    // distant %41 must not turn it into a decoded crossing.
+    const payload = `${t} plus ${"x".repeat(100)} %41`;
+    const result = created.protectText("s", payload);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(created.restoreText("s", result.text)).toEqual({
+      ok: true,
+      text: `${KEY1} plus ${"x".repeat(100)} %41`,
+    });
+  });
+
+  it("still accepts a harmless run far from a token", () => {
+    epochHex = EPOCH_HEX_AA;
+    const qzRule = { description: "q-through-z", pattern: "Q.*Z", severity: "HIGH" as const };
+    const created = createWithEpoch(configWith({}, [qzRule]));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const issued = created.protectText("s", KEY1);
+    expect(issued.ok).toBe(true);
+    if (!issued.ok) return;
+    const t = tokensIn(issued.text)[0];
+    const payload = `%41${" ".repeat(60)}${t}`;
+    expect(created.protectText("s", payload)).toEqual({ ok: true, text: payload });
   });
 });
 
@@ -2062,10 +2113,14 @@ describe("encoded runs are masked when their source span is attributable (#48)",
     expect(ps.restoreText("s", result.text)).toEqual({ ok: true, text: hiddenKey });
   });
 
-  it("refuses a hidden suffix the locator cannot map, even with an intact copy of the key earlier", () => {
+  it("masks a hidden suffix the old window locator could not map", () => {
     const ps = makeService();
     const input = `${KEY1} ${hiddenKey}`;
-    expect(ps.protectText("s", input)).toEqual({ ok: false, reason: "encoded_content" });
+    const result = ps.protectText("s", input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.text).not.toContain(hiddenKey);
+    expect(ps.restoreText("s", result.text)).toEqual({ ok: true, text: input });
   });
 
     it("refuses an encoded run that crosses an owned token with custom rules", () => {
@@ -2108,13 +2163,14 @@ describe("encoded runs are masked when their source span is attributable (#48)",
       expect(ps.restoreText("s", result.text)).toEqual({ ok: true, text: input });
     });
 
-  it("commits no mapping when an unmappable hidden suffix is refused", () => {
+  it("commits the mapping when a formerly unmappable hidden suffix is masked", () => {
     const created = createPseudonymizer(baseConfig, { maxSessions: 1 });
     expect(created.ok).toBe(true);
     if (!created.ok) return;
-    expect(created.protectText("a", `${EMAIL1} ${hiddenKey}`)).toEqual({ ok: false, reason: "encoded_content" });
-    // The refusal commits nothing, so the single session slot is still free.
-    expect(created.protectText("b", EMAIL1).ok).toBe(true);
+    const masked = created.protectText("a", `${EMAIL1} ${hiddenKey}`);
+    expect(masked.ok).toBe(true);
+    // maxSessions 1: the committed session "a" now refuses "b".
+    expect(created.protectText("b", EMAIL1)).toEqual({ ok: false, reason: "session_limit" });
   });
   });
 });

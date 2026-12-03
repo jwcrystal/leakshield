@@ -271,15 +271,19 @@ runs，不再建 map 或解碼；候選偵測本身仍可能先建陣列，這�
 
 stripped／folded 來源的 run 用現有 index map 映射回 raw span，與 raw runs
 合併後參與 attribution；`decodedFindingsAttributable` 不再要求「全部來自
-raw」。hidden duplicate 從整段拒絕變成整段遮罩，`segmentDecodingHazard` 與
-decision 路徑都走同一份 runs。
+raw」。hidden occurrence 只能由 hidden source 定位出的 run 覆蓋：hidden
+decoded 數量多於 hidden runs 時仍 fail closed，不借用另一個可見 run 的
+match_text；同一 span 的多個 run 合併 findings，保留最高 severity。
 
 實作結果（2026-12-03，PR 待開）：`scanTextWithDecoding` 在有非 raw decoded
 finding 時，對 stripped／folded 再跑一次 locator，用 `mapToRaw` 把 span 映
-回原文，依 `start:end` 去重後併入 `runs`；`attributable` 移除來源限制。
-測試翻轉：#46 的同形字／零寬編碼秘密、#48 的 hidden run、zero-width 在
-run 內、`decide` 的 hidden duplicate，全部改為「遮罩且可還原」；零寬／同形
-字在 run 外的案例仍保留輸出中的無害字元。全套 2,249 tests 綠、`tsc` 乾淨。
+回原文；同 span 的 runs 合併 findings／decodedMatches 並取最高 severity，
+不再只留第一個。`attributable` 移除來源限制，但加上「hidden runs 數量至少
+等於 hidden decoded 數量」的 guard；locator 映射不到的 hidden suffix 仍
+拒絕，等 4b 的 offset map。測試翻轉：#46 的同形字／零寬編碼秘密、#48 的
+hidden run、zero-width 在 run 內、`decide` 的 hidden duplicate，改成「遮罩
+且可還原」；#48 的 hidden suffix + 完整副本仍維持 fail closed。全套
+2,250 tests 綠、`tsc` 乾淨。
 
 #### 4b：decodeSegments 與 ±50 視窗（待做）
 

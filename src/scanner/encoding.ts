@@ -415,6 +415,7 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     : [];
   let evasion = located.evasion;
   const allRuns = [...located.runs];
+  const hiddenRuns: EncodedRun[] = [];
   for (const source of hiddenSources) {
     if (decodeState.exceeded) break;
     const hidden = locateEncoded(source, config, opts, decodeState);
@@ -422,7 +423,9 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     for (const run of hidden.runs) {
       const span = mapToRaw(run.start, run.end - run.start);
       if (span === null) continue;
-      allRuns.push({ ...run, start: span.start, end: span.end });
+      const mapped = { ...run, start: span.start, end: span.end };
+      hiddenRuns.push(mapped);
+      allRuns.push(mapped);
     }
   }
   const runsBySpan = new Map<string, EncodedRun>();
@@ -467,8 +470,17 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
   const directMatches = originalResult.findings.flatMap((f) =>
     typeof f.match_text === "string" ? [f.match_text] : [],
   );
+  // A hidden occurrence may only be covered by a run located in the hidden
+  // source. A visible run that decodes to the same text does not prove the
+  // hidden occurrence has a maskable span; borrowing it would leave the hidden
+  // copy in the output. One located run per decoded hidden payload is the
+  // minimum; a payload the locator could not map leaves the count short and
+  // the segment stays fail-closed.
+  const hiddenDecoded = decodedResults.filter((result) => result.source !== "raw");
+  const hiddenAttributable = hiddenDecoded.length === 0 || hiddenRuns.length >= hiddenDecoded.length;
   const attributable =
     !budgetExceeded &&
+    hiddenAttributable &&
     (decodedResults.length === 0 ||
       decodedFindingsAttributable(text, config, opts, decodedMatches, directMatches, { runs, evasion }));
 

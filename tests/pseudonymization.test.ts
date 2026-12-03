@@ -2062,14 +2062,10 @@ describe("encoded runs are masked when their source span is attributable (#48)",
     expect(ps.restoreText("s", result.text)).toEqual({ ok: true, text: hiddenKey });
   });
 
-  it("masks the hidden suffix even with an intact copy of the key earlier", () => {
+  it("refuses a hidden suffix the locator cannot map, even with an intact copy of the key earlier", () => {
     const ps = makeService();
     const input = `${KEY1} ${hiddenKey}`;
-    const result = ps.protectText("s", input);
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.text).not.toContain(hiddenKey);
-    expect(ps.restoreText("s", result.text)).toEqual({ ok: true, text: input });
+    expect(ps.protectText("s", input)).toEqual({ ok: false, reason: "encoded_content" });
   });
 
     it("refuses an encoded run that crosses an owned token with custom rules", () => {

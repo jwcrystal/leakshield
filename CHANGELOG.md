@@ -8,7 +8,7 @@ All notable changes are listed here.
 
 ### Fixed
 
-- `tw-business-no` and `phone-tw` only match a standalone digit run: a value adjacent to an ASCII letter, digit, or `_` is ignored. Host-generated message IDs (for example OpenCode's `msg_…` hex IDs) no longer trip the opt-in numeric rules and refuse the whole request as a sensitive structural identifier. In a 135,638-ID corpus, matches fell from 1,169 to 0 for `tw-business-no` and from 121 to 0 for `phone-tw`.
+- `tw-business-no` and `phone-tw` only match a standalone digit run: a value adjacent to an ASCII letter, digit, or `_` is ignored. Digit runs embedded between alphanumerics in host-generated message IDs (for example OpenCode's `msg_…` alphanumeric IDs) no longer trip these rules and refuse the whole request as a sensitive structural identifier; a punctuation-delimited or all-digit identifier can still match. In a 135,638-ID corpus, matches fell from 1,169 to 0 for `tw-business-no` and from 121 to 0 for `phone-tw`.
 
 ## 0.5.8 — 2026-12-02
 

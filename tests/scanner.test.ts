@@ -80,6 +80,9 @@ describe("scanText() — PII 偵測", () => {
       scanText(text, phoneOn).findings.some((f) => f.type === "PII_PHONE_TW");
     expect(hit("msg_0912345678abcdef")).toBe(false);
     expect(hit("call_0912345678_z")).toBe(false);
+    expect(hit("10912345678")).toBe(false);
+    expect(hit("0912345678abcdef")).toBe(false);
+    expect(hit("0912345678_z")).toBe(false);
     expect(hit("電話:0912345678")).toBe(true);
   });
 

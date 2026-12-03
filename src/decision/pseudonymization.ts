@@ -545,6 +545,7 @@ function urlContextHazard(
   config: GuardConfig,
   tokenSpans: readonly Span[],
   encodedMaskable: boolean,
+  directFindings: readonly Finding[],
 ): PseudonymFailure | null {
   if (tokenSpans.length === 0) return null;
   // Cheap pre-filter: no escape and no "+" means decodeSegments has nothing to
@@ -559,6 +560,10 @@ function urlContextHazard(
   if (!segments.changed) return null;
   const reassembled = segments.decoded;
   const ownedRanges = segments.retained;
+  const directSpans = new Set<string>();
+  for (const finding of directFindings) {
+    directSpans.add(`${finding.match_start}:${finding.match_end}:${finding.match_text}`);
+  }
   let scan: ScanResult;
   try {
     scan = scanTextInternal(reassembled, config, MODEL_BOUNDARY_SCAN);
@@ -585,13 +590,20 @@ function urlContextHazard(
     if (containedInAnySpan({ start, end }, ownedRanges)) continue;
     // Only a decoded unit can form a crossing the direct scan cannot see. A
     // finding with no hot unit is byte-identical to the source, so the direct
-    // scan already reported it and the split-around-token path masks it; an
-    // unrelated distant escape must not turn it into a decoded crossing.
+    // scan reports it at the same span and splitAroundOwnedTokens masks it; an
+    // unrelated distant escape must not turn it into a decoded crossing. The
+    // direct finding is required because a lookaround outside the span can
+    // still be enabled by a neighbouring decoded unit: without it, keep the
+    // fail-closed rejection.
     let decoded = false;
     for (let index = start; index < end && !decoded; index += 1) {
       decoded = segments.map.hot[index];
     }
-    if (!decoded) continue;
+    if (!decoded) {
+      const spanStart = segments.map.start[start];
+      const spanEnd = segments.map.end[end - 1];
+      if (directSpans.has(`${spanStart}:${spanEnd}:${matched}`)) continue;
+    }
     // Everything else is decoded sensitive content. A maskable (input)
     // scan tolerates only findings that touch no retained token fragment
     // (the locator masks those whole); a match overlapping a fragment
@@ -639,7 +651,13 @@ function scanForModelBoundary(
   // Full-text truncation is checked on the whole string, independent of any
   // per-segment accounting.
   if (direct.original.was_truncated) return fail("truncated_content");
-  const urlHazard = urlContextHazard(text, config, tokenSpans, encodedMaskable);
+  const urlHazard = urlContextHazard(
+    text,
+    config,
+    tokenSpans,
+    encodedMaskable,
+    direct.original.findings,
+  );
   if (urlHazard !== null) return urlHazard;
   const runs: EncodedRun[] = [];
   const scanSegment = (from: number, to: number): PseudonymFailure | null => {

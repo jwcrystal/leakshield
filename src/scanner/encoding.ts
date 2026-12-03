@@ -407,6 +407,31 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
   // must run even when decodedResults is empty. It shares the decode budget
   // and payload cache, so it cannot re-decode past the bound.
   const located = locateEncoded(text, config, opts, decodeState);
+  // A finding decoded only from the stripped/folded source has its run in that
+  // normalized source. Map those runs back to raw spans so they can be masked
+  // like a visible run instead of refusing the whole segment.
+  const hiddenSources = decodedResults.some((result) => result.source !== "raw")
+    ? [...new Set([stripped, folded])].filter((source) => source !== text)
+    : [];
+  let evasion = located.evasion;
+  const allRuns = [...located.runs];
+  for (const source of hiddenSources) {
+    if (decodeState.exceeded) break;
+    const hidden = locateEncoded(source, config, opts, decodeState);
+    evasion = evasion || hidden.evasion;
+    for (const run of hidden.runs) {
+      const span = mapToRaw(run.start, run.end - run.start);
+      if (span === null) continue;
+      allRuns.push({ ...run, start: span.start, end: span.end });
+    }
+  }
+  const seenRuns = new Set<string>();
+  const runs = allRuns.filter((run) => {
+    const key = `${run.start}:${run.end}`;
+    if (seenRuns.has(key)) return false;
+    seenRuns.add(key);
+    return true;
+  });
   const budgetExceeded = decodeState.exceeded;
   if (budgetExceeded) {
     // Direct consumers of this exported scanner must see an unsafe result even
@@ -424,15 +449,14 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
   const attributable =
     !budgetExceeded &&
     (decodedResults.length === 0 ||
-      (!decodedResults.some((result) => result.source !== "raw") &&
-        decodedFindingsAttributable(text, config, opts, decodedMatches, directMatches, located)));
+      decodedFindingsAttributable(text, config, opts, decodedMatches, directMatches, { runs, evasion }));
 
   return {
     original: originalResult,
     decoded: decodedResults,
     was_decoded: encodingTypesFound.size > 0,
     encoding_types_found: Array.from(encodingTypesFound),
-    runs: located.runs,
+    runs,
     attributable,
     budget_exceeded: budgetExceeded,
     ...mergedResult,
@@ -504,10 +528,9 @@ export interface EncodedRun {
  *
  * Normalization is deliberately not checked here: a zero-width or look-alike
  * character anywhere in the segment used to refuse the whole request even when
- * it sat far from every encoded run. A decoded finding that came from the
- * stripped/folded source is the caller's concern instead: segmentDecodingHazard
- * and anchorDecodedFindings reject it until those runs can be mapped back, and
- * redactAndVerify stays the outer backstop.
+ * it sat far from every encoded run. scanTextWithDecoding maps the runs of the
+ * stripped/folded source back to raw spans and passes them in, so a finding
+ * decoded from those sources is covered like a visible run.
  */
 export function decodedFindingsAttributable(
   text: string,
@@ -550,8 +573,8 @@ function findingIdentity(finding: Finding): string {
  * placeholder replaces the whole run.
  *
  * When the decoded findings cannot all be attributed to located runs (a
- * hidden run from the stripped/folded source, a Unicode evasion, a finding
- * without text), it fails closed:
+ * finding no located run covers, a Unicode evasion, a finding without text),
+ * it fails closed:
  * every encoded finding loses its offsets, so no redacted content or safe
  * preview is built for the result. `encoding_detected` is kept either way,
  * which the redaction verifier and deidentify rely on to stay fail-closed.

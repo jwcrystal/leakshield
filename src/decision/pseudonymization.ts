@@ -492,9 +492,8 @@ function segmentDecodingHazard(
     // i.e. encoded sensitive content was detected in this segment. The input
     // scan of protectStringTx tolerates it (encodedMaskable) only when the
     // scan's attributable check says every decoded finding is covered by a
-    // located run and came from the raw source. A finding decoded only after
-    // stripping zero-width or folding look-alikes has no mapped run yet, so
-    // masking the located runs could leave it in the text.
+    // located run. Runs decoded from the stripped/folded source are mapped
+    // back to raw spans, so masking them covers the decoded evidence.
     if (scan.decoded.length > 0) {
       if (!encodedMaskable) return { failure: fail("encoded_content"), runs: [] };
       // A decoded Unicode evasion hides a finding with no source span, so it
@@ -676,9 +675,8 @@ function urlContextHazard(
  * urlContextHazard tolerates only findings touching no retained token
  * fragment, and segmentDecodingHazard tolerates a segment only when
  * decodedFindingsAttributable says every decoded finding is covered by a
- * located run and every decoded finding came from the raw source. Stripped
- * and folded runs are not mapped back yet, so a finding decoded only from
- * them would survive masking the raw runs.
+ * located run. Runs decoded from the stripped/folded source are mapped back
+ * to raw spans before that check, so they are maskable too.
  * Every other reason still fails. Only the INPUT scan of protectStringTx
  * sets it; that caller masks the located runs and re-verifies the substituted
  * text with the strict default as a second line of defense.
@@ -1005,8 +1003,8 @@ function protectStringTx(
   // while URL-context windows crossing tokens are checked with the token
   // fragments retained verbatim (see scanForModelBoundary).
   // This INPUT scan tolerates encoded_content (#48) only where every decoded
-  // finding is known to be covered by a located run and came from the raw
-  // source (no token crossing, no hidden-source finding); those runs are
+  // finding is known to be covered by a located run (no token crossing);
+  // those runs, including stripped/folded runs mapped back to raw spans, are
   // masked below. Anything else is refused here, since partial masking could
   // erase the evidence the strict output rescan relies on.
   const scanned = scanForModelBoundary(text, config, owned.spans, true);

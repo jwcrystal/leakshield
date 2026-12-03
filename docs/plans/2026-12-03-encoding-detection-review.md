@@ -1,7 +1,7 @@
 # Encoding detection 設計 review 與分階段實作計畫
 
 - 日期：2026-12-03
-- 狀態：review 完成；步驟 1 合併（#174）、步驟 2 合併（#175）、步驟 3 PR #176（通過 blocking review，待合併），其餘階段待做
+- 狀態：review 完成；步驟 1-3 已合併（#174/#175/#176）、步驟 4a 已實作（PR 待開），其餘階段待做
 - 基線：LeakShield 0.5.9（`3927000`）
 - Reviewer：`zai-coding-plan/glm-5.4`（session `ses_dc5a8ca44ffeUI53YQ7yf2DCz0`）
 - 一致性 review：`zai-coding-plan/glm-5.4`（session `ses_dc5948725ffeACqEg7NxVODvCF`），已套用其修正
@@ -265,7 +265,24 @@ runs，不再建 map 或解碼；候選偵測本身仍可能先建陣列，這�
 記憶體硬上限（reviewer 非阻塞提醒）。新增
 `tests/encoding-decode-budget.test.ts`；全套 2,249 tests 綠、`tsc` 乾淨。
 
-### 步驟 4：提案 2（offset map）
+### 步驟 4：offset map（拆成 4a／4b）
+
+#### 4a：hidden run 可遮罩（已完成）
+
+stripped／folded 來源的 run 用現有 index map 映射回 raw span，與 raw runs
+合併後參與 attribution；`decodedFindingsAttributable` 不再要求「全部來自
+raw」。hidden duplicate 從整段拒絕變成整段遮罩，`segmentDecodingHazard` 與
+decision 路徑都走同一份 runs。
+
+實作結果（2026-12-03，PR 待開）：`scanTextWithDecoding` 在有非 raw decoded
+finding 時，對 stripped／folded 再跑一次 locator，用 `mapToRaw` 把 span 映
+回原文，依 `start:end` 去重後併入 `runs`；`attributable` 移除來源限制。
+測試翻轉：#46 的同形字／零寬編碼秘密、#48 的 hidden run、zero-width 在
+run 內、`decide` 的 hidden duplicate，全部改為「遮罩且可還原」；零寬／同形
+字在 run 外的案例仍保留輸出中的無害字元。全套 2,249 tests 綠、`tsc` 乾淨。
+
+#### 4b：decodeSegments 與 ±50 視窗（待做）
+
 
 1. `decodeSegments(text)` 回 `{ decoded, map }`；map 同時支援
    「編碼字串 → 解碼字串」與「raw → stripped」（零寬移除要建 index map；
@@ -273,16 +290,13 @@ runs，不再建 map 或解碼；候選偵測本身仍可能先建陣列，這�
    一個 pin 住長度保持的測試）。
 2. 刪除掃描端 ±50 context 視窗；`locateUrlRuns` 的 per-unit map 改成
    `decodeSegments` 的輸出。`+` 的兩種詮釋（空格／字面）與 token 片段
-   保留原樣都要成為 `decodeSegments` 的明確參數，不要留在呼叫端。4.2 不可
-   先於 4.5 單獨出：整段解碼後 stripped／folded 的結果會與 raw 不同字串，
-   被步驟 1.3 的來源規則拒絕，案例 A/B 會退化回拒絕。
+   保留原樣都要成為 `decodeSegments` 的明確參數，不要留在呼叫端。
 3. `urlContextHazard` 改用同一份 `decodeSegments` 重寫：token 片段保留
    原樣、只解碼非 token 片段，移除硬編碼的 `URL_CONTEXT_UNITS = 50`。
 4. 刪除 coverage 的子字串比對（`encoding.ts:412-418`）；沒有視窗就沒有
    裁切。
-5. stripped／folded 的 run 也能映射回 raw span；hidden 候選從「拒絕」變成
-   「整段遮罩」，同時移除步驟 1 的來源標記、anchor 的來源 guard 與 403 的
-   替代檢查。
+5. hidden run 的映射已在 4a 完成；4b 保留 source tag（供 hidden 判定與
+   映射），不需要再移除。
 6. 巢狀解碼：`tryDecode*` 層級共用常式，內層只呼叫 `scanTextInternal`，
    絕不回到 `scanText`；`segmentDecodingHazard` 的 `was_truncated` 檢查
    （`pseudonymization.ts:473-475`）要涵蓋巢狀結果。
@@ -291,11 +305,10 @@ runs，不再建 map 或解碼；候選偵測本身仍可能先建陣列，這�
 
 回歸測試與驗收：
 
-- 步驟 1 的守門測試翻轉：H 的 raw span（含零寬）整段遮罩，請求通過、
-  `pseudonymization.ts:1121` 的 rescan 乾淨；`anchorDecodedFindings` 路徑的
-  `redactAndVerify` 判定 verified。
-- 步驟 1.4 的「zero-width 在 run 內 fail closed」也一起翻轉：含零寬的 run
-  被 placeholder 整段取代，不再拒絕。
+- hidden run 與 zero-width-in-run 的測試已在 4a 翻轉：含零寬的 run 被
+  placeholder 整段取代，不再拒絕。
+- `decide` 的 masked 輸出不再含 hidden copy；`redactAndVerify` 仍因
+  `redactText` 不重寫 encoded 內容而回 `verified:false`（既有契約）。
 - 既有跨 token percent seam 測試全綠。
 - 成本基準從 3x 降到 1x。
 - `npx vitest run`、`npx tsc --noEmit` 綠。

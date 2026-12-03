@@ -1,0 +1,129 @@
+import { describe, it, expect } from "vitest";
+import { scanText } from "../src/scanner/engine.js";
+import { scanTextWithDecoding } from "../src/scanner/encoding.js";
+import { redactAndVerify } from "../src/scanner/redaction-verifier.js";
+import { toDecisionResult } from "../src/decision/model.js";
+import { createPseudonymizer } from "../src/decision/pseudonymization.js";
+import type { GuardConfig } from "../src/types.js";
+
+const ZERO_WIDTH = String.fromCharCode(0x200b);
+const HOMOGLYPH_A = String.fromCharCode(0x430);
+
+const config: GuardConfig = {
+  nda_keywords: ["CONFIDENTIAL"],
+  private_domains: ["internal.corp.com"],
+  custom_rules: [],
+  settings: {
+    max_chars: 200000,
+    show_line_numbers: true,
+    preview_length: 60,
+    encoding_detection: true,
+  },
+};
+
+const AWS_KEY = "AKIA" + "ABCDEFGHIJKLMNOP";
+
+/** Percent-encode every code unit so the decoded value keeps its exact form. */
+function percentEncode(value: string): string {
+  return [...value]
+    .map((char) => `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`)
+    .join("");
+}
+
+function base64(value: string): string {
+  return Buffer.from(value).toString("base64");
+}
+
+function pseudonymizer() {
+  const created = createPseudonymizer(config);
+  expect(created.ok).toBe(true);
+  if (!created.ok) throw new Error("expected a pseudonymizer");
+  return created;
+}
+
+describe("decoded source attribution", () => {
+  it("tags a finding decoded only after zero-width removal as stripped", () => {
+    const encoded = base64(AWS_KEY);
+    const hidden = encoded.slice(0, 8) + ZERO_WIDTH + encoded.slice(8);
+    const scan = scanTextWithDecoding(hidden, config);
+    expect(scan.decoded.length).toBeGreaterThan(0);
+    expect(scan.decoded.every((result) => result.source === "stripped")).toBe(true);
+  });
+
+  it("accepts a zero-width character far from every encoded run (case A)", () => {
+    const encoded = base64(AWS_KEY);
+    const text = "a".repeat(300) + ZERO_WIDTH + " " + encoded;
+    const result = pseudonymizer().protectText("s", text);
+    expect(result).toEqual({ ok: true, text: expect.any(String) });
+  });
+
+  it("anchors case A's encoded finding to the source span", () => {
+    const encoded = base64(AWS_KEY);
+    const text = "a".repeat(300) + ZERO_WIDTH + " " + encoded;
+    const scan = scanText(text, config);
+    const encodedFindings = scan.findings.filter((finding) => finding.encoding_detected);
+    expect(encodedFindings.length).toBeGreaterThan(0);
+    expect(encodedFindings.every((finding) => Number.isInteger(finding.match_start))).toBe(true);
+  });
+
+  it("accepts a look-alike far from the percent run (case B)", () => {
+    const text = HOMOGLYPH_A + "a".repeat(300) + " " + percentEncode(AWS_KEY);
+    const result = pseudonymizer().protectText("s", text);
+    expect(result).toEqual({ ok: true, text: expect.any(String) });
+  });
+
+  it("still refuses a look-alike inside the percent window until runs map back", () => {
+    const text = "prefix " + HOMOGLYPH_A + " " + percentEncode(AWS_KEY);
+    const result = pseudonymizer().protectText("s", text);
+    expect(result).toEqual({ ok: false, reason: "encoded_content" });
+  });
+
+  it("refuses a hidden duplicate run even when a visible run decodes to the same value", () => {
+    const encoded = base64(AWS_KEY);
+    const hidden = encoded.slice(0, 8) + ZERO_WIDTH + encoded.slice(8);
+    const text = encoded + " " + hidden;
+    expect(pseudonymizer().protectText("s", text)).toEqual({ ok: false, reason: "encoded_content" });
+  });
+
+  it("refuses a zero-width character inside a single encoded run", () => {
+    const encoded = base64(AWS_KEY);
+    const hidden = encoded.slice(0, 8) + ZERO_WIDTH + encoded.slice(8);
+    expect(pseudonymizer().protectText("s", hidden)).toEqual({ ok: false, reason: "encoded_content" });
+  });
+
+  it("keeps the hidden duplicate detectable after redaction on the scan path", () => {
+    const encoded = base64(AWS_KEY);
+    const hidden = encoded.slice(0, 8) + ZERO_WIDTH + encoded.slice(8);
+    const text = encoded + " " + hidden;
+    expect(scanText(text, config).safe).toBe(false);
+    const verified = redactAndVerify(text, config);
+    expect(verified.verified).toBe(false);
+    expect(verified.residualFindings).toBeGreaterThan(0);
+  });
+
+  it("emits no redacted content or safe preview for a hidden duplicate", () => {
+    const encoded = base64(AWS_KEY);
+    const hidden = encoded.slice(0, 8) + ZERO_WIDTH + encoded.slice(8);
+    const text = encoded + " " + hidden;
+    const decision = toDecisionResult(scanText(text, config), text, config);
+    expect(decision.redactedContent).toBeUndefined();
+    expect(decision.safePreview).toBeUndefined();
+  });
+
+  it("does not emit redacted content for a hidden percent-encoded duplicate", () => {
+    const encoded = percentEncode(AWS_KEY);
+    const parts = Array.from({ length: 5 }, () => encoded);
+    parts[2] = "%" + ZERO_WIDTH + parts[2].slice(1);
+    const text = parts.join("!!");
+    expect(pseudonymizer().protectText("s", text)).toEqual({ ok: false, reason: "encoded_content" });
+    const decision = toDecisionResult(scanText(text, config), text, config);
+    expect(decision.redactedContent).toBeUndefined();
+    expect(decision.safePreview).toBeUndefined();
+  });
+
+  it("scans many harmless candidates and a far zero-width without a blowup", () => {
+    const chunks = Array.from({ length: 2000 }, (_, index) => base64("harmless-" + index));
+    const text = chunks.join(" ") + ZERO_WIDTH + " tail";
+    expect(scanText(text, config).safe).toBe(true);
+  });
+});

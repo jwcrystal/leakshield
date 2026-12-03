@@ -477,8 +477,9 @@ function segmentDecodingHazard(
     // i.e. encoded sensitive content was detected in this segment. The input
     // scan of protectStringTx tolerates it (encodedMaskable) only when every
     // decoded finding is known to be covered by a located run (see
-    // decodedFindingsAttributable); partial masking could otherwise erase the
-    // evidence the strict output rescan needs.
+    // decodedFindingsAttributable) AND came from the raw source. A finding
+    // decoded only after stripping zero-width or folding look-alikes has no
+    // mapped run yet, so masking the located runs could leave it in the text.
     if (scan.decoded.length > 0) {
       if (!encodedMaskable) return fail("encoded_content");
       const decodedMatches = scan.decoded.flatMap((result) =>
@@ -492,10 +493,11 @@ function segmentDecodingHazard(
           (f as { unicode_detected?: unknown }).unicode_detected !== undefined,
         ),
       );
+      const hasHiddenSource = scan.decoded.some((result) => result.source !== "raw");
       const directMatches = scan.original.findings.flatMap((f) =>
         typeof f.match_text === "string" ? [f.match_text] : [],
       );
-      if (hasUnreadable || !decodedFindingsAttributable(segment, config, MODEL_BOUNDARY_SCAN, decodedMatches, directMatches)) {
+      if (hasUnreadable || hasHiddenSource || !decodedFindingsAttributable(segment, config, MODEL_BOUNDARY_SCAN, decodedMatches, directMatches)) {
         return fail("encoded_content");
       }
     }
@@ -666,7 +668,9 @@ function urlContextHazard(
  * urlContextHazard tolerates only findings touching no retained token
  * fragment, and segmentDecodingHazard tolerates a segment only when
  * decodedFindingsAttributable says every decoded finding is covered by a
- * located run and the segment holds no zero-width or look-alike character.
+ * located run and every decoded finding came from the raw source. Stripped
+ * and folded runs are not mapped back yet, so a finding decoded only from
+ * them would survive masking the raw runs.
  * Every other reason still fails. Only the INPUT scan of protectStringTx
  * sets it; that caller masks the located runs and re-verifies the substituted
  * text with the strict default as a second line of defense.
@@ -986,10 +990,10 @@ function protectStringTx(
   // while URL-context windows crossing tokens are checked with the token
   // fragments retained verbatim (see scanForModelBoundary).
   // This INPUT scan tolerates encoded_content (#48) only where every decoded
-  // finding is known to be covered by a located run (no token crossing, no
-  // zero-width or look-alike character in the segment); those runs are masked
-  // below. Anything else is refused here, since partial masking could erase
-  // the evidence the strict output rescan relies on.
+  // finding is known to be covered by a located run and came from the raw
+  // source (no token crossing, no hidden-source finding); those runs are
+  // masked below. Anything else is refused here, since partial masking could
+  // erase the evidence the strict output rescan relies on.
   const scanned = scanForModelBoundary(text, config, owned.spans, true);
   if (!scanned.ok) return scanned;
 

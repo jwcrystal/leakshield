@@ -109,4 +109,21 @@ describe("decoded source attribution", () => {
     expect(decision.redactedContent).toBeUndefined();
     expect(decision.safePreview).toBeUndefined();
   });
+
+  it("does not emit redacted content for a hidden percent-encoded duplicate", () => {
+    const encoded = percentEncode(AWS_KEY);
+    const parts = Array.from({ length: 5 }, () => encoded);
+    parts[2] = "%" + ZERO_WIDTH + parts[2].slice(1);
+    const text = parts.join("!!");
+    expect(pseudonymizer().protectText("s", text)).toEqual({ ok: false, reason: "encoded_content" });
+    const decision = toDecisionResult(scanText(text, config), text, config);
+    expect(decision.redactedContent).toBeUndefined();
+    expect(decision.safePreview).toBeUndefined();
+  });
+
+  it("scans many harmless candidates and a far zero-width without a blowup", () => {
+    const chunks = Array.from({ length: 2000 }, (_, index) => base64("harmless-" + index));
+    const text = chunks.join(" ") + ZERO_WIDTH + " tail";
+    expect(scanText(text, config).safe).toBe(true);
+  });
 });

@@ -176,9 +176,12 @@ header/payload、Slack token、email/電話/身分證/IBAN，以及 `.env` 的
    來源要用「字串是否等於 `text`／`stripped`／`folded`」判斷，不能依索引。
    型別落點是 `encoding.ts:211` 的 `decoded: ScanResult[]`，消費端在
    `encoding.ts:448-450` 與 `pseudonymization.ts:473-484`。
-   候選去重不能只看候選文字：若同一候選在 stripped／folded 出現的次數
-   多於原文，代表有被零寬或同形字藏住的 occurrence，必須重新解碼並標成
+   候選去重不能只看候選文字：用 stripped 的 code-unit index map 把
+   stripped／folded 的候選 span 映回原文，若原文該 span 不等於候選（中間有
+   零寬，或折疊改變了同形字），就是 hidden occurrence，必須重新解碼並標成
    非 raw；否則 hidden run 會被當成可見 run 的 duplicate，只遮到可見那一份。
+   不要用出現次數計數：URL 的 ±50 候選視窗會重疊，計數會漏；也不要把整個
+   來源字串放進快取 key。
 2. 刪除 `encoding.ts:403` 的整段 normalization 檢查。
 3. `segmentDecodingHazard`（`pseudonymization.ts:464`）在「有 decoded
    finding 來自非 raw 來源」時維持拒絕。`anchorDecodedFindings` 也要加同一
@@ -206,9 +209,10 @@ hidden H/V 在 anchor 路徑仍不錨定。`redactAndVerify` 對純編碼內容�
 review 估「約 20 行」只是樂觀估計，實際觸點（含型別與四處註解）會更多。
 
 實作結果（2026-12-03，未 commit）：`tests/encoding-hidden-source.test.ts`
-新增 9 個測試；全套 `npx vitest run` 2,244 passed、`npx tsc --noEmit` 綠。
-以真實的 `tests/encoding-redaction.test.ts`（7,744 字）重跑，`protectText`
-從 `encoded_content` 變成成功遮罩；hidden run 與可見 run 解出同值時，
+新增 11 個測試（含 URL 重疊視窗與 45k 候選的效能回歸）；全套
+`npx vitest run` 2,246 passed、`npx tsc --noEmit` 綠。以真實的
+`tests/encoding-redaction.test.ts`（7,744 字）重跑，`protectText` 從
+`encoded_content` 變成成功遮罩；hidden run 與可見 run 解出同值時，
 `decide` 不產生 redactedContent／safePreview，`protectText` 仍維持
 fail closed。
 

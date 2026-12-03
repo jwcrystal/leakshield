@@ -6,6 +6,10 @@ All notable changes are listed here.
 ### Changed
 - Guard config discovery prefers `<project>/.leakshield/guard.config.yaml` and still reads `<project>/config/guard.config.yaml` as a deprecated fallback; the LeakShield package directory is no longer a candidate. Project candidates resolve against the workspace root instead of the process cwd, the home fallback uses `os.homedir()`, and `leakshield --doctor` names the file it loaded and warns when it is the deprecated location. A generic `config/guard.config.yaml` from an unrelated project could parse as a guard config (unknown keys are stripped) and silently replace the user's keywords, domains and env files with the defaults.
 
+### Fixed
+
+- `tw-business-no` and `phone-tw` only match a standalone digit run: a value adjacent to an ASCII letter, digit, or `_` is ignored. Digit runs embedded between alphanumerics in host-generated message IDs (for example OpenCode's `msg_…` alphanumeric IDs) no longer trip these rules and refuse the whole request as a sensitive structural identifier; a punctuation-delimited or all-digit identifier can still match. In a 135,638-ID corpus, matches fell from 1,169 to 0 for `tw-business-no` and from 121 to 0 for `phone-tw`.
+
 ## 0.5.8 — 2026-12-02
 
 ### Fixed

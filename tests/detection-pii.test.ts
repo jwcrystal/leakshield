@@ -159,6 +159,21 @@ describe("TW_BUSINESS_NO（opt-in）", () => {
     expect(types("統編 03557311", optInConfig)).toContain("TW_BUSINESS_NO");
   });
 
+  it("緊貼英數字或底線的 8 位數字不算獨立統編（宿主 message id）", () => {
+    expect(types("msg_2398b80400014IuDCAzHlDZ6lt", optInConfig)).not.toContain("TW_BUSINESS_NO");
+    expect(types("TW22099131", optInConfig)).not.toContain("TW_BUSINESS_NO");
+  });
+
+  it("只有尾端緊貼英數字或底線的 8 位數字也不算獨立統編", () => {
+    expect(types("22099131abc", optInConfig)).not.toContain("TW_BUSINESS_NO");
+    expect(types("22099131_x", optInConfig)).not.toContain("TW_BUSINESS_NO");
+  });
+
+  it("標點或中日韓字緊鄰仍算獨立統編", () => {
+    expect(types("統編:22099131", optInConfig)).toContain("TW_BUSINESS_NO");
+    expect(types("統編22099131", optInConfig)).toContain("TW_BUSINESS_NO");
+  });
+
   it("檢查碼錯誤不命中", () => {
     expect(types("統編 22099132", optInConfig)).not.toContain("TW_BUSINESS_NO");
     expect(types("統編 12345678", optInConfig)).not.toContain("TW_BUSINESS_NO");

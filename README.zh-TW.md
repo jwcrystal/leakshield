@@ -152,14 +152,14 @@ leakshield --file ./path/to/file
 | BIC/SWIFT | **Opt-in** —— `rule_overrides["bic-swift"]: true`；8 碼需 `SWIFT`／`BIC` 標籤，11 碼要有數字或標籤才可裸；需通過 ISO 3166 國碼 | 🟡 MEDIUM |
 | 護照（MRZ） | 僅限 TD3 第 2 列：44 個大寫字元，需通過四個 ICAO 9303 檢查碼 | 🔴 HIGH |
 | 美國 SSN | **Opt-in** —— 預設關閉（`rule_overrides: { "ssn-us": true }` 開啟）；只認連字號格式，並排除無效區段、群組與序號 | 🔴 HIGH |
-| 台灣統一編號 | **Opt-in** —— 預設關閉（`rule_overrides: { "tw-business-no": true }` 開啟）；8 位數字，需通過除以 5 的檢查碼（2023 新制）；隨機數字約 1/5 會通過，日期也可能命中 | 🟡 MEDIUM |
+| 台灣統一編號 | **Opt-in** —— 預設關閉（`rule_overrides: { "tw-business-no": true }` 開啟）；獨立的 8 位數字（前後不能緊貼英數字或底線），需通過除以 5 的檢查碼（2023 新制）；隨機數字約 1/5 會通過，日期也可能命中 | 🟡 MEDIUM |
 | 信用卡號 | 13–19 位數字，需通過 Luhn 檢查碼 | 🔴 HIGH |
 | IBAN | 緊湊或四字一組格式，需通過 mod-97 檢查碼 | 🔴 HIGH |
 | 公共 IPv4 位址 | 排除私有／回環／CGNAT／保留段；超過四段的點分數字整段回報 | 🟡 MEDIUM |
 | 私有 IPv4／VPN 網段 | **Opt-in** —— 預設關閉（`rule_overrides: { "private-ipv4": true }` 開啟）；網段由 `settings.private_cidrs` 指定，預設 RFC 1918 + CGNAT + link-local | 🟡 MEDIUM |
 | Email 地址 | 所有 email 格式 | 🟡 MEDIUM |
 | URL 內嵌憑證 | `scheme://user:password@host` —— 只遮罩 userinfo 這一段 | 🔴 HIGH |
-| 台灣手機號碼 | **Opt-in** —— 預設關閉（`rule_overrides: { "phone-tw": true }` 開啟）；`09xx` 或 `+886 9xx`，可含空格或連字號；數字段是實測的誤報來源，關閉的代價是漏偵真電話 | 🟡 MEDIUM |
+| 台灣手機號碼 | **Opt-in** —— 預設關閉（`rule_overrides: { "phone-tw": true }` 開啟）；`09xx` 或 `+886 9xx`，可含空格或連字號；號碼前後不能緊貼英數字或底線；數字段是實測的誤報來源，關閉的代價是漏偵真電話 | 🟡 MEDIUM |
 | 國際電話 | **Opt-in** —— 預設關閉（`rule_overrides: { "phone-intl": true }` 開啟）；`+` 加 7–15 位數字，數字之間可有一個空格或連字號；取捨同上 | 🟢 LOW |
 | HTTP(S) URL | **Opt-in** —— 預設關閉（`rule_overrides: { "url": true }` 開啟） | 🟢 LOW |
 | NDA 關鍵字 | 預設值加上自訂（見[設定檔](#設定檔)） | 🔴 HIGH |

@@ -134,6 +134,20 @@ describe("decoded source attribution", () => {
     expect(decision.safePreview).not.toContain(encoded);
   });
 
+  it("keeps every finding when several share one encoded source span", () => {
+    const custom: GuardConfig = {
+      ...config,
+      custom_rules: [{ description: "domain", pattern: "example\\.com", severity: "HIGH" }],
+    };
+    const text = percentEncode("mail alice@example.com");
+    const scan = scanText(text, custom);
+    expect(scan.findings.some((finding) => finding.type === "PII_EMAIL")).toBe(true);
+    expect(scan.findings.some((finding) => finding.type === "CUSTOM" && finding.severity === "HIGH")).toBe(true);
+    const decision = toDecisionResult(scan, text, custom);
+    expect(decision.riskLevel).toBe("CRITICAL");
+    expect(decision.recommendedAction).toBe("BLOCK");
+  });
+
   it("scans many harmless candidates and a far zero-width without a blowup", () => {
     const chunks = Array.from({ length: 2000 }, (_, index) => base64("harmless-" + index));
     const text = chunks.join(" ") + ZERO_WIDTH + " tail";

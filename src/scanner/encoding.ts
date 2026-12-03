@@ -425,13 +425,34 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
       allRuns.push({ ...run, start: span.start, end: span.end });
     }
   }
-  const seenRuns = new Set<string>();
-  const runs = allRuns.filter((run) => {
+  const runsBySpan = new Map<string, EncodedRun>();
+  for (const run of allRuns) {
     const key = `${run.start}:${run.end}`;
-    if (seenRuns.has(key)) return false;
-    seenRuns.add(key);
-    return true;
-  });
+    const existing = runsBySpan.get(key);
+    if (existing === undefined) {
+      runsBySpan.set(key, run);
+      continue;
+    }
+    // Same source span, different findings: keep every severity instead of
+    // dropping the later run. anchorDecodedFindings adds each finding at the
+    // span, so the highest severity still drives the decision.
+    const findings = [...existing.findings];
+    const seenFindings = new Set(findings.map((finding) => findingIdentity(finding)));
+    for (const finding of run.findings) {
+      const id = findingIdentity(finding);
+      if (seenFindings.has(id)) continue;
+      seenFindings.add(id);
+      findings.push(finding);
+    }
+    const decodedMatches = [...new Set([...existing.decodedMatches, ...run.decodedMatches])];
+    runsBySpan.set(key, {
+      ...existing,
+      severity: highestSeverity(findings),
+      findings,
+      decodedMatches,
+    });
+  }
+  const runs = [...runsBySpan.values()];
   const budgetExceeded = decodeState.exceeded;
   if (budgetExceeded) {
     // Direct consumers of this exported scanner must see an unsafe result even

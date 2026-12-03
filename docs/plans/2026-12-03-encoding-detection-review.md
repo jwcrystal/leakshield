@@ -1,7 +1,7 @@
 # Encoding detection 設計 review 與分階段實作計畫
 
 - 日期：2026-12-03
-- 狀態：review 完成；步驟 1 已合併（#174）；步驟 2 已開 PR #175（通過 blocking review，待合併），其餘階段待做
+- 狀態：review 完成；步驟 1 合併（#174）、步驟 2 合併（#175）、步驟 3 已實作（PR 待開），其餘階段待做
 - 基線：LeakShield 0.5.9（`3927000`）
 - Reviewer：`zai-coding-plan/glm-5.4`（session `ses_dc5a8ca44ffeUI53YQ7yf2DCz0`）
 - 一致性 review：`zai-coding-plan/glm-5.4`（session `ses_dc5948725ffeACqEg7NxVODvCF`），已套用其修正
@@ -243,12 +243,22 @@ findings 為空就跳過：只有 `+`、沒有 percent candidate 的 URL run 仍
 
 ### 步驟 3：lossless 成本優化
 
-1. 以解碼後文字去重，取代以候選文字去重。
-2. 解碼後移除非可列印字元再掃（不是跳過）。
+1. 以解碼後文字去重，取代以候選文字去重；hidden occurrence 仍要留下
+   來源標記。
+2. 解碼後移除非可列印字元再掃（不是跳過）。延後到步驟 4：這個轉換必須
+   和 locator 的 per-unit map 共用同一份結果，否則 match_text 對不上會變成
+   大量 fail closed；等 `decodeSegments` 一起做。
 3. 解碼量預算：常數先採 `2 x max_chars`，超額 fail closed 並回
-   `decode_budget`。doctor 只能顯示這個常數與「超額會 fail closed」的
-   行為；是否觸發是每次請求的執行期事件，不是 doctor 當下可見的狀態。
+   `decode_budget`。doctor 顯示常數與行為延後到步驟 5（設定整理時一起
+   做）；目前 `prepare.mask` marker 已會帶 `reason=decode_budget`。
 4. 不新增設定選項，直到有實測需求。
+
+實作結果（2026-12-03，PR 待開）：`consider()` 以 `${kind}\\0${decoded}` 去重
+掃描，但保留 hidden 來源標記；`decodedUnits` 超過 `2 x max_chars` 時停止
+解碼，`scanTextWithDecoding` 回 `budget_exceeded`。inline 路徑回
+`decode_budget`，`scanText` 加一個無 span 的 `ENCODED` HIGH finding，讓
+decision 路徑不產生 redactedContent／safePreview。新增
+`tests/encoding-decode-budget.test.ts`；全套 2,249 tests 綠、`tsc` 乾淨。
 
 ### 步驟 4：提案 2（offset map）
 

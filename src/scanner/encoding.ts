@@ -216,6 +216,8 @@ export interface ScanWithDecodingResult {
   runs: EncodedRun[];
   /** True when every decoded finding is covered by a located run. */
   attributable: boolean;
+  /** True when decoding stopped after exceeding 2 x settings.max_chars. */
+  budget_exceeded: boolean;
   safe: boolean;
   total_findings: number;
   findings: import("../types.js").Finding[];
@@ -287,76 +289,76 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     return true;
   };
 
+  const decodedTexts = new Map<string, ScanResult>();
+  const decodeBudget = 2 * config.settings.max_chars;
+  let decodedUnits = 0;
+  let budgetExceeded = false;
+
   for (const source of sources) {
+    if (budgetExceeded) break;
     const sourceKind: DecodedSource =
       source === text ? "raw" : source === stripped ? "stripped" : "folded";
-    // 2. Try Base64 decoding
-    for (const candidate of detectBase64Matches(source)) {
-      const hidden = isHiddenOccurrence(source, candidate);
-      if (hidden ? !firstHidden("base64", candidate.text) : !firstSighting("base64", candidate.text)) continue;
-      const decoded = tryDecodeBase64(candidate.text);
-      if (decoded && decoded.confidence >= 0.6) {
-        const decodedResult = scanTextInternal(decoded.decoded, config, opts);
+    // Scan each distinct decoded payload once, even when it came from several
+    // candidates; still record a hidden occurrence so attribution can refuse.
+    const consider = (
+      kind: "Base64" | "URL" | "Hex",
+      decoded: DecodingResult,
+      encodedLength: number,
+      minConfidence: number,
+    ): void => {
+      if (budgetExceeded || decoded.confidence < minConfidence) return;
+      decodedUnits += decoded.decoded.length;
+      if (decodedUnits > decodeBudget) {
+        budgetExceeded = true;
+        return;
+      }
+      const key = `${kind}\0${decoded.decoded}`;
+      let decodedResult = decodedTexts.get(key);
+      if (decodedResult === undefined) {
+        decodedResult = scanTextInternal(decoded.decoded, config, opts);
+        decodedTexts.set(key, decodedResult);
         if (!decodedResult.safe) {
-          decodedResults.push({ ...decodedResult, source: sourceKind });
-          results.push(decodedResult);
-          encodingTypesFound.add('Base64');
-
           // Add metadata about the encoding
-          decodedResult.findings.forEach(f => {
-            (f as any).encoding_detected = {
-              type: 'Base64',
-              confidence: decoded.confidence,
-              encoded_length: candidate.text.length,
-              decoded_length: decoded.decoded.length,
-            };
+          const encoding_detected: NonNullable<Finding["encoding_detected"]> = kind === "Base64"
+            ? { type: kind, confidence: decoded.confidence, encoded_length: encodedLength, decoded_length: decoded.decoded.length }
+            : { type: kind, confidence: decoded.confidence };
+          decodedResult.findings.forEach((f) => {
+            (f as any).encoding_detected = { ...encoding_detected };
           });
         }
       }
+      if (!decodedResult.safe) {
+        decodedResults.push({ ...decodedResult, source: sourceKind });
+        results.push(decodedResult);
+        encodingTypesFound.add(kind);
+      }
+    };
+
+    // 2. Try Base64 decoding
+    for (const candidate of detectBase64Matches(source)) {
+      if (budgetExceeded) break;
+      const hidden = isHiddenOccurrence(source, candidate);
+      if (hidden ? !firstHidden("base64", candidate.text) : !firstSighting("base64", candidate.text)) continue;
+      const decoded = tryDecodeBase64(candidate.text);
+      if (decoded) consider("Base64", decoded, candidate.text.length, 0.6);
     }
 
     // 3. Try URL decoding
     for (const candidate of detectUrlMatches(source)) {
+      if (budgetExceeded) break;
       const hidden = isHiddenOccurrence(source, candidate);
       if (hidden ? !firstHidden("url", candidate.text) : !firstSighting("url", candidate.text)) continue;
       const decoded = tryDecodeUrl(candidate.text);
-      if (decoded && decoded.confidence >= 0.5) {
-        const decodedResult = scanTextInternal(decoded.decoded, config, opts);
-        if (!decodedResult.safe) {
-          decodedResults.push({ ...decodedResult, source: sourceKind });
-          results.push(decodedResult);
-          encodingTypesFound.add('URL');
-
-          decodedResult.findings.forEach(f => {
-            (f as any).encoding_detected = {
-              type: 'URL',
-              confidence: decoded.confidence,
-            };
-          });
-        }
-      }
+      if (decoded) consider("URL", decoded, candidate.text.length, 0.5);
     }
 
     // 4. Try Hex decoding
     for (const candidate of detectHexMatches(source)) {
+      if (budgetExceeded) break;
       const hidden = isHiddenOccurrence(source, candidate);
       if (hidden ? !firstHidden("hex", candidate.text) : !firstSighting("hex", candidate.text)) continue;
       const decoded = tryDecodeHex(candidate.text);
-      if (decoded && decoded.confidence >= 0.5) {
-        const decodedResult = scanTextInternal(decoded.decoded, config, opts);
-        if (!decodedResult.safe) {
-          decodedResults.push({ ...decodedResult, source: sourceKind });
-          results.push(decodedResult);
-          encodingTypesFound.add('Hex');
-
-          decodedResult.findings.forEach(f => {
-            (f as any).encoding_detected = {
-              type: 'Hex',
-              confidence: decoded.confidence,
-            };
-          });
-        }
-      }
+      if (decoded) consider("Hex", decoded, candidate.text.length, 0.5);
     }
   }
 
@@ -374,9 +376,10 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     typeof f.match_text === "string" ? [f.match_text] : [],
   );
   const attributable =
-    decodedResults.length === 0 ||
-    (!decodedResults.some((result) => result.source !== "raw") &&
-      decodedFindingsAttributable(text, config, opts, decodedMatches, directMatches, located));
+    !budgetExceeded &&
+    (decodedResults.length === 0 ||
+      (!decodedResults.some((result) => result.source !== "raw") &&
+        decodedFindingsAttributable(text, config, opts, decodedMatches, directMatches, located)));
 
   return {
     original: originalResult,
@@ -385,6 +388,7 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     encoding_types_found: Array.from(encodingTypesFound),
     runs: located.runs,
     attributable,
+    budget_exceeded: budgetExceeded,
     ...mergedResult,
   };
 }

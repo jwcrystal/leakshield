@@ -62,6 +62,8 @@ export type PseudonymFailureReason =
   | "operation_limit"
   | "truncated_content"
   | "encoded_content"
+  /** Decoding stopped after exceeding 2 x max_chars of decoded payload. */
+  | "decode_budget"
   /** Zero-width characters hide a value the scanner would otherwise detect. */
   | "unicode_evasion"
   | "invalid_finding_span"
@@ -481,6 +483,7 @@ function segmentDecodingHazard(
   if (segment.length === 0) return { failure: null, runs: [] };
   try {
     const scan = scanTextWithDecoding(segment, config, MODEL_BOUNDARY_SCAN);
+    if (scan.budget_exceeded) return { failure: fail("decode_budget"), runs: [] };
     if (scan.original.was_truncated) return { failure: fail("truncated_content"), runs: [] };
     for (const decoded of scan.decoded) {
       if (decoded.was_truncated) return { failure: fail("truncated_content"), runs: [] };

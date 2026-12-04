@@ -2,16 +2,16 @@
 
 All notable changes are listed here.
 
-## Unreleased
+## 0.5.14 — 2026-12-05
+
+### Added
+
+- `Rule.validate` receives the owned token spans for the scanned representation, so a context rule can ask whether a position is a placeholder without knowing its format.
 
 ### Fixed
 
 - A finding that exists only because masking changed the surrounding text (a substitution artifact) no longer refuses the request with `residual_sensitive_content`. The model-boundary rescan masks it instead, including every other occurrence of the value it discovered, in at most three bounded rounds; a real original value that survives outside a token, a crossing preserved marker, or an exhausted bound still fails closed (#189).
 - The issued-placeholder grammar now lives in one module. `classifyTransportSpan` takes the session's owned token spans instead of parsing the token shape, which removes #188's local copy and the per-rule grammar duplicates.
-
-### Added
-
-- `Rule.validate` receives the owned token spans for the scanned representation, so a context rule can ask whether a position is a placeholder without knowing its format.
 
 ## 0.5.13 — 2026-12-05
 

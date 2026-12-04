@@ -83,6 +83,11 @@ npm run scan -- --enable-encoding-detection --file ./config.yaml --format json
 npm run scan -- --enable-encoding-detection --dir ./src --ext .ts .env
 ```
 
+The CLI flag maps to `settings.encoding_depth: 1`. Set `settings.encoding_depth: 2`
+in the config to also decode the output of that layer (for example
+Base64-of-Base64 or percent-encoded Base64); nested decode work counts against
+the decode budget and exceeding it fails closed.
+
 **Performance**
 
 Decoding and rescanning can add 10-30% to scan time. Recommendations:

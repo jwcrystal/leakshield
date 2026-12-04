@@ -16,7 +16,7 @@ const baseConfig: GuardConfig = {
     max_chars: 200000,
     show_line_numbers: true,
     preview_length: 60,
-    encoding_detection: true,
+    encoding_depth: 1,
   },
 };
 

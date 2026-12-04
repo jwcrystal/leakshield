@@ -1,7 +1,7 @@
 # Encoding detection 設計 review 與分階段實作計畫
 
 - 日期：2026-12-03
-- 狀態：review 完成；步驟 1-4 已合併（#174/#175/#176/#178/#179）、#177 已實作（PR 待開）；步驟 5 待做
+- 狀態：review 完成；步驟 1-4 與 #177 已合併；步驟 5 設定遷移 PR 待開（5.3 doctor 回報與 5.6 巢狀 depth 2 待做）
 - 基線：LeakShield 0.5.9（`3927000`）
 - Reviewer：`zai-coding-plan/glm-5.4`（session `ses_dc5a8ca44ffeUI53YQ7yf2DCz0`）
 - 一致性 review：`zai-coding-plan/glm-5.4`（session `ses_dc5948725ffeACqEg7NxVODvCF`），已套用其修正
@@ -368,6 +368,17 @@ occurrence 的 run；coverage 的子字串比對改成精確 set membership。
 6. depth 2 最後才開；開放前 schema 要拒絕 `2`（load 失敗），不要默默接受
    後降級。開放後在 `tests/encoding-redaction.test.ts` 與
    `tests/pseudonymization.test.ts` 補巢狀案例。
+
+實作結果（2026-12-04，PR 待開）：`settings.encoding_detection` 改成 deprecated
+輸入，解析後由 `settings.encoding_depth`（`0`／`1`）取代，transform 會把舊 key
+從 resolved config 移除；`true`＋`0`、`false`＋`>=1` 都在載入時失敗，
+`encoding_depth: 2` 也失敗並明說 nested decoding 尚未落地。engine 讀
+`encoding_depth > 0`；`withEncodingDetection` 收成 `loader.ts` 一個 helper，
+四個 host／flag 共用（至少 1、不降級）。config 範例、兩份 configuration 文件、
+CHANGELOG 已更新；`tests/config.test.ts` 新增遷移、衝突、depth 2、host 強制與
+範圍測試，其餘測試設定由 `encoding_detection` 改成 `encoding_depth`。全套
+2,279 tests 綠、`tsc` 乾淨。尚未做：doctor 回報有效 depth／標示 deprecated key
+（5.3）；巢狀解碼與開放 depth 2（5.6，需先做 4b 的巢狀解碼）。
 
 ### 步驟 6：明確不做
 

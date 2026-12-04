@@ -1,4 +1,4 @@
-import { loadConfig } from "../../config/loader.js";
+import { loadConfig, withEncodingDetection } from "../../config/loader.js";
 import type { GuardConfig } from "../../types.js";
 import { DEFAULT_PROXY_PORT, DEFAULT_UPSTREAM, startClaudeCodeProxy } from "./proxy.js";
 
@@ -22,11 +22,6 @@ export function parseClaudeCodeProxyArgs(args: readonly string[]): ClaudeCodePro
   return { port, upstream: valueOf("--upstream") ?? DEFAULT_UPSTREAM, configPath: valueOf("--config"), attachments };
 }
 
-// Same forced setting as the OpenCode plugin entry, so both hosts detect the
-// same encoded values.
-function withEncodingDetection(config: GuardConfig): GuardConfig {
-  return { ...config, settings: { ...config.settings, encoding_detection: true } };
-}
 
 export async function runClaudeCodeProxy(args: readonly string[]): Promise<number> {
   const parsed = parseClaudeCodeProxyArgs(args);

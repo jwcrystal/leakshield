@@ -874,7 +874,7 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
         ...(guardConfig.settings ?? {}),
         allowlist: [],
         env_files: [],
-        encoding_detection: false,
+        encoding_depth: 0,
         private_cidrs: [],
         rule_overrides: Object.fromEntries([...BUILTIN_RULE_IDS].map((id) => [id, false])),
       },

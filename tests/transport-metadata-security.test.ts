@@ -16,7 +16,7 @@ function config(url = false): GuardConfig {
     nda_keywords: [CANARY],
     private_domains: ["private.example.test"],
     custom_rules: [{ description: "synthetic custom secret", pattern: "CUSTOM_METADATA_VALUE" }],
-    settings: { encoding_detection: true, rule_overrides: { url } },
+    settings: { encoding_depth: 1, rule_overrides: { url } },
   });
 }
 

@@ -301,7 +301,7 @@ describe("scanText() — honorIgnoreDirectives 選項", () => {
   const text = "bob.canary@example-test.invalid // sg-ignore";
   const encodingConfig: GuardConfig = {
     ...defaultConfig,
-    settings: { ...defaultConfig.settings, encoding_detection: true },
+    settings: { ...defaultConfig.settings, encoding_depth: 1 },
   };
 
   it("預設行為不變：ignore 標記仍抑制 finding（CLI/Web 契約）", () => {
@@ -421,13 +421,13 @@ describe("scanText() — look-alike letters cannot hide encoded secrets (#46)", 
     const index = encoded.indexOf("a", 12);
     expect(index).toBeGreaterThan(0);
     const disguised = `${encoded.slice(0, index)}\u0430${encoded.slice(index + 1)}`;
-    const result = scanText(`api key: ${disguised}`, { ...defaultConfig, settings: { ...defaultConfig.settings, encoding_detection: true } });
+    const result = scanText(`api key: ${disguised}`, { ...defaultConfig, settings: { ...defaultConfig.settings, encoding_depth: 1 } });
     expect(result.safe).toBe(false);
   });
 });
 
 describe("scanText() — zero-width characters cannot hide encoded secrets", () => {
-  const encodingConfig: GuardConfig = { ...defaultConfig, settings: { ...defaultConfig.settings, encoding_detection: true } };
+  const encodingConfig: GuardConfig = { ...defaultConfig, settings: { ...defaultConfig.settings, encoding_depth: 1 } };
   const secret = "api key sk-Abcdef1234567890abcdef";
   const sprinkle = (text: string, every: number) => text.replace(new RegExp(`(.{${every}})`, "g"), "$1\u200B");
 

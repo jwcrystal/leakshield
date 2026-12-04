@@ -130,8 +130,11 @@ settings:
   show_line_numbers: true
   # Length of the masked preview shown for a finding.
   preview_length: 60
-  # Also decode Base64, URL and Hex text before scanning. Off by default.
-  encoding_detection: false
+  # Decode Base64, URL and Hex text before scanning: 0 off, 1 one layer.
+  # The deprecated `encoding_detection` boolean is still read (true -> 1) and
+  # conflicting values fail the load. The OpenCode plugin, pi and Claude Code
+  # always use at least 1.
+  encoding_depth: 0
 
   # Optional: .env files whose values must never reach a model. Paths are
   # relative to the project root. Values are only compared, never sent or logged.

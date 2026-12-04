@@ -88,7 +88,7 @@ describe("url-userinfo / db-connection — template placeholders are not credent
   });
 
   it("no longer refuses a template-literal type in transparent mode", () => {
-    const created = createPseudonymizer({ ...config, settings: { ...config.settings, encoding_detection: true } });
+    const created = createPseudonymizer({ ...config, settings: { ...config.settings, encoding_depth: 1 } });
     expect(created.ok).toBe(true);
     if (!created.ok) return;
     const text = "type Url = `mongodb://${string}:${string}@${string}:${number}/${string}`;";

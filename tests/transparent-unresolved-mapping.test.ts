@@ -42,7 +42,7 @@ const config: GuardConfig = {
     max_chars: 200000,
     show_line_numbers: true,
     preview_length: 60,
-    encoding_detection: false,
+    encoding_depth: 0,
   },
 };
 

@@ -1,6 +1,6 @@
 import type { Plugin as PluginNamespace } from "@opencode/plugin";
 import type { PluginModule } from "@opencode-ai/plugin";
-import { findConfigPath, loadConfigWithFingerprint, type LoadedGuardConfig } from "../../config/loader.js";
+import { findConfigPath, loadConfigWithFingerprint, withEncodingDetection, type LoadedGuardConfig } from "../../config/loader.js";
 import { createSessionKey } from "../../decision/deidentify.js";
 import { defaultStorePath } from "../../decision/mapping-key.js";
 import { EnvQueryService } from "./env-queries.js";
@@ -12,16 +12,6 @@ import type { GuardConfig } from "../../types.js";
 
 type V2Plugin = PluginNamespace.Plugin;
 type V2PluginContext = PluginNamespace.Context;
-
-function withEncodingDetection(config: GuardConfig): GuardConfig {
-  return {
-    ...config,
-    settings: {
-      ...config.settings,
-      encoding_detection: true,
-    },
-  };
-}
 
 /**
  * Builds the readonly env query service when the `envQueries` option is on.

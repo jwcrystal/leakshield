@@ -24,7 +24,7 @@ const baseConfig: GuardConfig = {
     max_chars: 200000,
     show_line_numbers: true,
     preview_length: 60,
-    encoding_detection: true,
+    encoding_depth: 1,
   },
 };
 
@@ -913,8 +913,8 @@ describe("issued-token epochs and interior overlaps (deterministic crypto)", () 
 describe("fail-closed content hazards", () => {
   it("masks encoded sensitive content regardless of the encoding flag (#48)", () => {
     const encoded = Buffer.from(KEY1).toString("base64");
-    const withEncoding = createPseudonymizer(configWith({ encoding_detection: true }));
-    const withoutEncoding = createPseudonymizer(configWith({ encoding_detection: false }));
+    const withEncoding = createPseudonymizer(configWith({ encoding_depth: 1 }));
+    const withoutEncoding = createPseudonymizer(configWith({ encoding_depth: 0 }));
     for (const created of [withEncoding, withoutEncoding]) {
       expect(created.ok).toBe(true);
       if (!created.ok) continue;

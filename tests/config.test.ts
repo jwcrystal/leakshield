@@ -11,6 +11,7 @@ import {
   loadConfig,
   loadConfigWithFingerprint,
   projectConfigPath,
+  withEncodingDetection,
 } from "../src/config/loader.js";
 
 // The ESM namespace of fs cannot be spied on directly; a transparent spread
@@ -330,7 +331,7 @@ describe("loadConfig() — zod 4 嚴格性", () => {
     max_operation_units: 16 * 1024 * 1024,
     show_line_numbers: true,
     preview_length: 60,
-    encoding_detection: false,
+    encoding_depth: 0,
     env_files: [],
     rule_overrides: {},
     private_cidrs: [],
@@ -346,6 +347,52 @@ describe("loadConfig() — zod 4 嚴格性", () => {
   it("settings: {} 時內層預設值仍然生效", () => {
     expect(GuardConfigSchema.parse({ settings: {} }).settings).toEqual(SETTINGS_DEFAULTS);
     expect(load("settings: {}\n").settings).toEqual(SETTINGS_DEFAULTS);
+  });
+
+  it("maps the deprecated encoding_detection boolean when depth is unset", () => {
+    expect(GuardConfigSchema.parse({ settings: { encoding_detection: true } }).settings.encoding_depth).toBe(1);
+    expect(GuardConfigSchema.parse({ settings: { encoding_detection: false } }).settings.encoding_depth).toBe(0);
+    expect(GuardConfigSchema.parse({}).settings.encoding_depth).toBe(0);
+    expect(load("settings:\n  encoding_detection: true\n").settings.encoding_depth).toBe(1);
+  });
+
+  it("keeps an explicit depth and drops the deprecated key", () => {
+    const parsed = GuardConfigSchema.parse({ settings: { encoding_depth: 1 } }).settings;
+    expect(parsed.encoding_depth).toBe(1);
+    expect("encoding_detection" in parsed).toBe(false);
+    expect(
+      GuardConfigSchema.parse({ settings: { encoding_detection: false, encoding_depth: 0 } }).settings.encoding_depth,
+    ).toBe(0);
+  });
+
+  it("rejects conflicting encoding inputs", () => {
+    for (const settings of [
+      { encoding_detection: true, encoding_depth: 0 },
+      { encoding_detection: false, encoding_depth: 1 },
+    ]) {
+      expect(GuardConfigSchema.safeParse({ settings }).success).toBe(false);
+    }
+  });
+
+  it("rejects depth 2 until nested decoding lands", () => {
+    const result = GuardConfigSchema.safeParse({ settings: { encoding_depth: 2 } });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues.some((issue) => issue.message.includes("nested decoding"))).toBe(true);
+    }
+  });
+
+  it("hosts force at least depth 1 without downgrading", () => {
+    const off = GuardConfigSchema.parse({ settings: { encoding_depth: 0 } });
+    expect(withEncodingDetection(off).settings.encoding_depth).toBe(1);
+    const on = GuardConfigSchema.parse({ settings: { encoding_depth: 1 } });
+    expect(withEncodingDetection(on).settings.encoding_depth).toBe(1);
+  });
+
+  it("accepts range-limited depth values and rejects others", () => {
+    expect(GuardConfigSchema.safeParse({ settings: { encoding_depth: 0 } }).success).toBe(true);
+    expect(GuardConfigSchema.safeParse({ settings: { encoding_depth: 3 } }).success).toBe(false);
+    expect(GuardConfigSchema.safeParse({ settings: { encoding_depth: 1.5 } }).success).toBe(false);
   });
 
   it("接受範圍內的自訂上限，超出範圍則載入失敗（fail-closed）", () => {

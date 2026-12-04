@@ -1198,6 +1198,36 @@ export function anchorDecodedFindings(
       );
     }
   }
+  // A decoded finding covered by a direct finding has no run of its own.
+  // Anchor it to that direct span so its severity stays in the decision.
+  const directSpans = scan.original.findings.flatMap((finding) => {
+    const start = finding.match_start;
+    const end = finding.match_end;
+    return typeof start === "number" && typeof end === "number" ? [{ start, end }] : [];
+  });
+  for (const result of scan.decoded) {
+    if (result.kind !== "URL" || result.source !== "raw") continue;
+    for (let index = 0; index < result.findings.length; index += 1) {
+      const finding = result.findings[index];
+      const span = result.findingSpans?.[index];
+      if (span === undefined || span === null) continue;
+      if (scan.runs.some((run) => run.start <= span.start && run.end >= span.end)) continue;
+      const cover = directSpans.find((direct) => direct.start <= span.start && direct.end >= span.end);
+      if (cover === undefined) continue;
+      const { line, col } = getLineCol(text, cover.start);
+      add(
+        {
+          ...finding,
+          line,
+          column: col,
+          match_start: cover.start,
+          match_end: cover.end,
+          match_text: text.slice(cover.start, cover.end),
+        },
+        findingIdentity(finding),
+      );
+    }
+  }
   return anchored;
 }
 

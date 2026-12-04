@@ -9,7 +9,8 @@
 
 import { describe, expect, it } from "vitest";
 import { createPseudonymizer } from "../src/decision/pseudonymization.js";
-import { scanTextWithDecoding } from "../src/scanner/engine.js";
+import { toDecisionResult } from "../src/decision/model.js";
+import { scanText, scanTextWithDecoding } from "../src/scanner/engine.js";
 import type { GuardConfig } from "../src/types.js";
 
 const config: GuardConfig = {
@@ -79,5 +80,23 @@ describe("decoded span covered by a direct finding", () => {
       ok: false,
       reason: "encoded_content",
     });
+  });
+
+  it("preserves a higher-severity decoded finding covered by a direct finding", () => {
+    // The decoded HIGH finding has no run of its own; anchoring it to the
+    // covering direct span keeps its severity in the scan decision.
+    const rules = [
+      { description: "low-prefix", pattern: "foo\\+bar", severity: "LOW" as const },
+      { description: "high-bar", pattern: "(?<=foo )bar", severity: "HIGH" as const },
+    ];
+    const scanConfig = { ...config, custom_rules: rules };
+    const text = "foo+bar %FF";
+
+    const scan = scanText(text, scanConfig);
+    expect(scan.findings.some((finding) => finding.severity === "HIGH")).toBe(true);
+
+    const decision = toDecisionResult(scan, text, scanConfig);
+    expect(decision.decision).toBe("CONFIRM");
+    expect(decision.recommendedAction).toBe("BLOCK");
   });
 });

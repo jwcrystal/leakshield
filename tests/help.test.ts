@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { HELP_TEXT, isHelpRequest } from "../src/help.js";
+import { HELP_TEXT, isHelpRequest, isVersionRequest } from "../src/help.js";
 
 describe("CLI help", () => {
   it("recognises --help and -h", () => {
@@ -8,11 +8,18 @@ describe("CLI help", () => {
     expect(isHelpRequest(["node", "cli.js", "--cli", "--text", "hello"])).toBe(false);
   });
 
+  it("recognises --version and -v", () => {
+    expect(isVersionRequest(["node", "cli.js", "--version"])).toBe(true);
+    expect(isVersionRequest(["node", "cli.js", "--cli", "-v"])).toBe(true);
+    expect(isVersionRequest(["node", "cli.js", "--cli", "--text", "hello"])).toBe(false);
+  });
+
   it("documents every flag the entry points parse", () => {
     const flags = [
       "--cli", "--web", "--port", "--doctor", "--forget", "--all", "--session", "--path",
       "--text", "--file", "--dir", "--ext", "--stdin", "--allow-outside",
       "--format", "--min-severity", "--enable-encoding-detection",
+      "--version", "-v",
       "--redact", "--out", "--dry-run",
       "--claude-code-proxy", "--upstream", "--config", "--attachments",
     ];

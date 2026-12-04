@@ -45,9 +45,16 @@ pi (the LeakShield extension runs inside pi; see docs/pi.md):
 Forget options:
   --path <file>                  Mapping store location (default: ~/.local/share/leakshield/SGP.db)
 
+Other:
+  --version, -v                  Show the LeakShield version
+
 Exit codes: 0 = safe, 1 = findings detected, 2 = file not found
 `;
 
 export function isHelpRequest(args: readonly string[]): boolean {
   return args.includes("--help") || args.includes("-h");
+}
+
+export function isVersionRequest(args: readonly string[]): boolean {
+  return args.includes("--version") || args.includes("-v");
 }

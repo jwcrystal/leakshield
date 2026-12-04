@@ -200,6 +200,19 @@ function tryDecodeBase64(encoded: string): DecodingResult | null {
 const PERCENT_RUNS = /(?:%[0-9A-Fa-f]{2})+/g;
 /** Non-global probe for "this source has at least one percent run". */
 const PERCENT_RUN = /%[0-9A-Fa-f]{2}/;
+/**
+ * Number of `%XX` escapes a UTF-8 lead byte expects. C0/C1 and F5-FF are
+ * invalid leads; continuation bytes are handled as single invalid escapes so
+ * they stay literal. decodeURIComponent still rejects overlongs, surrogates
+ * and invalid continuations.
+ */
+function utf8SequenceLength(byte: number): number | null {
+  if (byte <= 0x7f) return 1;
+  if (byte >= 0xc2 && byte <= 0xdf) return 2;
+  if (byte >= 0xe0 && byte <= 0xef) return 3;
+  if (byte >= 0xf0 && byte <= 0xf4) return 4;
+  return null;
+}
 /** A half-open [start, end) span of a source text. */
 export interface SourceSpan {
   start: number;
@@ -269,28 +282,45 @@ export function decodeSegments(text: string, opts: DecodeSegmentsOptions = {}): 
     }
   };
   const appendDecoded = (from: number, to: number): void => {
+    const appendPercentRun = (start: number, end: number): void => {
+      let cursor = start;
+      while (cursor < end) {
+        const byte = Number.parseInt(text.slice(cursor + 1, cursor + 3), 16);
+        const length = utf8SequenceLength(byte);
+        const chunkEnd = length === null ? cursor + 3 : cursor + length * 3;
+        // A bad byte or a truncated sequence leaves only its own escape
+        // literal; a valid escape after it still decodes. Keeping the whole
+        // run literal let a single "%FF" hide every other escape in the run.
+        if (length === null || chunkEnd > end) {
+          appendPlain(cursor, cursor + 3);
+          cursor += 3;
+          continue;
+        }
+        let run: string;
+        try {
+          run = decodeURIComponent(text.slice(cursor, chunkEnd));
+        } catch (error) {
+          if (!(error instanceof URIError)) throw error;
+          appendPlain(cursor, cursor + 3);
+          cursor += 3;
+          continue;
+        }
+        for (let index = 0; index < run.length; index += 1) {
+          decoded.push(run[index]);
+          unitStart.push(cursor);
+          unitEnd.push(chunkEnd);
+          unitHot.push(true);
+        }
+        changed = true;
+        cursor = chunkEnd;
+      }
+    };
     let cursor = from;
     for (const match of text.slice(from, to).matchAll(PERCENT_RUNS)) {
       const start = from + match.index;
       const end = start + match[0].length;
       appendPlain(cursor, start);
-      let run: string;
-      try {
-        run = decodeURIComponent(match[0]);
-      } catch (error) {
-        if (!(error instanceof URIError)) throw error;
-        // Malformed bytes stay literal; only this run is left undecoded.
-        appendPlain(start, end);
-        cursor = end;
-        continue;
-      }
-      for (let index = 0; index < run.length; index += 1) {
-        decoded.push(run[index]);
-        unitStart.push(start);
-        unitEnd.push(end);
-        unitHot.push(true);
-      }
-      changed = true;
+      appendPercentRun(start, end);
       cursor = end;
     }
     appendPlain(cursor, to);

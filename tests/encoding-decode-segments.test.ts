@@ -31,6 +31,33 @@ describe("decodeSegments", () => {
     expect(out.map.hot).toEqual([false, false, false, false, true]);
   });
 
+  it("keeps a bad escape literal without hiding the escapes around it", () => {
+    const leading = decodeSegments("%FF%41%42");
+    expect(leading.decoded).toBe("%FFAB");
+    expect(leading.changed).toBe(true);
+    expect(leading.map.hot).toEqual([false, false, false, true, true]);
+
+    const middle = decodeSegments("%41%FF%42");
+    expect(middle.decoded).toBe("A%FFB");
+    expect(middle.map.hot).toEqual([true, false, false, false, true]);
+
+    const continuation = decodeSegments("%C3%28");
+    expect(continuation.decoded).toBe("%C3(");
+    expect(continuation.map.hot).toEqual([false, false, false, true]);
+  });
+
+  it("decodes a truncated multi-byte sequence as literal escapes only", () => {
+    const truncated = decodeSegments("%E2%82");
+    expect(truncated.decoded).toBe("%E2%82");
+    expect(truncated.changed).toBe(false);
+    expect(truncated.map.hot).toEqual([false, false, false, false, false, false]);
+
+    const complete = decodeSegments("%E2%82%AC");
+    expect(complete.decoded).toBe("\u20ac");
+    expect(complete.map.start).toEqual([0]);
+    expect(complete.map.end).toEqual([9]);
+  });
+
   it("keeps retained spans verbatim and reports them in decoded coordinates", () => {
     const out = decodeSegments("%41T%42", { retain: [{ start: 3, end: 4 }] });
     expect(out.decoded).toBe("ATB");

@@ -1,7 +1,7 @@
 # Encoding detection 設計 review 與分階段實作計畫
 
 - 日期：2026-12-03
-- 狀態：review 完成；步驟 1-4、#177、步驟 5 已合併；5.6 巢狀解碼與 depth 2 已實作（PR 待開）；5.3 doctor 回報待做
+- 狀態：review 完成；步驟 1-4、#177、步驟 5、5.6 已合併；5.3 doctor 回報已實作（PR 待開）
 - 基線：LeakShield 0.5.9（`3927000`）
 - Reviewer：`zai-coding-plan/glm-5.4`（session `ses_dc5a8ca44ffeUI53YQ7yf2DCz0`）
 - 一致性 review：`zai-coding-plan/glm-5.4`（session `ses_dc5948725ffeACqEg7NxVODvCF`），已套用其修正
@@ -379,6 +379,21 @@ CHANGELOG 已更新；`tests/config.test.ts` 新增遷移、衝突、depth 2、h
 範圍測試，其餘測試設定由 `encoding_detection` 改成 `encoding_depth`。全套
 2,279 tests 綠、`tsc` 乾淨。尚未做：doctor 回報有效 depth／標示 deprecated key
 （5.3）；巢狀解碼與開放 depth 2 見 5.6。
+
+#### 5.3：doctor 回報有效 depth（已實作）
+
+實作結果（2026-12-04，PR 待開）：`config/loader.ts` 新增
+`encodingDepthSummary(config, configPath)` 與 `usesDeprecatedEncodingDetection`；
+前者回傳 host 套用「至少 1」後的有效 depth，後者重讀 YAML 只看
+`settings.encoding_detection` 是否仍存在（解析後 resolved config 已移除舊 key）。
+OpenCode（`encoding-depth`）、pi（`pi-encoding-depth`）、Claude Code
+（`claude-code-encoding-depth`）三個 doctor section 都回報
+`Encoding depth N (one layer|nested (two layers))`；舊 key 存在時轉 warn 並附
+`Rename settings.encoding_detection to settings.encoding_depth (true -> 1,
+false -> 0).`。pi 與 Claude Code 的 doctor deps 新增選用 `encodingDepth()`，
+讀不到或載入失敗時不產生該 check（不影響原有 verdict）。
+`tests/config.test.ts` 補 summary／舊 key 偵測；三個 doctor 測試各補 ok 與
+warn 案例。全套 2,298 tests 綠、`tsc` 乾淨。
 
 #### 5.6：巢狀解碼與開放 depth 2（已實作）
 

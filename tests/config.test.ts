@@ -374,12 +374,11 @@ describe("loadConfig() — zod 4 嚴格性", () => {
     }
   });
 
-  it("rejects depth 2 until nested decoding lands", () => {
+  it("accepts depth 2 for nested decoding", () => {
     const result = GuardConfigSchema.safeParse({ settings: { encoding_depth: 2 } });
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.issues.some((issue) => issue.message.includes("nested decoding"))).toBe(true);
-    }
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.settings.encoding_depth).toBe(2);
+    expect(load("settings:\n  encoding_depth: 2\n").settings.encoding_depth).toBe(2);
   });
 
   it("hosts force at least depth 1 without downgrading", () => {
@@ -387,6 +386,8 @@ describe("loadConfig() — zod 4 嚴格性", () => {
     expect(withEncodingDetection(off).settings.encoding_depth).toBe(1);
     const on = GuardConfigSchema.parse({ settings: { encoding_depth: 1 } });
     expect(withEncodingDetection(on).settings.encoding_depth).toBe(1);
+    const nested = GuardConfigSchema.parse({ settings: { encoding_depth: 2 } });
+    expect(withEncodingDetection(nested).settings.encoding_depth).toBe(2);
   });
 
   it("accepts range-limited depth values and rejects others", () => {

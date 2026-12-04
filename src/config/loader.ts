@@ -51,8 +51,8 @@ const CustomRuleSchema = z.object({
 
 type EncodingDepth = 0 | 1 | 2;
 /**
- * Resolve the deprecated boolean and the depth into one value. Depth 2 stays
- * rejected until nested decoding lands; the two inputs may not disagree.
+ * Resolve the deprecated boolean and the depth into one value. Depth 2 is one
+ * nested layer; the two inputs may not disagree.
  */
 function resolveEncodingDepth(settings: {
   encoding_detection?: boolean;
@@ -66,9 +66,6 @@ function resolveEncodingDepth(settings: {
     }
     if (legacy === false && explicit >= 1) {
       return { error: "encoding_detection: false conflicts with encoding_depth >= 1" };
-    }
-    if (explicit === 2) {
-      return { error: "encoding_depth: 2 is not available yet (nested decoding has not landed)" };
     }
     return { depth: explicit as EncodingDepth };
   }

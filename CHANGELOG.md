@@ -2,7 +2,7 @@
 
 All notable changes are listed here.
 
-## Unreleased
+## 0.5.12 — 2026-12-05
 
 ### Fixed
 

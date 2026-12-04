@@ -6,7 +6,7 @@ All notable changes are listed here.
 
 ### Added
 
-- `settings.encoding_depth: 2` decodes one more layer after a first successful decode, so a JWT or key behind Base64-of-Base64, percent-then-Base64 or hex-then-Base64 is detected and attributed to the outer run. Nested decodes share the existing decode budget (exceeding it fails closed), a nested scan that hits `max_chars` is treated as truncated, and a nested finding in a hidden zero-width/homoglyph occurrence fails closed instead of being missed. Depth 2 is opt-in; the OpenCode plugin, pi and Claude Code still use at least 1.
+- `settings.encoding_depth: 2` decodes one more layer after a first decode, so a JWT or key behind Base64-of-Base64, percent-then-Base64, hex-then-Base64 or plus-only form encoding is detected and attributed to the outer run. Nested decoding still runs when the first layer already has findings: a whole-source URL result only masks its own findings' spans, so a nested value elsewhere in the same decoded text must get its own run. Nested decodes share the existing decode budget (exceeding it fails closed), a nested scan that hits `max_chars` is treated as truncated, and a nested finding in a hidden zero-width/homoglyph occurrence fails closed instead of being missed. Depth 2 is opt-in; the OpenCode plugin, pi and Claude Code still use at least 1.
 
 ### Changed
 

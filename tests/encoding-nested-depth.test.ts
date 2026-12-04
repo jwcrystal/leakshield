@@ -1,11 +1,21 @@
 import { describe, it, expect } from "vitest";
 import { scanText } from "../src/scanner/engine.js";
 import { scanTextWithDecoding } from "../src/scanner/encoding.js";
+import { toDecisionResult } from "../src/decision/model.js";
+import { createPseudonymizer } from "../src/decision/pseudonymization.js";
 import type { GuardConfig } from "../src/types.js";
 
 const BASE64URL = (value: string): string => Buffer.from(value, "utf8").toString("base64url");
 const BASE64 = (value: string): string => Buffer.from(value, "utf8").toString("base64");
 const HEX = (value: string): string => Buffer.from(value, "utf8").toString("hex");
+const AWS_KEY = "AKIA" + "ABCDEFGHIJKLMNOP";
+
+/** Percent-encode every code unit so the decoded value keeps its exact form. */
+function percentEncode(value: string): string {
+  return [...value]
+    .map((char) => `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`)
+    .join("");
+}
 
 // fictional nested secret: a well-formed JWT with no real credentials
 const JWT = [
@@ -88,6 +98,40 @@ describe("nested decoding (encoding_depth: 2)", () => {
     // anchorDecodedFindings drops the offsets, so no redaction is attempted.
     const anchored = scanText(hidden, config(2));
     expect(anchored.safe).toBe(false);
+  });
+
+  it("masks a nested secret even when the first URL layer already has a finding", () => {
+    // First layer decodes to CONFIDENTIAL (a direct finding) followed by a
+    // Base64 AWS key. Masking only the first finding's span used to leave the
+    // whole encoded key in the decoded text.
+    const encodedKey = percentEncode(BASE64(AWS_KEY));
+    const text = `${percentEncode("CONFIDENTIAL")}!!${encodedKey}`;
+    const cfg = config(2);
+    const scan = scanText(text, cfg);
+    expect(scan.safe).toBe(false);
+    expect(scan.findings.some((finding) => finding.description.includes("AWS"))).toBe(true);
+    const decision = toDecisionResult(scan, text, cfg);
+    expect(decision.redactedContent).toBeDefined();
+    expect(decision.redactedContent).not.toContain(encodedKey);
+  });
+
+  it("decodes a plus-only nested form payload", () => {
+    const text = BASE64("project+alpha");
+    const keyword = (depth: 0 | 1 | 2): GuardConfig => ({
+      ...config(depth),
+      nda_keywords: ["project alpha"],
+    });
+    expect(scanText(text, keyword(1)).safe).toBe(true);
+    expect(scanText(text, keyword(2)).safe).toBe(false);
+
+    const created = createPseudonymizer(keyword(2));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const result = created.protectText("s", text);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.text).not.toContain("project+alpha");
+    expect(created.restoreText("s", result.text)).toEqual({ ok: true, text });
   });
 
   it("charges the nested decodes against the decode budget", () => {

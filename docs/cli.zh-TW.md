@@ -56,6 +56,7 @@ npm run scan -- --redact --dry-run --file .env
 
 | 選項 | 說明 |
 |------|------|
+| `--version`、`-v` | 顯示 LeakShield 版本後結束 |
 | `--format json` | 輸出 JSON（適合 CI/CD） |
 | `--min-severity high` | 只回報 HIGH（或 `medium` / `low`） |
 | `--allow-outside` | 允許掃描工作目錄以外的路徑（預設禁止） |

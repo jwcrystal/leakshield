@@ -2,6 +2,12 @@
 
 All notable changes are listed here.
 
+## Unreleased
+
+### Added
+
+- `leakshield --version` (and `-v`) prints the installed package version and exits.
+
 ## 0.5.10 — 2026-12-04
 
 ### Added

@@ -99,4 +99,23 @@ describe("decoded span covered by a direct finding", () => {
     expect(decision.decision).toBe("CONFIRM");
     expect(decision.recommendedAction).toBe("BLOCK");
   });
+
+  it("keeps decoded severity when a covering run does not retain the finding", () => {
+    // The LOW rule also matches the decoded view, so its run covers the HIGH
+    // finding's span without containing that finding. The HIGH evidence must
+    // still be anchored to the covering direct span.
+    const rules = [
+      { description: "low-prefix", pattern: "foo[+ ]bar", severity: "LOW" as const },
+      { description: "high-bar", pattern: "(?<=foo )bar", severity: "HIGH" as const },
+    ];
+    const scanConfig = { ...config, custom_rules: rules };
+    const text = "foo+bar %FF";
+
+    const scan = scanText(text, scanConfig);
+    expect(scan.findings.some((finding) => finding.severity === "HIGH")).toBe(true);
+
+    const decision = toDecisionResult(scan, text, scanConfig);
+    expect(decision.decision).toBe("CONFIRM");
+    expect(decision.recommendedAction).toBe("BLOCK");
+  });
 });

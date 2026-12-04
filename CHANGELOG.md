@@ -13,6 +13,10 @@ All notable changes are listed here.
 
 - Encoding detection is configured by `settings.encoding_depth` (`0` off, `1` decode one layer). `settings.encoding_detection` is still read as a deprecated alias (`true` → `1`, `false` → `0`) and is dropped from the resolved config; conflicting values fail the load. The OpenCode plugin, pi and Claude Code keep forcing at least depth 1.
 
+### Fixed
+
+- A direct finding that contains the decoded span no longer turns a request into `encoded_content` when URL decoding shifts the finding boundary (for example a `+` terminating a URL match) and the direct finding would mask that same raw range.
+
 ## 0.5.9 — 2026-12-03
 
 ### Changed

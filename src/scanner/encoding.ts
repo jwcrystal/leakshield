@@ -90,12 +90,22 @@ interface EncodedCandidate {
  * - Unpadded length not 4k+1, the one length Base64 cannot represent
  * - Reasonable character entropy
  * Decodability (including binary rejection) is decided by tryDecodeBase64.
+ *
+ * Nested text is itself Base64 output, so its character distribution is
+ * flatter than a first-layer candidate's. Depth 2 lowers the entropy floor;
+ * it stays well above a single repeated character so an "AAAA..." run is
+ * still rejected.
  */
 const BASE64_PATTERNS = [
   /[A-Za-z0-9+/]{16,}={0,2}/g,
   /[A-Za-z0-9_-]{16,}={0,2}/g,
 ];
-function detectBase64Matches(text: string): EncodedCandidate[] {
+const BASE64_ENTROPY_FLOOR = 0.3;
+const NESTED_BASE64_ENTROPY_FLOOR = 0.15;
+function base64EntropyFloor(config: GuardConfig): number {
+  return config.settings.encoding_depth >= 2 ? NESTED_BASE64_ENTROPY_FLOOR : BASE64_ENTROPY_FLOOR;
+}
+function detectBase64Matches(text: string, minEntropy = BASE64_ENTROPY_FLOOR): EncodedCandidate[] {
   const candidates: EncodedCandidate[] = [];
   const seen = new Set<string>();
 
@@ -112,7 +122,7 @@ function detectBase64Matches(text: string): EncodedCandidate[] {
       const entropy = uniqueChars / candidate.length;
 
       // Low entropy suggests it's not Base64 (e.g., "AAAAAAAAAA...")
-      if (entropy < 0.3) continue;
+      if (entropy < minEntropy) continue;
 
       // The alphabets overlap on plain alphanumerics; decode each run once.
       const key = `${match.index}:${candidate}`;
@@ -322,9 +332,13 @@ function hotExtent(map: DecodedUnitMap): SourceSpan {
 function spanInMap(map: DecodedUnitMap, finding: Finding): SourceSpan | null {
   const start = finding.match_start;
   const end = finding.match_end;
+  if (typeof start !== "number" || typeof end !== "number") return null;
+  return mapSourceSpan(map, { start, end });
+}
+/** Map a decoded-coordinate span back through `map`; null when it is inexact. */
+function mapSourceSpan(map: DecodedUnitMap, span: SourceSpan): SourceSpan | null {
+  const { start, end } = span;
   if (
-    typeof start !== "number" ||
-    typeof end !== "number" ||
     !Number.isInteger(start) ||
     !Number.isInteger(end) ||
     start < 0 ||
@@ -391,6 +405,127 @@ function tryDecodeHex(encoded: string): DecodingResult | null {
 // ─── Main Scanning with Decoding ───────────────────────────────────────────────────
 
 export type DecodedSource = "raw" | "stripped" | "folded";
+
+type DecodeKind = "Base64" | "URL" | "Hex";
+
+/** How many decode layers this config allows; depth 0 is handled by scanText. */
+function decodeDepth(config: GuardConfig): 1 | 2 {
+  return config.settings.encoding_depth >= 2 ? 2 : 1;
+}
+
+interface NestedFinding {
+  finding: Finding;
+  /** Span of the inner encoded material in the text passed to the decoder. */
+  span: SourceSpan | null;
+}
+
+interface NestedDecode {
+  findings: NestedFinding[];
+  wasTruncated: boolean;
+}
+
+/**
+ * Decode ONE more layer of an already decoded payload. Each nested finding
+ * carries the span of the inner encoded material, so a caller with an outer
+ * offset map can re-express it in source coordinates. Nested decoding is one
+ * layer by construction, so there is no recursion, and the inner scan is the
+ * raw scanner: it never re-enters scanText and can never redetect encodings on
+ * its own.
+ */
+function decodeNestedLayer(
+  text: string,
+  runScan: (kind: DecodeKind, decoded: string) => ScanResult | null,
+  exhausted: () => boolean,
+  minBase64Entropy = BASE64_ENTROPY_FLOOR,
+): NestedDecode {
+  const findings: NestedFinding[] = [];
+  let wasTruncated = false;
+  // A zero-width or folded character inside the inner run breaks candidate
+  // detection exactly as it does at the first layer, so inspect the same
+  // normalized views. Their spans map back to `text`; a span that cannot be
+  // mapped stays null, which the caller treats as unattributable.
+  const stripped = text.replace(ZERO_WIDTH_CHARS, "");
+  const folded = foldConfusables(stripped);
+  const sources = [...new Set([text, stripped, folded])];
+  let strippedIndex: number[] | null = null;
+  if (stripped !== text) {
+    const zeroWidthChar = new RegExp(ZERO_WIDTH_CHARS.source);
+    strippedIndex = [];
+    for (let index = 0; index < text.length; index += 1) {
+      if (zeroWidthChar.test(text[index])) continue;
+      strippedIndex.push(index);
+    }
+  }
+  const toTextSpan = (source: string, span: SourceSpan | null): SourceSpan | null => {
+    if (span === null) return null;
+    if (source === text || strippedIndex === null) return span;
+    const start = strippedIndex[span.start];
+    const last = strippedIndex[span.end - 1];
+    if (start === undefined || last === undefined) return null;
+    return { start, end: last + 1 };
+  };
+  const seen = new Set<string>();
+  const push = (finding: Finding, span: SourceSpan | null): void => {
+    const id = `${findingIdentity(finding)}\0${span?.start}:${span?.end}`;
+    if (seen.has(id)) return;
+    seen.add(id);
+    findings.push({ finding, span });
+  };
+
+  for (const source of sources) {
+    if (exhausted()) break;
+    const add = (
+      kind: DecodeKind,
+      decoded: DecodingResult,
+      minConfidence: number,
+      span: SourceSpan | null,
+      spanOf?: (finding: Finding) => SourceSpan | null,
+    ): void => {
+      if (decoded.confidence < minConfidence) return;
+      const result = runScan(kind, decoded.decoded);
+      if (result === null) return; // budget exhausted
+      if (result.was_truncated) wasTruncated = true;
+      if (result.safe) return;
+      for (const finding of result.findings) {
+        push(finding, toTextSpan(source, spanOf === undefined ? span : spanOf(finding)));
+      }
+    };
+    for (const candidate of detectBase64Matches(source, minBase64Entropy)) {
+      if (exhausted()) break;
+      const decoded = tryDecodeBase64(candidate.text);
+      if (decoded !== null) {
+        add("Base64", decoded, 0.6, { start: candidate.index, end: candidate.index + candidate.text.length });
+      }
+    }
+    const runUrl = (plusAsSpace: boolean): void => {
+      const segments = decodeSegments(source, { plusAsSpace });
+      if (!segments.changed) return;
+      const decoded: DecodingResult = {
+        decoded: segments.decoded,
+        encoding_type: "URL",
+        confidence: SENSITIVE_HINT.test(segments.decoded) ? 0.85 : 0.5,
+      };
+      // A whole-source URL decode has no candidate span: each finding's span is
+      // where its decoded material came from in the source view.
+      add("URL", decoded, 0.5, null, (finding) => spanInMap(segments.map, finding));
+    };
+    if (!exhausted() && (PERCENT_RUN.test(source) || source.includes("+"))) {
+      runUrl(true);
+      // "+" is ambiguous. Keep the literal reading too when both a percent run
+      // and "+" are present, so a value containing "+" is not lost to the
+      // form-decoding reading (the first-layer locator does the same).
+      if (!exhausted() && PERCENT_RUN.test(source) && source.includes("+")) runUrl(false);
+    }
+    for (const candidate of detectHexMatches(source)) {
+      if (exhausted()) break;
+      const decoded = tryDecodeHex(candidate.text);
+      if (decoded !== null) {
+        add("Hex", decoded, 0.5, { start: candidate.index, end: candidate.index + candidate.text.length });
+      }
+    }
+  }
+  return { findings, wasTruncated };
+}
 
 export interface DecodedScanResult extends ScanResult {
   /** Which representation of the input this decoded result came from. */
@@ -493,6 +628,8 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     exceeded: false,
     scans: new Map(),
   };
+  const depth = decodeDepth(config);
+  const base64Floor = base64EntropyFloor(config);
 
   for (const source of sources) {
     if (decodeState.exceeded) break;
@@ -501,38 +638,79 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     // Scan each distinct decoded payload once, even when it came from several
     // candidates; still record a hidden occurrence so attribution can refuse.
     const consider = (
-      kind: "Base64" | "URL" | "Hex",
+      kind: DecodeKind,
       decoded: DecodingResult,
       span: SourceSpan,
       minConfidence: number,
       map?: DecodedUnitMap,
     ): void => {
       if (decoded.confidence < minConfidence) return;
-      const decodedResult = scanDecoded(decodeState, kind, decoded.decoded, config, opts);
+      let decodedResult = scanDecoded(decodeState, kind, decoded.decoded, config, opts);
       if (decodedResult === null) return;
-      if (!decodedResult.safe) {
-        const encoding_detected: NonNullable<Finding["encoding_detected"]> = kind === "Base64"
-          ? { type: kind, confidence: decoded.confidence, encoded_length: span.end - span.start, decoded_length: decoded.decoded.length }
-          : { type: kind, confidence: decoded.confidence };
-        decodedResult.findings.forEach((f) => {
-          (f as any).encoding_detected = { ...encoding_detected };
+      let nestedTruncated = false;
+      let nestedFindings: Finding[] = [];
+      let nestedSpans: Array<SourceSpan | null> = [];
+      if (depth >= 2) {
+        const nested = decodeNestedLayer(
+          decoded.decoded,
+          (innerKind, payload) => scanDecoded(decodeState, innerKind, payload, config, opts),
+          () => decodeState.exceeded,
+          base64Floor,
+        );
+        nestedTruncated = nested.wasTruncated;
+        // Run even when the first layer already has findings: a whole-source
+        // URL result only masks the spans of its own findings, so a nested
+        // value elsewhere in the same decoded text would survive.
+        const mapped = nested.findings.map(({ finding, span: innerSpan }) => {
+          // Re-express each inner span through the outer offset map. A plain
+          // Base64/Hex candidate has no map: masking the whole outer candidate
+          // removes the nested value. A URL source needs the map, and a span
+          // it cannot place stays null so attribution fails closed.
+          const outSpan =
+            map === undefined ? span : innerSpan === null ? null : mapSourceSpan(map, innerSpan);
+          return { finding, span: outSpan };
         });
-        decodedResults.push({
-          ...decodedResult,
-          source: sourceKind,
-          candidateIndex: span.start,
-          candidateLength: span.end - span.start,
-          kind,
-          ...(map === undefined
-            ? {}
-            : { findingSpans: decodedResult.findings.map((finding) => spanInMap(map, finding)) }),
-        });
-        results.push(decodedResult);
-        encodingTypesFound.add(kind);
+        const { line, col } = getLineCol(text, span.start);
+        nestedFindings = mapped.map(({ finding, span: outSpan }) => ({
+          ...finding,
+          line,
+          column: col,
+          match_start: outSpan?.start,
+          match_end: outSpan?.end,
+        }));
+        nestedSpans = mapped.map((item) => item.span);
       }
+      const firstLayerFindings = decodedResult.findings;
+      const findings = [...firstLayerFindings, ...nestedFindings];
+      if (findings.length === 0) return;
+      decodedResult = { ...decodedResult, safe: false, findings };
+      const encoding_detected: NonNullable<Finding["encoding_detected"]> = kind === "Base64"
+        ? { type: kind, confidence: decoded.confidence, encoded_length: span.end - span.start, decoded_length: decoded.decoded.length }
+        : { type: kind, confidence: decoded.confidence };
+      decodedResult.findings.forEach((f) => {
+        (f as any).encoding_detected = { ...encoding_detected };
+      });
+      decodedResults.push({
+        ...decodedResult,
+        ...(nestedTruncated || decodedResult.was_truncated ? { was_truncated: true } : {}),
+        source: sourceKind,
+        candidateIndex: span.start,
+        candidateLength: span.end - span.start,
+        kind,
+        ...(map === undefined
+          ? {}
+          : {
+              findingSpans: [
+                ...firstLayerFindings.map((finding) => spanInMap(map, finding)),
+                ...nestedSpans,
+              ],
+            }),
+      });
+      results.push(decodedResult);
+      encodingTypesFound.add(kind);
     };
     // 2. Try Base64 decoding
-    for (const candidate of detectBase64Matches(source)) {
+    for (const candidate of detectBase64Matches(source, base64Floor)) {
       if (decodeState.exceeded) break;
       const hidden = isHiddenOccurrence(source, candidate);
       if (!hidden && !firstSighting("base64", candidate.text)) continue;
@@ -604,7 +782,11 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
   for (const source of hiddenSources) {
     if (decodeState.exceeded) break;
     const sourceKind: DecodedSource = source === stripped ? "stripped" : "folded";
-    const hidden = locateEncoded(source, config, opts, decodeState);
+    // No second layer for a hidden source: a nested finding there would need a
+    // nested hidden run, which this locator cannot map. The scan still reports
+    // the nested finding (attributed to the unnormalized source), so a hidden
+    // nested copy fails closed instead of disappearing.
+    const hidden = locateEncoded(source, config, opts, decodeState, false);
     evasion = evasion || hidden.evasion;
     for (const run of hidden.runs) {
       const span = mapToRaw(run.start, run.end - run.start);
@@ -989,9 +1171,16 @@ function locateEncoded(
   config: GuardConfig,
   opts?: ScanOptions,
   state?: DecodeState,
+  allowNested = true,
 ): { runs: EncodedRun[]; evasion: boolean } {
   const runs: EncodedRun[] = [];
   let evasion = false;
+  const depth = decodeDepth(config);
+  const base64Floor = base64EntropyFloor(config);
+  const runScan = (kind: DecodeKind, decoded: string): ScanResult | null =>
+    state === undefined
+      ? scanTextInternal(decoded, config, opts)
+      : scanDecoded(state, kind, decoded, config, opts);
 
   const locate = (
     candidates: EncodedCandidate[],
@@ -1003,31 +1192,42 @@ function locateEncoded(
       if (state?.exceeded) return;
       const decoded = decode(candidate.text);
       if (!decoded || decoded.confidence < minConfidence) continue;
-      const result = state === undefined
-        ? scanTextInternal(decoded.decoded, config, opts)
-        : scanDecoded(state, kind, decoded.decoded, config, opts);
+      const result = runScan(kind, decoded.decoded);
       if (result === null) return;
-      if (!result.safe) {
-        if (hasUnicodeEvasion(result.findings)) evasion = true;
-        const type = decoded.encoding_type as "Base64" | "Hex";
-        const encoding_detected: NonNullable<Finding["encoding_detected"]> = type === "Base64"
-          ? { type, confidence: decoded.confidence, encoded_length: candidate.text.length, decoded_length: decoded.decoded.length }
-          : { type, confidence: decoded.confidence };
-        runs.push({
-          start: candidate.index,
-          end: candidate.index + candidate.text.length,
-          severity: highestSeverity(result.findings),
-          decodedMatches: result.findings.flatMap((f) => (typeof f.match_text === "string" ? [f.match_text] : [])),
-          findings: result.findings.map((f) => ({ ...f, encoding_detected: { ...encoding_detected } })),
-        });
+      let findings = result.safe ? [] : result.findings;
+      if (allowNested && depth >= 2) {
+        // Same second layer the scanner applies, so the run covers the finding
+        // it reports. Run it even when the first layer already has findings: a
+        // URL outer only masks its own findings' spans, not the whole source.
+        const nested = decodeNestedLayer(
+          decoded.decoded,
+          runScan,
+          () => state?.exceeded === true,
+          base64Floor,
+        );
+        if (nested.wasTruncated) evasion = true;
+        findings = [...findings, ...nested.findings.map(({ finding }) => finding)];
       }
+      if (findings.length === 0) continue;
+      if (hasUnicodeEvasion(findings)) evasion = true;
+      const type = decoded.encoding_type as "Base64" | "Hex";
+      const encoding_detected: NonNullable<Finding["encoding_detected"]> = type === "Base64"
+        ? { type, confidence: decoded.confidence, encoded_length: candidate.text.length, decoded_length: decoded.decoded.length }
+        : { type, confidence: decoded.confidence };
+      runs.push({
+        start: candidate.index,
+        end: candidate.index + candidate.text.length,
+        severity: highestSeverity(findings),
+        decodedMatches: findings.flatMap((f) => (typeof f.match_text === "string" ? [f.match_text] : [])),
+        findings: findings.map((f) => ({ ...f, encoding_detected: { ...encoding_detected } })),
+      });
     }
   };
-  locate(detectBase64Matches(text), tryDecodeBase64, 0.6, "Base64");
+  locate(detectBase64Matches(text, base64Floor), tryDecodeBase64, 0.6, "Base64");
   locate(detectHexMatches(text), tryDecodeHex, 0.5, "Hex");
 
   const locateUrl = (plusAsSpace: boolean): boolean => {
-    const url = locateUrlRuns(text, config, plusAsSpace, opts, state);
+    const url = locateUrlRuns(text, config, plusAsSpace, opts, state, allowNested, base64Floor);
     runs.push(...url.runs);
     if (url.evasion) evasion = true;
     return url.budgetExceeded;
@@ -1045,6 +1245,8 @@ function locateUrlRuns(
   plusAsSpace: boolean,
   opts?: ScanOptions,
   state?: DecodeState,
+  allowNested = true,
+  minBase64Entropy = BASE64_ENTROPY_FLOOR,
 ): { runs: EncodedRun[]; evasion: boolean; budgetExceeded: boolean } {
   if (state?.exceeded) return { runs: [], evasion: false, budgetExceeded: true };
   const segments = decodeSegments(text, { plusAsSpace });
@@ -1054,36 +1256,70 @@ function locateUrlRuns(
   const unitEnd = segments.map.end;
   const unitHot = segments.map.hot;
 
-  const result = state === undefined
-    ? scanTextInternal(decodedText, config, opts)
-    : scanDecoded(state, "URL", decodedText, config, opts);
+  const runScan = (kind: DecodeKind, decoded: string): ScanResult | null =>
+    state === undefined
+      ? scanTextInternal(decoded, config, opts)
+      : scanDecoded(state, kind, decoded, config, opts);
+  const result = runScan("URL", decodedText);
   if (result === null) return { runs: [], evasion: false, budgetExceeded: true };
-  if (result.safe || result.was_truncated) return { runs: [], evasion: false, budgetExceeded: false };
+  if (result.was_truncated) return { runs: [], evasion: false, budgetExceeded: false };
 
   const runs: EncodedRun[] = [];
-  for (const finding of result.findings) {
-    const start = finding.match_start;
-    const end = finding.match_end;
-    const matched = finding.match_text;
-    if (
-      typeof start !== "number" || typeof end !== "number" || typeof matched !== "string" ||
-      !Number.isInteger(start) || !Number.isInteger(end) ||
-      start < 0 || start >= end || end > decodedText.length ||
-      decodedText.slice(start, end) !== matched
-    ) {
-      continue; // synthetic or clipped finding: not attributable
+  const confidence = SENSITIVE_HINT.test(decodedText) ? 0.85 : 0.5;
+  const encoding_detected = { type: "URL" as const, confidence };
+  let evasion = false;
+  if (!result.safe) {
+    for (const finding of result.findings) {
+      const start = finding.match_start;
+      const end = finding.match_end;
+      const matched = finding.match_text;
+      if (
+        typeof start !== "number" || typeof end !== "number" || typeof matched !== "string" ||
+        !Number.isInteger(start) || !Number.isInteger(end) ||
+        start < 0 || start >= end || end > decodedText.length ||
+        decodedText.slice(start, end) !== matched
+      ) {
+        continue; // synthetic or clipped finding: not attributable
+      }
+      let hot = false;
+      for (let i = start; i < end && !hot; i += 1) hot = unitHot[i];
+      if (!hot) continue;
+      runs.push({
+        start: unitStart[start],
+        end: unitEnd[end - 1],
+        severity: finding.severity,
+        decodedMatches: [matched],
+        findings: [{ ...finding, encoding_detected }],
+      });
     }
-    let hot = false;
-    for (let i = start; i < end && !hot; i += 1) hot = unitHot[i];
-    if (!hot) continue;
-    const encoding_detected = { type: "URL" as const, confidence: SENSITIVE_HINT.test(decodedText) ? 0.85 : 0.5 };
-    runs.push({
-      start: unitStart[start],
-      end: unitEnd[end - 1],
-      severity: finding.severity,
-      decodedMatches: [matched],
-      findings: [{ ...finding, encoding_detected }],
-    });
+    if (hasUnicodeEvasion(result.findings)) evasion = true;
   }
-  return { runs, evasion: hasUnicodeEvasion(result.findings), budgetExceeded: false };
+
+  if (allowNested && decodeDepth(config) >= 2) {
+    // Run even when the first layer already has findings: masking only those
+    // findings' spans would leave a nested value elsewhere in the decoded text.
+    const nested = decodeNestedLayer(
+      decodedText,
+      runScan,
+      () => state?.exceeded === true,
+      minBase64Entropy,
+    );
+    if (nested.wasTruncated) evasion = true;
+    // The inner encoded material is a span of decodedText; the outer map turns
+    // it into the source span that masks exactly that material.
+    for (const { finding, span } of nested.findings) {
+      if (span === null) continue; // not attributable: the scan fails closed
+      const sourceSpan = mapSourceSpan(segments.map, span);
+      if (sourceSpan === null) continue;
+      runs.push({
+        start: sourceSpan.start,
+        end: sourceSpan.end,
+        severity: finding.severity,
+        decodedMatches: typeof finding.match_text === "string" ? [finding.match_text] : [],
+        findings: [{ ...finding, encoding_detected }],
+      });
+    }
+    if (hasUnicodeEvasion(nested.findings.map(({ finding }) => finding))) evasion = true;
+  }
+  return { runs, evasion, budgetExceeded: false };
 }

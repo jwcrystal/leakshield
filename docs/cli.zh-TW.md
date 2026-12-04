@@ -83,6 +83,10 @@ npm run scan -- --enable-encoding-detection --file ./config.yaml --format json
 npm run scan -- --enable-encoding-detection --dir ./src --ext .ts .env
 ```
 
+CLI 旗標等同 `settings.encoding_depth: 1`。若要在設定檔設為
+`settings.encoding_depth: 2`，會再解該層的輸出一層（例如 Base64 套 Base64、
+percent 編碼的 Base64）；巢狀解碼量計入解碼預算，超額即 fail closed。
+
 **效能考量**
 
 編碼檢測會額外嘗試解碼並重新掃描內容，可能增加 10-30% 的掃描時間。建議：

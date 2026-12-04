@@ -1,7 +1,7 @@
 # Encoding detection 設計 review 與分階段實作計畫
 
 - 日期：2026-12-03
-- 狀態：review 完成；步驟 1-4 與 #177 已合併；步驟 5 設定遷移 PR 待開（5.3 doctor 回報與 5.6 巢狀 depth 2 待做）
+- 狀態：review 完成；步驟 1-4、#177、步驟 5 已合併；5.6 巢狀解碼與 depth 2 已實作（PR 待開）；5.3 doctor 回報待做
 - 基線：LeakShield 0.5.9（`3927000`）
 - Reviewer：`zai-coding-plan/glm-5.4`（session `ses_dc5a8ca44ffeUI53YQ7yf2DCz0`）
 - 一致性 review：`zai-coding-plan/glm-5.4`（session `ses_dc5948725ffeACqEg7NxVODvCF`），已套用其修正
@@ -378,7 +378,35 @@ occurrence 的 run；coverage 的子字串比對改成精確 set membership。
 CHANGELOG 已更新；`tests/config.test.ts` 新增遷移、衝突、depth 2、host 強制與
 範圍測試，其餘測試設定由 `encoding_detection` 改成 `encoding_depth`。全套
 2,279 tests 綠、`tsc` 乾淨。尚未做：doctor 回報有效 depth／標示 deprecated key
-（5.3）；巢狀解碼與開放 depth 2（5.6，需先做 4b 的巢狀解碼）。
+（5.3）；巢狀解碼與開放 depth 2 見 5.6。
+
+#### 5.6：巢狀解碼與開放 depth 2（已實作）
+
+實作結果（2026-12-04，PR 待開）：第一層解碼後（無論該層是否已有 finding），
+`decodeNestedLayer` 對同一份已解碼文字再跑一次 Base64／URL／Hex 偵測與
+`scanTextInternal`（內層絕不回到 `scanText`），最多兩層；plus-only 的 form
+編碼（只有 `+`、沒有 percent run）也會在內層解碼；percent run 與 `+` 同時
+出現時，`+` 的「空白」與「字面」兩種讀法都會掃。內層文字也會再看
+stripped／folded 兩種正規化視圖（零寬／同形字藏在內層 run 裡時仍可命中，
+span 用 index map 映回解碼文字，映不回就 null 讓 attribution fail closed）。第一層 findings 與巢狀
+findings 會合併，因為整段 URL 解碼只遮自己 finding 的 span，不能假設外層
+候選整個被遮掉。巢狀 finding 以
+「內層編碼素材在上一層文字中的 span」回傳，呼叫端再經外層 `decodeSegments`
+map 映回原文；Base64／Hex 外層直接遮整個候選，URL 外層則遮實際產生巢狀值的
+那一段。locator 用同一個常式產生 run，scan 與 mask 因此對得上。巢狀解碼共用
+`DecodeState` 預算與 payload 快取；內層掃描的 `was_truncated` 會傳到
+`DecodedScanResult`，`segmentDecodingHazard` 的截斷檢查因此涵蓋巢狀。hidden
+（零寬／同形字）來源的巢狀 finding 仍會回報，但 hidden locator 不做第二層，
+attribution 因此 fail closed，不會只遮可見副本。depth 2 的文字分佈較平，Base64
+候選的 entropy 下限在 depth 2 降到 0.15（第一層維持 0.3），避免
+Base64-of-Base64 被自己的字元分佈濾掉；`AAAA…` 這類單一字元仍被排除。
+schema 開放 `encoding_depth: 2`，host 的 `withEncodingDetection` 不降級。
+新增 `tests/encoding-nested-depth.test.ts`（Base64×2、percent→Base64、
+hex→Base64、三層不遞迴、hidden fail closed、預算、長識別字反例）；
+`tests/encoding-hidden-source.test.ts` 補 depth 2 的 mask／restore 與 hidden
+fail closed；`tests/config.test.ts` 的 depth 2 由拒絕改為接受。Codex 兩個 P1 的回歸
+（第一層已有 finding 時仍要巢狀、plus-only 巢狀、內層零寬／同形字、巢狀
+literal plus）也已補上。全套 2,294 tests 綠、`tsc` 乾淨。仍未做：5.3 doctor 回報有效 depth／deprecated key。
 
 ### 步驟 6：明確不做
 
@@ -404,7 +432,7 @@ depth key 未設 且 encoding_detection === true   -> depth = 1
 depth key 未設                                  -> depth = 0
 depth key 已設                                  -> 使用該值
 (true 且 depth 明確為 0) 或 (false 且 depth >= 1) -> load 失敗
-depth === 2（步驟 5.6 開放前）                -> load 失敗
+depth === 2                                   -> 巢狀解碼（步驟 5.6）
 # 解析後以 transform 補上必填的 encoding_depth
 ```
 

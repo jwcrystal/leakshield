@@ -4,9 +4,13 @@ All notable changes are listed here.
 
 ## Unreleased
 
+### Added
+
+- `settings.encoding_depth: 2` decodes one more layer after a first decode, so a JWT or key behind Base64-of-Base64, percent-then-Base64, hex-then-Base64 or plus-only form encoding is detected and attributed to the outer run. Nested decoding still runs when the first layer already has findings: a whole-source URL result only masks its own findings' spans, so a nested value elsewhere in the same decoded text must get its own run. Inner payloads are inspected with the same zero-width/homoglyph normalization as the first layer, with spans mapped back to the decoded text, and both readings of "+" (form space and literal) are decoded when a percent run is also present. Nested decodes share the existing decode budget (exceeding it fails closed), a nested scan that hits `max_chars` is treated as truncated, and a nested finding in a hidden zero-width/homoglyph occurrence fails closed instead of being missed. Depth 2 is opt-in; the OpenCode plugin, pi and Claude Code still use at least 1.
+
 ### Changed
 
-- Encoding detection is configured by `settings.encoding_depth` (`0` off, `1` decode one layer). `settings.encoding_detection` is still read as a deprecated alias (`true` → `1`, `false` → `0`) and is dropped from the resolved config; conflicting values fail the load. `encoding_depth: 2` is rejected until nested decoding lands. The OpenCode plugin, pi and Claude Code keep forcing at least depth 1.
+- Encoding detection is configured by `settings.encoding_depth` (`0` off, `1` decode one layer). `settings.encoding_detection` is still read as a deprecated alias (`true` → `1`, `false` → `0`) and is dropped from the resolved config; conflicting values fail the load. The OpenCode plugin, pi and Claude Code keep forcing at least depth 1.
 
 ## 0.5.9 — 2026-12-03
 

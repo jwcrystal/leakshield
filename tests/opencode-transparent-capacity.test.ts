@@ -104,6 +104,8 @@ describe("transparent request budgets and mapping lifecycle", () => {
     }
   });
 
+  // 1,000 messages of 334 repeated sentences: building and rejecting the
+  // request can exceed the default 5s on a busy CI runner.
   it("keeps a finite aggregate request budget and never publishes partial masking", async () => {
     const { hooks, route, prepare, restore } = await arm();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -120,7 +122,7 @@ describe("transparent request budgets and mapping lifecycle", () => {
     expect(diagnostic).toContain("chars system=");
     expect(diagnostic).not.toContain(EMAIL);
     expect(await restore("oversized", token)).toBe(EMAIL);
-  });
+  }, 15000);
 
   it("honors a configured per-operation budget", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

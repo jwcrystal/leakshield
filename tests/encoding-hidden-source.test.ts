@@ -190,3 +190,34 @@ describe("whole-source URL decoding", () => {
     expect(created.restoreText("s", result.text)).toEqual({ ok: true, text });
   });
 });
+
+describe("nested decoding (encoding_depth: 2)", () => {
+  const nestedConfig: GuardConfig = { ...config, settings: { ...config.settings, encoding_depth: 2 } };
+
+  it("masks and restores a secret behind two Base64 layers", () => {
+    const encoded = base64(base64(AWS_KEY));
+    const created = pseudonymizer(nestedConfig);
+    const result = created.protectText("s", encoded);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.text).not.toContain(encoded);
+    expect(created.restoreText("s", result.text)).toEqual({ ok: true, text: encoded });
+  });
+
+  it("masks a secret behind percent-then-Base64", () => {
+    const encoded = percentEncode(base64(AWS_KEY));
+    const created = pseudonymizer(nestedConfig);
+    const result = created.protectText("s", encoded);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.text).not.toContain(encoded);
+    expect(created.restoreText("s", result.text)).toEqual({ ok: true, text: encoded });
+  });
+
+  it("fails closed on a hidden nested occurrence", () => {
+    const encoded = base64(base64(AWS_KEY));
+    const hidden = encoded.slice(0, 8) + ZERO_WIDTH + encoded.slice(8);
+    const result = pseudonymizer(nestedConfig).protectText("s", hidden);
+    expect(result.ok).toBe(false);
+  });
+});

@@ -50,8 +50,8 @@ export interface GuardConfig {
     show_line_numbers: boolean;
     preview_length: number;
     /**
-     * Encode decode depth: 0 off, 1 one layer. Depth 2 (nested) is reserved
-     * and rejected at load until nested decoding lands.
+     * Encode decode depth: 0 off, 1 decode one layer, 2 also decode the
+     * output of that layer (nested).
      */
     encoding_depth: 0 | 1 | 2;
     env_files?: string[];

@@ -39,6 +39,19 @@ const SSH_USER = /^[A-Za-z0-9._-]+$/;
 /** First character of an scp path. Excludes whitespace, quotes and brackets. */
 const PATH_START = /[A-Za-z0-9._~\-/]/;
 
+/**
+ * An issued placeholder can open an scp path once the first path character was
+ * masked (`git@host:[SGP2:NDA_KEYWORD-…]/repo`). Recognising it as a path keeps
+ * the remote's `user@host` classified as a transport when the masked output is
+ * rescanned, instead of turning it into a newly reported email. Shape only: the
+ * scp branch already exempts any `user@host:path`, so this adds no wider
+ * exemption; knowing which placeholders are registered is not needed for that.
+ * Longest issued token is well under this bound.
+ */
+const PLACEHOLDER_PATH_START =
+  /^\[SGP(?:1:[0-9a-f]{32}-\d{8,12}|2:[A-Z][A-Z_]{0,31}-[a-z]{4}-[a-z]{4}-[a-z]{4})\]/;
+const PLACEHOLDER_LOOKAHEAD = 64;
+
 /** `host:2222` is a port, not an scp path; the lookahead covers `)` or EOL. */
 const PORT_AFTER_COLON = /^\d{1,5}(?![A-Za-z0-9])/;
 
@@ -146,5 +159,8 @@ export function classifyTransportSpan(
   const after = text.slice(index + length + 1, index + length + 8);
   if (PORT_AFTER_COLON.test(after)) return null;
   const first = after[0];
-  return first !== undefined && PATH_START.test(first) ? "ssh-authority" : null;
+  if (first === undefined) return null;
+  if (PATH_START.test(first)) return "ssh-authority";
+  const pathStart = text.slice(index + length + 1, index + length + 1 + PLACEHOLDER_LOOKAHEAD);
+  return PLACEHOLDER_PATH_START.test(pathStart) ? "ssh-authority" : null;
 }

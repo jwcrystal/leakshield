@@ -8,6 +8,10 @@ All notable changes are listed here.
 
 - `leakshield --version` (and `-v`) prints the installed package version and exits.
 
+### Fixed
+
+- Masking the first character of an scp-style Git remote path (for example an NDA term in `git@host:term/repo.git`) no longer refuses the request with `residual_sensitive_content`. The masked path starts with an issued placeholder, which the transport classifier now recognises as a path start, so `user@host` keeps being treated as a Git remote instead of a newly reported email.
+
 ## 0.5.10 — 2026-12-04
 
 ### Added

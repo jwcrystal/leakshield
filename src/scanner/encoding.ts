@@ -82,54 +82,75 @@ interface EncodedCandidate {
 // ─── Base64 Detection & Decoding ─────────────────────────────────────────────────
 
 /**
- * Detects potential Base64 encoded strings.
- * Looks for:
- * - Length >= 32 characters
- * - Only contains Base64 alphabet (A-Za-z0-9+/=)
- * - Proper padding (0-2 '=' chars at end)
- * - Even length when padded
+ * Detects potential Base64 encoded strings, standard or URL-safe, padded or
+ * unpadded. Each alphabet gets its own pass, like gitleaks' Std/RawURL codecs:
+ * a single combined alphabet would let '-' or '_' in ordinary text join a
+ * neighbouring Base64 run into one binary candidate and hide both.
+ * - Length >= 16 characters, optional 0-2 '=' at the end
+ * - Unpadded length not 4k+1, the one length Base64 cannot represent
+ * - Reasonable character entropy
+ * Decodability (including binary rejection) is decided by tryDecodeBase64.
  */
+const BASE64_PATTERNS = [
+  /[A-Za-z0-9+/]{16,}={0,2}/g,
+  /[A-Za-z0-9_-]{16,}={0,2}/g,
+];
 function detectBase64Matches(text: string): EncodedCandidate[] {
   const candidates: EncodedCandidate[] = [];
+  const seen = new Set<string>();
 
-  // Pattern for Base64 strings (16+ chars, lowered threshold for security)
-  const base64Pattern = /[A-Za-z0-9+/]{16,}={0,2}/g;
-  const matches = text.matchAll(base64Pattern);
+  for (const base64Pattern of BASE64_PATTERNS) {
+    for (const match of text.matchAll(base64Pattern)) {
+      const candidate = match[0];
+      const unpaddedLength = candidate.length - (candidate.match(/=+$/)?.[0].length ?? 0);
 
-  for (const match of matches) {
-    const candidate = match[0];
+      // 4k+1 cannot be Base64; 4k+2 and 4k+3 decode once padding is restored.
+      if (unpaddedLength % 4 === 1) continue;
 
-    // Skip if it's clearly not Base64
-    if (candidate.length % 4 !== 0 && !candidate.endsWith('=')) {
-      continue;
+      // Check if it's likely Base64 (has reasonable entropy)
+      const uniqueChars = new Set(candidate).size;
+      const entropy = uniqueChars / candidate.length;
+
+      // Low entropy suggests it's not Base64 (e.g., "AAAAAAAAAA...")
+      if (entropy < 0.3) continue;
+
+      // The alphabets overlap on plain alphanumerics; decode each run once.
+      const key = `${match.index}:${candidate}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      candidates.push({ text: candidate, index: match.index });
     }
-
-    // Check padding validity
-    const padCount = (candidate.match(/=/g) || []).length;
-    if (padCount > 2) continue;
-
-    // Check if it's likely Base64 (has reasonable entropy)
-    const uniqueChars = new Set(candidate).size;
-    const entropy = uniqueChars / candidate.length;
-
-    // Low entropy suggests it's not Base64 (e.g., "AAAAAAAAAA...")
-    if (entropy < 0.3) continue;
-
-    candidates.push({ text: candidate, index: match.index });
   }
 
   return candidates;
 }
+/**
+ * Rejects decoded binary. An encoded secret decodes to text; a UUID, git hash
+ * or kebab-case identifier that happens to fit the alphabet decodes to invalid
+ * UTF-8 or control bytes. Without this, adding '-' and '_' to the candidate
+ * alphabet would turn ordinary identifiers into decode work.
+ */
+function looksLikeDecodedText(decoded: string): boolean {
+  if (decoded.includes("\uFFFD")) return false;
+  for (const char of decoded) {
+    const code = char.codePointAt(0)!;
+    if (code === 9 || code === 10 || code === 13) continue;
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  return true;
+}
 
 
 /**
- * Attempts to decode a Base64 string and validate the result.
- * Returns null if decoding fails or result doesn't look like text.
+ * Attempts to decode a Base64 or base64url string and validate the result.
+ * Returns null if decoding fails or the result is not text.
  */
 function tryDecodeBase64(encoded: string): DecodingResult | null {
   try {
-    // Add padding if missing
-    const padded = encoded.padEnd(Math.ceil(encoded.length / 4) * 4, '=');
+    // Both alphabets decode the same way; restore standard padding first.
+    const normalized = encoded.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
 
     const decoded = Buffer.from(padded, 'base64').toString('utf-8');
 
@@ -138,6 +159,18 @@ function tryDecodeBase64(encoded: string): DecodingResult | null {
 
     // Check if it looks like text (contains letters)
     if (!/[a-zA-Z]{2,}/.test(decoded)) return null;
+
+    // Canonical Base64 keeps its historical decode (binary included), which
+    // can carry text after a binary prefix: 4k standard values are canonical
+    // without padding, so padding alone cannot select the new forms. Only the
+    // forms this PR adds -- url-safe, or an unpadded 4k+2/4k+3 length -- must
+    // decode to text, so an identifier that fits the alphabet stays out.
+    const unpaddedLength = encoded.length - (encoded.match(/=+$/)?.[0].length ?? 0);
+    const extended =
+      encoded.includes("-") ||
+      encoded.includes("_") ||
+      (!encoded.includes("=") && unpaddedLength % 4 !== 0);
+    if (extended && !looksLikeDecodedText(decoded)) return null;
 
     // Check for common sensitive patterns in decoded text
     const hasSensitivePattern = SENSITIVE_HINT.test(decoded);

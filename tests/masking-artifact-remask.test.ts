@@ -119,6 +119,28 @@ describe("masking-induced findings at the model boundary", () => {
     expect(JSON.stringify(result.value)).not.toContain("ZVerySensitiveTail");
   });
 
+  it("fails closed when a later JSON string discovers a value only another retry could apply", () => {
+    const created = createPseudonymizer(
+      configWith([
+        { description: "prefix q", pattern: "xQ", severity: "HIGH" },
+        { description: "after token q", pattern: "(?<=\\] )QZVerySensitiveTail", severity: "HIGH" },
+        { description: "prefix r", pattern: "xR", severity: "HIGH" },
+        { description: "after token r", pattern: "(?<=\\])RZOtherSensitiveTail", severity: "HIGH" },
+      ]),
+    );
+    if (!created.ok) throw new Error("factory failed");
+
+    const result = created.protectJsonForModel("s", [
+      "xRZOtherSensitiveTail",
+      "QZVerySensitiveTailRZOtherSensitiveTail",
+      "Wistron QZVerySensitiveTail",
+    ]);
+
+    // The second discovery happens only on the retry, after the first string
+    // was built; accepting would leave `ZOtherSensitiveTail` visible.
+    expect(result).toMatchObject({ ok: false, reason: "residual_sensitive_content" });
+  });
+
   it("splits a substitution-created finding around an intact token", () => {
     const created = createPseudonymizer(
       configWith([

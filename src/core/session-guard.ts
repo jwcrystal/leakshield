@@ -35,6 +35,7 @@ import {
   isWgetExecuteCommand,
   TOKEN_SCAN,
   NEAR_MISS_V2_HEAD,
+  HAS_V2_HEAD,
   NEAR_MISS_V2_SEGMENT_LETTERS,
   NEAR_MISS_V2_CATEGORIES,
   collectNearMissLetters,
@@ -1126,7 +1127,7 @@ export function createGuardCore(
    * and tokens unknown to the session never qualify.
    */
   const textHasNearMiss = (sessionID: string, text: string): boolean => {
-    if (!/sgp2/i.test(text)) return false;
+    if (!HAS_V2_HEAD.test(text)) return false;
     const rest = text.replace(TOKEN_SCAN, " ");
     for (const head of rest.matchAll(NEAR_MISS_V2_HEAD)) {
       const letters = collectNearMissLetters(rest, head.index + head[0].length);

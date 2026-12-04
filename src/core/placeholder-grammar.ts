@@ -41,14 +41,26 @@ export const NEEDLE_V2_HEAD = PSEUDONYM_TOKEN_PREFIX_V2.slice(1, -1);
 /** Near-miss head: the v2 name anywhere, not preceded by an alphanumeric. */
 export const NEAR_MISS_V2_HEAD = new RegExp(`(?<![A-Za-z0-9])${NEEDLE_V2_HEAD}`, "gi");
 
+/** Cheap case-insensitive prefilter: does the text mention the v2 head at all? */
+export const HAS_V2_HEAD = new RegExp(NEEDLE_V2_HEAD, "i");
+
 /** Every version's prefix. V1 is first for compatibility with older callers. */
 export const PSEUDONYM_TOKEN_PREFIXES: readonly string[] = [
   PSEUDONYM_TOKEN_PREFIX,
   PSEUDONYM_TOKEN_PREFIX_V2,
 ];
 
-const V1_BODY = String.raw`\[SGP1:[0-9a-f]{32}-\d{8,12}\]`;
-const V2_BODY = String.raw`\[SGP2:[A-Z][A-Z_]{0,31}-[a-z]{4}-[a-z]{4}-[a-z]{4}\]`;
+const EPOCH_HEX = `[0-9a-f]{${TOKEN_EPOCH_HEX_CHARS}}`;
+const CATEGORY_LABEL = String.raw`[A-Z][A-Z_]{0,31}`;
+const PAYLOAD_SEGMENT = `[a-z]{${TOKEN_PAYLOAD_SEGMENT_CHARS}}`;
+const V1_BODY = `\\[SGP1:${EPOCH_HEX}-\\d{8,12}\\]`;
+const V2_BODY = `\\[SGP2:${CATEGORY_LABEL}-${PAYLOAD_SEGMENT}-${PAYLOAD_SEGMENT}-${PAYLOAD_SEGMENT}\\]`;
+
+/** A v1 epoch, whole (seed intake). */
+export const EPOCH_HEX_SHAPE = new RegExp(`^${EPOCH_HEX}$`);
+
+/** A v2 category label, whole (mint path). */
+export const CATEGORY_LABEL_SHAPE = new RegExp(`^${CATEGORY_LABEL}$`);
 
 /** Sticky shapes, for matching one token at a known position. */
 export const TOKEN_SHAPE_V1 = new RegExp(V1_BODY, "y");

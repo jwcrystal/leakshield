@@ -58,6 +58,8 @@ import {
   TOKEN_PAYLOAD_SEGMENT_CHARS,
   TOKEN_PAYLOAD_SEGMENTS,
   canonicalSgp2,
+  CATEGORY_LABEL_SHAPE,
+  EPOCH_HEX_SHAPE,
 } from "../core/placeholder-grammar.js";
 
 // ─── Public result types ─────────────────────────────────────────────────────
@@ -377,6 +379,12 @@ interface Transaction {
    * so the walk retries with the value seeded, exactly like a crossing token.
    */
   remaskDetected: boolean;
+  /**
+   * Values first discovered by an output rescan in this pass. A later pass
+   * cannot apply them to strings it has already built; if one appears in the
+   * final pass without having been seeded, the walk refuses.
+   */
+  remaskValues: Set<string>;
 }
 
 // ─── Token occurrence scanning ───────────────────────────────────────────────
@@ -1217,6 +1225,7 @@ function protectStringTx(
         tx.detectedValues.set(span.value, { type: span.type, severity: span.severity });
       }
       tx.detectedOriginals.add(span.value);
+      tx.remaskValues.add(span.value);
     }
     tx.valuesSearch = searchOver(tx.valuesSearch, tx.detectedValues.keys(), tx.detectedValues.size);
 
@@ -1248,9 +1257,6 @@ function protectStringTx(
 
 /** Severity rank for category selection when overlapping findings merge. */
 const SEVERITY_RANK: Record<Finding["severity"], number> = { HIGH: 3, MEDIUM: 2, LOW: 1 };
-
-/** Category labels must fit the v2 token grammar (FindingType values do). */
-const CATEGORY_LABEL_SHAPE = /^[A-Z][A-Z_]{0,31}$/;
 
 function categoryLabelOf(category: FindingType): string | undefined {
   return CATEGORY_LABEL_SHAPE.test(category) ? category : undefined;
@@ -1600,6 +1606,7 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
     outputStrings: [],
     crossTokenDetected: false,
     remaskDetected: false,
+    remaskValues: new Set<string>(),
   });
 
   const isTextSafe = (text: string, scope?: "transport"): boolean => {
@@ -1726,6 +1733,13 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
           seed = tx.detectedValues;
           continue;
         }
+        // A value first discovered by a rescan in this final pass could not
+        // reach strings already built, and an earlier duplicate may have lost
+        // its spelling to a substitution. Refuse instead of accepting a partial
+        // tail; there is no further retry to spend.
+        for (const value of tx.remaskValues) {
+          if (seed?.has(value) !== true) return fail("residual_sensitive_content");
+        }
         let residual = false;
         for (const outputString of tx.outputStrings) {
           const tokenSpans = scanOwnedTokenSpans(
@@ -1776,7 +1790,7 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
     if (!isValidSessionId(sessionId)) return fail("invalid_session");
     try {
       if (registry.sessions.has(sessionId)) return fail("invalid_session");
-      if (typeof seed.epoch !== "string" || !/^[0-9a-f]{32}$/.test(seed.epoch)) {
+      if (typeof seed.epoch !== "string" || !EPOCH_HEX_SHAPE.test(seed.epoch)) {
         return fail("invalid_input");
       }
       if (!Array.isArray(seed.entries) || seed.entries.length === 0) return fail("invalid_input");

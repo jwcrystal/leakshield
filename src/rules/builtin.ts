@@ -1,5 +1,6 @@
 import type { Rule } from "../types.js";
 import { containsAddressInRun, ipv4Windows, parseCidrList } from "../scanner/cidr.js";
+import { ISSUED_PLACEHOLDER_WHOLE } from "../core/placeholder-grammar.js";
 import { ISO_3166_ALPHA2 } from "./iso3166.js";
 
 /** Networks used when a rule is evaluated without a loaded config. */
@@ -207,8 +208,7 @@ function assignedValue(match: string): string {
  * ambiguous (a shell word can continue after the closing quote), so it stays
  * a finding; the core splits it at the placeholder boundary and masks the
  * surrounding parts instead of passing a hidden suffix. */
-const ISSUED_PLACEHOLDER_VALUE =
-  /^\[SGP(?:1:[0-9a-f]{32}-\d{8,12}|2:[A-Z][A-Z_]{0,31}-[a-z]{4}-[a-z]{4}-[a-z]{4})\]$/;
+const ISSUED_PLACEHOLDER_VALUE = ISSUED_PLACEHOLDER_WHOLE;
 
 function isIssuedPlaceholderValue(match: string, text: string, index: number): boolean {
   // The unquoted value branch swallows a trailing `;` (`\S` includes it); in a
@@ -480,7 +480,7 @@ export const BUILTIN_RULES: Rule[] = [
     // those spans; private domains, path keywords and URL credentials keep
     // their own findings.
     validate: (match, context) =>
-      classifyTransportSpan(context.text, context.index, match.length) === null,
+      classifyTransportSpan(context.text, context.index, match.length, context.tokens) === null,
   },
   {
     id: "phone-tw",

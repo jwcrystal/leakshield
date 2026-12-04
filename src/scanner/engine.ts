@@ -1,4 +1,4 @@
-import type { GuardConfig, Finding, ScanResult, RedactResult, Rule } from "../types.js";
+import type { GuardConfig, Finding, ScanResult, RedactResult, Rule, Utf16Span } from "../types.js";
 import { BUILTIN_RULES } from "../rules/builtin.js";
 import { buildDynamicRules } from "../rules/dynamic.js";
 import { allowSet, isAllowlisted, noteAllowlistSuppression } from "./allowlist.js";
@@ -123,6 +123,15 @@ export interface ScanOptions {
    * The CLI/Web transports keep the default (true), which is their contract.
    */
   honorIgnoreDirectives?: boolean;
+  /**
+   * Issued-placeholder spans this session owns, in THIS text's coordinates.
+   *
+   * Only the representation that produced the spans may supply them: a direct
+   * scan of the full text, or a decoded view whose retained-token ranges were
+   * mapped. A transformed copy, an isolated segment, or a nested payload has
+   * no ownership and must pass nothing — a token shape there is just bytes.
+   */
+  tokenSpans?: readonly Utf16Span[];
 }
 
 function honorDirectives(opts?: ScanOptions): boolean {
@@ -145,6 +154,7 @@ function collectRuleFindings(
   rules: ReturnType<typeof getRules>,
   config: GuardConfig,
   ignoredLines: Set<number>,
+  tokenSpans: readonly Utf16Span[] = [],
 ): Finding[] {
   const lineStarts = createLineIndex(text);
   const findings: Finding[] = [];
@@ -161,7 +171,7 @@ function collectRuleFindings(
       const offset = rule.skipPrefix ?? 0;
       const matchedText = match[0].slice(offset);
       const start = match.index + offset;
-      if (rule.validate !== undefined && !rule.validate(matchedText, { text, index: start })) continue;
+      if (rule.validate !== undefined && !rule.validate(matchedText, { text, index: start, tokens: tokenSpans })) continue;
       const end = match.index + match[0].length;
 
       const { line, col } = lineColAt(lineStarts, start);
@@ -302,7 +312,7 @@ function scanTextInternal(text: string, config: GuardConfig, opts?: ScanOptions)
 
   // Step 2: Regular pattern scanning on the original text
   // We scan the original text, not normalized, to preserve accurate offsets
-  const ruleFindings = collectRuleFindings(truncated, allRules, config, ignoredLines);
+  const ruleFindings = collectRuleFindings(truncated, allRules, config, ignoredLines, opts?.tokenSpans);
 
   // Step 3: Flag suspicious Unicode only when it is an actual threat. This
   // doesn't modify the text, just detects issues.
@@ -420,11 +430,7 @@ export function scanText(text: string, config: GuardConfig, opts?: ScanOptions):
 // ─── Export scanTextInternal for use by encoding.ts ─────────────────────────────
 export { scanTextInternal };
 
-/** A UTF-16 code-unit span, half-open [start, end). */
-export interface Utf16Span {
-  start: number;
-  end: number;
-}
+export type { Utf16Span } from "../types.js";
 
 function overlapsSpan(start: number, end: number, spans: readonly Utf16Span[]): boolean {
   return spans.some((span) => start < span.end && span.start < end);
@@ -462,7 +468,7 @@ export function redactText(
       const start = match.index + offset;
       const end = match.index + match[0].length;
       const matchedText = match[0].slice(offset);
-      if (rule.validate !== undefined && !rule.validate(matchedText, { text: truncated, index: start })) continue;
+      if (rule.validate !== undefined && !rule.validate(matchedText, { text: truncated, index: start, tokens: protectedSpans })) continue;
       if (overlapsSpan(start, end, protectedSpans)) continue;
       const key = `${start}:${end - start}`;
       if (seen.has(key)) continue;

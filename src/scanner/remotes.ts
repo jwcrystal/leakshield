@@ -22,6 +22,9 @@
  * other rule still scans the same bytes.
  */
 
+import { issuedPlaceholderAt } from "../core/placeholder-grammar.js";
+import type { Utf16Span } from "../types.js";
+
 const SSH_SCHEMES = new Set(["ssh", "ssh+git", "git+ssh"]);
 
 /** A run ends at whitespace; an authority cannot contain it. */
@@ -43,14 +46,13 @@ const PATH_START = /[A-Za-z0-9._~\-/]/;
  * An issued placeholder can open an scp path once the first path character was
  * masked (`git@host:[SGP2:NDA_KEYWORD-…]/repo`). Recognising it as a path keeps
  * the remote's `user@host` classified as a transport when the masked output is
- * rescanned, instead of turning it into a newly reported email. Shape only: the
- * scp branch already exempts any `user@host:path`, so this adds no wider
- * exemption; knowing which placeholders are registered is not needed for that.
- * Longest issued token is well under this bound.
+ * rescanned, instead of turning it into a newly reported email.
+ *
+ * The caller's owned token spans are authoritative. When they are absent (a
+ * plain scan of already-masked text), the shape is used only to classify the
+ * run as a transport; the scp branch already exempts every `user@host:path`,
+ * so this adds no wider exemption.
  */
-const PLACEHOLDER_PATH_START =
-  /^\[SGP(?:1:[0-9a-f]{32}-\d{8,12}|2:[A-Z][A-Z_]{0,31}-[a-z]{4}-[a-z]{4}-[a-z]{4})\]/;
-const PLACEHOLDER_LOOKAHEAD = 64;
 
 /** `host:2222` is a port, not an scp path; the lookahead covers `)` or EOL. */
 const PORT_AFTER_COLON = /^\d{1,5}(?![A-Za-z0-9])/;
@@ -113,6 +115,7 @@ export function classifyTransportSpan(
   text: string,
   index: number,
   length: number,
+  tokens: readonly Utf16Span[] = [],
 ): TransportSpan | null {
   const start = runStart(text, index);
   // Unproven run boundary: report. Falling through to scp here would exempt an
@@ -161,6 +164,7 @@ export function classifyTransportSpan(
   const first = after[0];
   if (first === undefined) return null;
   if (PATH_START.test(first)) return "ssh-authority";
-  const pathStart = text.slice(index + length + 1, index + length + 1 + PLACEHOLDER_LOOKAHEAD);
-  return PLACEHOLDER_PATH_START.test(pathStart) ? "ssh-authority" : null;
+  const pathStart = index + length + 1;
+  if (tokens.some((token) => token.start === pathStart)) return "ssh-authority";
+  return issuedPlaceholderAt(text, pathStart) ? "ssh-authority" : null;
 }

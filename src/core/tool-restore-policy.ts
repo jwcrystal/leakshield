@@ -1,4 +1,5 @@
 import { containsTokenPrefix } from "../decision/pseudonymization.js";
+import { issuedPlaceholderScan, TOKEN_PAYLOAD_LETTERS } from "./placeholder-grammar.js";
 import { FINDING_TYPES } from "../types.js";
 
 /** Shell syntax excluded from unquoted literal words. Known tokens are
@@ -296,8 +297,7 @@ export function isWgetExecuteCommand(text: string): boolean {
   });
 }
 /** Matches a fully formed reserved token (either version), for per-token shell safety checks. */
-export const TOKEN_SCAN =
-  /\[SGP1:[0-9a-f]{32}-\d{8,12}\]|\[SGP2:[A-Z][A-Z_]{0,31}-[a-z]{4}-[a-z]{4}-[a-z]{4}\]/g;
+export const TOKEN_SCAN = issuedPlaceholderScan();
 
 /**
  * Relaxed (brackets optional, separators up to 4 non-alphanumerics, any case)
@@ -314,10 +314,10 @@ export const TOKEN_SCAN =
  * text after a stripped token is often more short words, which this ignores
  * because only exactly 12 letters follow the category.
  */
-export const NEAR_MISS_V2_HEAD = /(?<![A-Za-z0-9])SGP2/gi;
+export { NEAR_MISS_V2_HEAD, HAS_V2_HEAD } from "./placeholder-grammar.js";
 export const NEAR_MISS_V2_MAX_SEPARATOR = 4;
 export const NEAR_MISS_V2_MAX_LETTERS = 80;
-export const NEAR_MISS_V2_SEGMENT_LETTERS = 12;
+export const NEAR_MISS_V2_SEGMENT_LETTERS = TOKEN_PAYLOAD_LETTERS;
 export const NEAR_MISS_V2_CATEGORIES: ReadonlyMap<string, string> = new Map(
   FINDING_TYPES.map((label) => [label.replaceAll("_", "").toUpperCase(), label] as const),
 );

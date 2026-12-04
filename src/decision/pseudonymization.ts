@@ -479,10 +479,20 @@ function segmentDecodingHazard(
   segment: string,
   config: GuardConfig,
   encodedMaskable: boolean,
+  verifiedDirectSpans: readonly Span[] = [],
+  segmentOffset = 0,
 ): SegmentScanOutcome {
   if (segment.length === 0) return { failure: null, runs: [] };
   try {
-    const scan = scanTextWithDecoding(segment, config, MODEL_BOUNDARY_SCAN);
+    // Only a direct finding that the full-string scan also reports can cover
+    // a decoded finding. A segment-local match of a context-sensitive rule
+    // (for example `^`) is not a mask candidate in the full text.
+    const localSpans = verifiedDirectSpans.flatMap((span) => {
+      const start = span.start - segmentOffset;
+      const end = span.end - segmentOffset;
+      return start >= 0 && end <= segment.length && start < end ? [{ start, end }] : [];
+    });
+    const scan = scanTextWithDecoding(segment, config, MODEL_BOUNDARY_SCAN, localSpans);
     if (scan.budget_exceeded) return { failure: fail("decode_budget"), runs: [] };
     if (scan.original.was_truncated) return { failure: fail("truncated_content"), runs: [] };
     for (const decoded of scan.decoded) {
@@ -663,6 +673,12 @@ function scanForModelBoundary(
   // Full-text truncation is checked on the whole string, independent of any
   // per-segment accounting.
   if (direct.original.was_truncated) return fail("truncated_content");
+  const directSpans: Span[] = [];
+  for (const finding of direct.original.findings) {
+    const start = finding.match_start;
+    const end = finding.match_end;
+    if (typeof start === "number" && typeof end === "number") directSpans.push({ start, end });
+  }
   const urlHazard = urlContextHazard(
     text,
     config,
@@ -675,7 +691,7 @@ function scanForModelBoundary(
   const scanSegment = (from: number, to: number): PseudonymFailure | null => {
     if (to <= from) return null;
     const segment = text.slice(from, to);
-    const outcome = segmentDecodingHazard(segment, config, encodedMaskable);
+    const outcome = segmentDecodingHazard(segment, config, encodedMaskable, directSpans, from);
     if (outcome.failure !== null) return outcome.failure;
     for (const run of outcome.runs) {
       runs.push({ ...run, start: from + run.start, end: from + run.end });

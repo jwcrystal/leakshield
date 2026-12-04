@@ -594,8 +594,20 @@ export interface ScanWithDecodingResult {
 /**
  * Scans text with automatic decoding of common encodings.
  * This prevents attackers from bypassing detection using Base64, URL encoding, etc.
+ *
+ * `coveredDirectSpans` are direct-finding spans that the caller has verified
+ * will be masked in the full text. A decoded finding inside one of them is
+ * covered by that masking. When omitted, the scan's own direct findings are
+ * used, which is only safe for a whole-text scan: a segment scanned on its own
+ * can match a context-sensitive rule (for example `^`) that the full-string
+ * scan cannot match at that offset.
  */
-export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: ScanOptions): ScanWithDecodingResult {
+export function scanTextWithDecoding(
+  text: string,
+  config: GuardConfig,
+  opts?: ScanOptions,
+  coveredDirectSpans?: readonly SourceSpan[],
+): ScanWithDecodingResult {
   const results: ScanResult[] = [];
   const decodedResults: DecodedScanResult[] = [];
   const encodingTypesFound = new Set<string>();
@@ -866,8 +878,31 @@ export function scanTextWithDecoding(text: string, config: GuardConfig, opts?: S
     mergedResult.total_findings += 1;
     mergedResult.safe = false;
   }
+  const directSpans = coveredDirectSpans ?? originalResult.findings.flatMap((finding) => {
+    const start = finding.match_start;
+    const end = finding.match_end;
+    return typeof start === "number" && typeof end === "number" ? [{ start, end }] : [];
+  });
   const decodedMatches = decodedResults.flatMap((result) =>
-    result.findings.flatMap((f) => (typeof f.match_text === "string" ? [f.match_text] : [])),
+    result.findings.flatMap((finding, index) => {
+      if (typeof finding.match_text !== "string") return [];
+      // A whole-source URL decode can re-report a literal value under a
+      // changed delimiter: "+" becomes a space, so a plus-containing address
+      // yields a second email whose source span is inside the direct finding.
+      // Masking the direct finding covers that source, so it is not an
+      // unlocated encoded finding.
+      const span = result.findingSpans?.[index];
+      if (
+        result.kind === "URL" &&
+        result.source === "raw" &&
+        span !== undefined &&
+        span !== null &&
+        directSpans.some((direct) => direct.start <= span.start && direct.end >= span.end)
+      ) {
+        return [];
+      }
+      return [finding.match_text];
+    }),
   );
   const directMatches = originalResult.findings.flatMap((f) =>
     typeof f.match_text === "string" ? [f.match_text] : [],

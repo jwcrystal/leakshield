@@ -73,6 +73,52 @@ describe("masking-induced findings at the model boundary", () => {
     expect(result.text).not.toContain("vaultvalue");
   });
 
+  it("masks a duplicate whose spelling an earlier substitution destroyed", () => {
+    const created = createPseudonymizer(
+      configWith([
+        { description: "prefix", pattern: "xQ", severity: "HIGH" },
+        {
+          // Only matches after a token and a space; the first occurrence of the
+          // same value lost its `Q` to the `xQ` substitution.
+          description: "after token",
+          pattern: "(?<=\\] )QZVerySensitiveTail",
+          severity: "HIGH",
+        },
+      ]),
+    );
+    if (!created.ok) throw new Error("factory failed");
+
+    const result = created.protectTextForModel(
+      "s",
+      "xQZVerySensitiveTail | Wistron QZVerySensitiveTail",
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // Searching the already-substituted string cannot see the duplicate, so
+    // repeat coverage has to run against the source.
+    expect(result.text).not.toContain("ZVerySensitiveTail");
+  });
+
+  it("applies the same source-level coverage across JSON strings", () => {
+    const created = createPseudonymizer(
+      configWith([
+        { description: "prefix", pattern: "xQ", severity: "HIGH" },
+        { description: "after token", pattern: "(?<=\\] )QZVerySensitiveTail", severity: "HIGH" },
+      ]),
+    );
+    if (!created.ok) throw new Error("factory failed");
+
+    const result = created.protectJsonForModel("s", {
+      first: "xQZVerySensitiveTail",
+      second: "Wistron QZVerySensitiveTail",
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(JSON.stringify(result.value)).not.toContain("ZVerySensitiveTail");
+  });
+
   it("splits a substitution-created finding around an intact token", () => {
     const created = createPseudonymizer(
       configWith([
@@ -90,5 +136,9 @@ describe("masking-induced findings at the model boundary", () => {
     const result = created.protectTextForModel("s", "left Wistron right");
 
     expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // Both non-token fragments are masked; the NDA token itself stays whole.
+    expect(result.text.match(/\[SGP2:[^\]]+\]/g)).toHaveLength(3);
+    expect(created.restoreText("s", result.text)).toEqual({ ok: true, text: "left Wistron right" });
   });
 });

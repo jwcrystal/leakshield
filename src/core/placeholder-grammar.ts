@@ -17,6 +17,30 @@ export const PSEUDONYM_TOKEN_PREFIX = "[SGP1:";
 /** Version 2: `[SGP2:<CATEGORY>-<4>-<4>-<4>]`. */
 export const PSEUDONYM_TOKEN_PREFIX_V2 = "[SGP2:";
 
+/** 128-bit session epoch, as hex characters (v1). */
+export const TOKEN_EPOCH_HEX_CHARS = 32;
+
+/** v2 payload: three four-letter segments. */
+export const TOKEN_PAYLOAD_SEGMENT_CHARS = 4;
+export const TOKEN_PAYLOAD_SEGMENTS = 3;
+export const TOKEN_PAYLOAD_LETTERS = TOKEN_PAYLOAD_SEGMENT_CHARS * TOKEN_PAYLOAD_SEGMENTS;
+
+/** Canonical v2 token from a category label and its twelve payload letters. */
+export function canonicalSgp2(label: string, letters: string): string {
+  const segments: string[] = [];
+  for (let index = 0; index < TOKEN_PAYLOAD_SEGMENTS; index += 1) {
+    const from = index * TOKEN_PAYLOAD_SEGMENT_CHARS;
+    segments.push(letters.slice(from, from + TOKEN_PAYLOAD_SEGMENT_CHARS));
+  }
+  return `${PSEUDONYM_TOKEN_PREFIX_V2}${label}-${segments.join("-")}]`;
+}
+
+/** The v2 head without its bracket and colon (`SGP2`), for near-miss detection. */
+export const NEEDLE_V2_HEAD = PSEUDONYM_TOKEN_PREFIX_V2.slice(1, -1);
+
+/** Near-miss head: the v2 name anywhere, not preceded by an alphanumeric. */
+export const NEAR_MISS_V2_HEAD = new RegExp(`(?<![A-Za-z0-9])${NEEDLE_V2_HEAD}`, "gi");
+
 /** Every version's prefix. V1 is first for compatibility with older callers. */
 export const PSEUDONYM_TOKEN_PREFIXES: readonly string[] = [
   PSEUDONYM_TOKEN_PREFIX,

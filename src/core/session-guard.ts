@@ -41,6 +41,7 @@ import {
   createInertPositionCheck,
 } from "./tool-restore-policy.js";
 import { DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_OPERATION_UNITS, type GuardConfig } from "../types.js";
+import { canonicalSgp2 } from "./placeholder-grammar.js";
 
 export type RecordLike = { [key: string]: unknown };
 
@@ -1133,7 +1134,7 @@ export function createGuardCore(
       for (const [compact, label] of NEAR_MISS_V2_CATEGORIES) {
         if (!upper.startsWith(compact) || letters.length - compact.length < NEAR_MISS_V2_SEGMENT_LETTERS) continue;
         const body = letters.slice(compact.length, compact.length + NEAR_MISS_V2_SEGMENT_LETTERS).toLowerCase();
-        const canonical = `[SGP2:${label}-${body.slice(0, 4)}-${body.slice(4, 8)}-${body.slice(8, 12)}]`;
+        const canonical = canonicalSgp2(label, body);
         ensureSeeded(sessionID);
         if (transportService.restoreText(sessionID, canonical).ok) return true;
       }

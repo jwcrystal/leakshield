@@ -54,6 +54,10 @@ import {
   PSEUDONYM_TOKEN_PREFIXES,
   TOKEN_SHAPE_V1,
   TOKEN_SHAPE_V2,
+  TOKEN_EPOCH_HEX_CHARS,
+  TOKEN_PAYLOAD_SEGMENT_CHARS,
+  TOKEN_PAYLOAD_SEGMENTS,
+  canonicalSgp2,
 } from "../core/placeholder-grammar.js";
 
 // ─── Public result types ─────────────────────────────────────────────────────
@@ -220,9 +224,6 @@ export function containsTokenPrefix(text: string): boolean {
  * tampered store must not hydrate arbitrary-category tokens into the
  * registry. Mint paths derive the label from live findings and cannot lie. */
 const KNOWN_SGP2_CATEGORIES: ReadonlySet<string> = new Set<string>(FINDING_TYPES);
-const EPOCH_HEX_CHARS = 32; // 128-bit random session epoch
-const PAYLOAD_SEGMENT_CHARS = 4;
-const PAYLOAD_SEGMENTS = 3;
 const PAYLOAD_ALPHABET = "abcdefghijklmnopqrstuvwxyz";
 // 26 * 9 = 234: bytes below this threshold are uniform modulo 26.
 const PAYLOAD_BYTE_CEILING = 234;
@@ -370,6 +371,12 @@ interface Transaction {
    * one retry seeded with `detectedValues` lets every string see it.
    */
   crossTokenDetected: boolean;
+  /**
+   * A rescan discovered a value that the input scan did not. An earlier JSON
+   * string may hold an occurrence whose spelling its own substitutions broke,
+   * so the walk retries with the value seeded, exactly like a crossing token.
+   */
+  remaskDetected: boolean;
 }
 
 // ─── Token occurrence scanning ───────────────────────────────────────────────
@@ -1068,99 +1075,115 @@ function protectStringTx(
     }
   }
   tx.valuesSearch = searchOver(tx.valuesSearch, tx.detectedValues.keys(), tx.detectedValues.size);
-  const repeats = repeatOccurrences(text, tx.detectedValues, tx.valuesSearch);
-  const merged = repeats.length > 0
-    ? mergeFindingSpans(
-        [
-          ...actionable,
-          ...repeats.map((repeat) => extendToPreservedMarkers(repeat, owned.preserved, text)),
-        ],
-        text,
-      )
-    : actionable;
   for (const finding of candidates) tx.detectedOriginals.add(finding.value);
-  for (const span of merged) tx.detectedOriginals.add(span.value);
+  for (const span of actionable) tx.detectedOriginals.add(span.value);
 
-  // Stage only the fragments outside owned tokens. A span wholly covered by
-  // token interiors yields no fragments; the union coverage checks below
-  // accept a finding that lives across adjacent tokens.
-  const stagedActionable: FindingSpan[] = [];
-  for (const span of merged) {
-    if (owned.spans.some((tokenSpan) => spansOverlap(span, tokenSpan))) tx.crossTokenDetected = true;
-    stagedActionable.push(...splitAroundOwnedTokens(span, owned.spans, text));
-  }
+  // Source-coordinate spans discovered by an output rescan: a finding that
+  // crosses an intact token has no literal source span, but its non-token
+  // fragments are verbatim source text and map back exactly.
+  const extraSource: FindingSpan[] = [];
 
-  // Stage every mapping first (charging all budgets), then substitute.
-  const stagedSpans: Array<Span & { token: string }> = [];
-  for (const span of stagedActionable) {
-    const staged = stageToken(tx, limits, span.value, span.type);
-    if (!staged.ok) return staged;
-    stagedSpans.push({ start: span.start, end: span.end, token: staged.token });
-  }
+  type TokenSegment = { outStart: number; outEnd: number; srcStart: number; srcEnd: number };
+  type BuiltString = { output: string; segments: TokenSegment[] };
 
-  // Pre-allocation operation guard: the exact prospective substituted
-  // output length follows from the validated disjoint spans and the staged
-  // fixed tokens (spans never overlap, so each substitution contributes
-  // token.length - span length). Refuse BEFORE any substituted string is
-  // built or rescanned; a failed transaction below rolls the staged
-  // mappings back completely (no committed capacity, counter or epoch).
-  let prospectiveUnits = text.length;
-  for (const staged of stagedSpans) {
-    prospectiveUnits += staged.token.length - (staged.end - staged.start);
-  }
-  if (chargedUnits + prospectiveUnits > limits.maxUnitsPerOperation) {
-    return fail("operation_limit", { kind: "units", value: chargedUnits + prospectiveUnits });
-  }
+  /**
+   * Rebuild the substituted string from the ORIGINAL text.
+   *
+   * Rebuilding from source (rather than patching the previous output) is what
+   * makes repeat coverage sound: an earlier substitution can destroy the
+   * spelling of a value that only the output rescan discovers, so searching the
+   * already-substituted string cannot see the duplicate it must mask.
+   */
+  const build = (extra: readonly FindingSpan[]): { ok: true; built: BuiltString } | PseudonymFailure => {
+    const valuesSearch = searchOver(tx.valuesSearch, tx.detectedValues.keys(), tx.detectedValues.size);
+    tx.valuesSearch = valuesSearch;
+    const repeats = repeatOccurrences(text, tx.detectedValues, valuesSearch);
+    const merged = mergeFindingSpans(
+      [
+        ...actionable,
+        ...repeats.map((repeat) => extendToPreservedMarkers(repeat, owned.preserved, text)),
+        ...extra,
+      ],
+      text,
+    );
 
-  // Assemble the output once from checked pieces instead of repeated
-  // large-slice concatenations.
-  const pieces: string[] = [];
-  let cursor = 0;
-  for (const staged of stagedSpans) {
-    if (cursor < staged.start) pieces.push(text.slice(cursor, staged.start));
-    pieces.push(staged.token);
-    cursor = staged.end;
-  }
-  if (cursor < text.length) pieces.push(text.slice(cursor));
-  const substituted = pieces.join("");
-
-  // Rescan the substituted output (defense in depth against engine collapse).
-  // Current/staged issued tokens are validated FIRST and never decoded as
-  // user content; the shared scanForModelBoundary seam also re-examines
-  // the URL-context view where the replacement may have pulled a token into it.
-  //
-  // A finding that is not covered by an owned token is either a substitution
-  // artifact (the replacement changed the surrounding syntax) or a value the
-  // input scan missed. Masking is safe for both, so instead of refusing, the
-  // core runs a bounded re-mask. Every round must:
-  //   1. add the newly found values to the transaction's detected set, so the
-  //      same value is masked EVERYWHERE, not only where this rescan saw it;
-  //   2. fold in repeat occurrences and split around intact tokens;
-  //   3. rebuild and rescan.
-  // The independent absence check runs on the final text, so a real original
-  // value that survived outside a token still fails closed.
-  const isOwnedToken = (token: string): boolean =>
-    tx.live?.reverse.get(token) !== undefined || tx.staged?.reverse.get(token) !== undefined;
-  const assemble = (source: string, spans: readonly (Span & { token: string })[]): string => {
-    const parts: string[] = [];
-    let at = 0;
-    for (const span of spans) {
-      if (at < span.start) parts.push(source.slice(at, span.start));
-      parts.push(span.token);
-      at = span.end;
+    // Stage only the fragments outside owned tokens. A span wholly covered by
+    // token interiors yields no fragments; the union coverage checks accept a
+    // finding that lives across adjacent tokens.
+    const stagedSpans: Array<Span & { token: string }> = [];
+    for (const span of merged) {
+      if (owned.spans.some((tokenSpan) => spansOverlap(span, tokenSpan))) tx.crossTokenDetected = true;
+      for (const fragment of splitAroundOwnedTokens(span, owned.spans, text)) {
+        const staged = stageToken(tx, limits, fragment.value, fragment.type);
+        if (!staged.ok) return staged;
+        stagedSpans.push({ start: fragment.start, end: fragment.end, token: staged.token });
+      }
     }
-    if (at < source.length) parts.push(source.slice(at));
-    return parts.join("");
+
+    // Pre-allocation operation guard: the exact prospective substituted output
+    // length follows from the validated disjoint spans and the staged fixed
+    // tokens. Refuse BEFORE any substituted string is built or rescanned.
+    let prospectiveUnits = text.length;
+    for (const staged of stagedSpans) {
+      prospectiveUnits += staged.token.length - (staged.end - staged.start);
+    }
+    if (chargedUnits + prospectiveUnits > limits.maxUnitsPerOperation) {
+      return fail("operation_limit", { kind: "units", value: chargedUnits + prospectiveUnits });
+    }
+
+    // Assemble once from checked pieces instead of repeated large-slice
+    // concatenations, recording where each token landed so a later round can
+    // map an output range back to source.
+    const pieces: string[] = [];
+    const segments: TokenSegment[] = [];
+    let cursor = 0;
+    let outCursor = 0;
+    for (const staged of stagedSpans) {
+      if (cursor < staged.start) {
+        const chunk = text.slice(cursor, staged.start);
+        pieces.push(chunk);
+        outCursor += chunk.length;
+      }
+      const outStart = outCursor;
+      pieces.push(staged.token);
+      outCursor += staged.token.length;
+      segments.push({ outStart, outEnd: outCursor, srcStart: staged.start, srcEnd: staged.end });
+      cursor = staged.end;
+    }
+    if (cursor < text.length) pieces.push(text.slice(cursor));
+    return { ok: true, built: { output: pieces.join(""), segments } };
   };
 
-  let output = substituted;
+  /** Map an output offset outside every token back to its source offset. */
+  const toSourceOffset = (built: BuiltString, outOffset: number): number => {
+    let delta = 0;
+    for (const segment of built.segments) {
+      if (segment.outEnd > outOffset) break;
+      delta += (segment.outEnd - segment.outStart) - (segment.srcEnd - segment.srcStart);
+    }
+    return outOffset - delta;
+  };
+
+  const isOwnedToken = (token: string): boolean =>
+    tx.live?.reverse.get(token) !== undefined || tx.staged?.reverse.get(token) !== undefined;
+
+  const first = build(extraSource);
+  if (!first.ok) return first;
+  let built = first.built;
   let rounds = 0;
+
+  // Rescan the substituted output (defense in depth against engine collapse).
+  // A finding that is not covered by an owned token is either a substitution
+  // artifact (the replacement changed the surrounding syntax) or a value the
+  // input scan missed. Masking is safe for both, so the core runs a bounded
+  // re-mask instead of refusing; the independent absence check still runs on
+  // the final text.
   for (;;) {
-    const outTokens = scanOwnedTokenSpans(output, isOwnedToken, preserveUnknownMarkers);
+    const outTokens = scanOwnedTokenSpans(built.output, isOwnedToken, preserveUnknownMarkers);
     if (!outTokens.ok) return outTokens;
-    const rescan = scanForModelBoundary(output, config, outTokens.spans);
+    const rescan = scanForModelBoundary(built.output, config, outTokens.spans);
     if (!rescan.ok) return rescan;
-    const rescanSpans = validateFindingSpans(output, rescan.original.findings);
+    const rescanSpans = validateFindingSpans(built.output, rescan.original.findings);
     if (!rescanSpans.ok) return rescanSpans;
 
     const uncovered = rescanSpans.spans.filter(
@@ -1170,10 +1193,10 @@ function protectStringTx(
       // Independent absence check of every detected original outside validated
       // owned tokens (covers key/value strings for JSON operations too).
       tx.originalsSearch = searchOver(tx.originalsSearch, tx.detectedOriginals, tx.detectedOriginals.size);
-      if (!tx.originalsSearch.everyOccurrenceCoveredByUnion(output, outTokens.spans)) {
+      if (!tx.originalsSearch.everyOccurrenceCoveredByUnion(built.output, outTokens.spans)) {
         return fail("residual_sensitive_content");
       }
-      return { ok: true, text: output };
+      return { ok: true, text: built.output };
     }
 
     // A finding crossing a preserved (unregistered) marker keeps the strict
@@ -1184,7 +1207,11 @@ function protectStringTx(
     }
     if (rounds >= MAX_REMASK_ROUNDS) return fail("residual_sensitive_content");
     rounds += 1;
+    tx.remaskDetected = true;
 
+    // Discovering a value means masking every occurrence the source still
+    // holds, not only the one this rescan reported: a duplicate may have lost
+    // its spelling to an earlier substitution.
     for (const span of uncovered) {
       if (!tx.detectedValues.has(span.value)) {
         tx.detectedValues.set(span.value, { type: span.type, severity: span.severity });
@@ -1192,31 +1219,30 @@ function protectStringTx(
       tx.detectedOriginals.add(span.value);
     }
     tx.valuesSearch = searchOver(tx.valuesSearch, tx.detectedValues.keys(), tx.detectedValues.size);
-    const repeats = repeatOccurrences(output, tx.detectedValues, tx.valuesSearch);
-    const roundSpans = mergeFindingSpans(
-      [
-        ...uncovered,
-        ...repeats.map((repeat) => extendToPreservedMarkers(repeat, outTokens.preserved, output)),
-      ],
-      output,
-    );
 
-    const stagedRound: Array<Span & { token: string }> = [];
-    for (const span of roundSpans) {
-      for (const fragment of splitAroundOwnedTokens(span, outTokens.spans, output)) {
-        const staged = stageToken(tx, limits, fragment.value, fragment.type);
-        if (!staged.ok) return staged;
-        stagedRound.push({ start: fragment.start, end: fragment.end, token: staged.token });
+    // Fragments around intact tokens have no literal source value; map their
+    // output range back so the rebuild masks exactly those source bytes.
+    for (const span of uncovered) {
+      for (const fragment of splitAroundOwnedTokens(span, outTokens.spans, built.output)) {
+        const start = toSourceOffset(built, fragment.start);
+        const end = toSourceOffset(built, fragment.end);
+        if (end > start) {
+          extraSource.push({
+            start,
+            end,
+            value: text.slice(start, end),
+            type: fragment.type,
+            severity: fragment.severity,
+          });
+        }
       }
     }
-    const next = assemble(output, stagedRound);
-    // No progress means the same output would be rescanned forever (for
-    // example a value that already maps to a token of identical length).
-    if (stagedRound.length === 0 || next === output) return fail("residual_sensitive_content");
-    if (chargedUnits + next.length > limits.maxUnitsPerOperation) {
-      return fail("operation_limit", { kind: "units", value: chargedUnits + next.length });
-    }
-    output = next;
+
+    const next = build(extraSource);
+    if (!next.ok) return next;
+    // No progress means the same output would be rescanned forever.
+    if (next.built.output === built.output) return fail("residual_sensitive_content");
+    built = next.built;
   }
 }
 
@@ -1239,17 +1265,17 @@ function categoryLabelOf(category: FindingType): string | undefined {
  */
 function mintSgp2Payload(): string | undefined {
   const segments: string[] = [];
-  for (let segment = 0; segment < PAYLOAD_SEGMENTS; segment += 1) {
+  for (let segment = 0; segment < TOKEN_PAYLOAD_SEGMENTS; segment += 1) {
     let chunk = "";
-    for (let draw = 0; draw < 4 && chunk.length < PAYLOAD_SEGMENT_CHARS; draw += 1) {
-      const bytes = randomBytes(PAYLOAD_SEGMENT_CHARS * 2);
-      for (let i = 0; i < bytes.length && chunk.length < PAYLOAD_SEGMENT_CHARS; i += 1) {
+    for (let draw = 0; draw < 4 && chunk.length < TOKEN_PAYLOAD_SEGMENT_CHARS; draw += 1) {
+      const bytes = randomBytes(TOKEN_PAYLOAD_SEGMENT_CHARS * 2);
+      for (let i = 0; i < bytes.length && chunk.length < TOKEN_PAYLOAD_SEGMENT_CHARS; i += 1) {
         const byte = bytes[i];
         if (byte >= PAYLOAD_BYTE_CEILING) continue;
         chunk += PAYLOAD_ALPHABET[byte % PAYLOAD_ALPHABET.length];
       }
     }
-    if (chunk.length < PAYLOAD_SEGMENT_CHARS) return undefined;
+    if (chunk.length < TOKEN_PAYLOAD_SEGMENT_CHARS) return undefined;
     segments.push(chunk);
   }
   return segments.join("-");
@@ -1269,7 +1295,7 @@ function stageToken(
       return fail("session_limit");
     }
     // Fresh 128-bit epoch per session creation; existing sessions keep theirs.
-    const epoch = tx.live ? tx.live.epoch : randomBytes(EPOCH_HEX_CHARS / 2).toString("hex");
+    const epoch = tx.live ? tx.live.epoch : randomBytes(TOKEN_EPOCH_HEX_CHARS / 2).toString("hex");
     if (tx.live === undefined && tx.registry.epochs.has(epoch)) {
       return fail("epoch_collision"); // bounded fail-closed, no retry loop
     }
@@ -1296,7 +1322,7 @@ function stageToken(
   // W1 (2026-10-07): new mints are versioned, category-labelled tokens. The
   // legacy epoch/counter namespace remains recognized for restoration of
   // mappings issued before the switch.
-  const token = `${PSEUDONYM_TOKEN_PREFIX_V2}${label}-${payload}]`;
+  const token = canonicalSgp2(label, payload.replaceAll("-", ""));
   if (staged.reverse.has(token) || tx.live?.reverse.has(token)) return fail("token_collision");
 
   const entryUnits = original.length + token.length + ENTRY_OVERHEAD_UNITS;
@@ -1573,6 +1599,7 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
     detectedValues: new Map(),
     outputStrings: [],
     crossTokenDetected: false,
+    remaskDetected: false,
   });
 
   const isTextSafe = (text: string, scope?: "transport"): boolean => {
@@ -1695,7 +1722,7 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
         // string's repeat split around the token and its tail visible. Retry
         // once with every value the first pass found so the repeat is seen in
         // traversal order too; the output checks still run on the retry.
-        if (attempt === 0 && tx.crossTokenDetected) {
+        if (attempt === 0 && (tx.crossTokenDetected || tx.remaskDetected)) {
           seed = tx.detectedValues;
           continue;
         }

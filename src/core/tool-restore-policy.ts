@@ -314,7 +314,7 @@ export const TOKEN_SCAN = issuedPlaceholderScan();
  * text after a stripped token is often more short words, which this ignores
  * because only exactly 12 letters follow the category.
  */
-export const NEAR_MISS_V2_HEAD = /(?<![A-Za-z0-9])SGP2/gi;
+export { NEAR_MISS_V2_HEAD } from "./placeholder-grammar.js";
 export const NEAR_MISS_V2_MAX_SEPARATOR = 4;
 export const NEAR_MISS_V2_MAX_LETTERS = 80;
 export const NEAR_MISS_V2_SEGMENT_LETTERS = 12;

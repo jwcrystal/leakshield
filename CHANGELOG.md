@@ -2,6 +2,12 @@
 
 All notable changes are listed here.
 
+## 0.5.13 — 2026-12-05
+
+### Fixed
+
+- A decoded finding covered by a direct finding keeps its severity in CLI and web scans: a HIGH decoded rule no longer falls back to `WARN`, and an already-reported finding is not duplicated when rule order changes.
+
 ## 0.5.12 — 2026-12-05
 
 ### Fixed

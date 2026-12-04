@@ -1,6 +1,6 @@
 {
   "name": "leakshield",
-  "version": "0.5.12",
+  "version": "0.5.13",
   "description": "Masks sensitive content before it reaches an AI model: OpenCode plugin, pi extension, Claude Code proxy, CLI, and web scanner",
   "license": "Apache-2.0",
   "author": "Jared Wang",

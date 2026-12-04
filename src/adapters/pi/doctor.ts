@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DoctorCheck } from "../../doctor-report.js";
-import { loadConfig } from "../../config/loader.js";
+import { findConfigPath, loadConfig, encodingDepthSummary, type EncodingDepthSummary } from "../../config/loader.js";
 import { piPersistenceOptions } from "./persistence.js";
 import {
   defaultPiAgentDir,
@@ -38,6 +38,8 @@ export interface PiDoctorDeps {
   extensionPath(): string;
   /** Loads the guard config the extension would use. */
   checkConfig(): string | null;
+  /** Effective encoding depth and deprecated-key use, when the config loads. */
+  encodingDepth?(): EncodingDepthSummary | null;
 }
 
 export function parsePiVersion(raw: string): { major: number; minor: number } | null {
@@ -168,6 +170,18 @@ export async function runPiDoctor(deps: PiDoctorDeps): Promise<DoctorCheck[]> {
           fix: "Fix the guard config, or point LEAKSHIELD_CONFIG at the intended file. pi exits instead of running unprotected.",
         },
   );
+  const encoding = configError === null ? deps.encodingDepth?.() ?? null : null;
+  if (encoding !== null) {
+    const layer = encoding.depth === 2 ? "nested (two layers)" : "one layer";
+    checks.push({
+      id: "pi-encoding-depth",
+      state: encoding.deprecated ? "warn" : "ok",
+      detail: `Encoding depth ${encoding.depth} (${layer}) for the pi extension; this host forces at least one layer.${encoding.deprecated ? " The guard config still sets settings.encoding_detection, which is deprecated." : ""}`,
+      ...(encoding.deprecated
+        ? { fix: "Rename settings.encoding_detection to settings.encoding_depth (true -> 1, false -> 0)." }
+        : {}),
+    });
+  }
 
   try {
     const persistence = piPersistenceOptions(deps.env);
@@ -302,6 +316,15 @@ export function createPiDoctorDeps(extensionPath: string = defaultPiExtensionPat
         return null;
       } catch (error) {
         return error instanceof Error ? error.message : String(error);
+      }
+    },
+    encodingDepth() {
+      try {
+        const workspaceRoot = process.cwd();
+        const config = loadConfig(process.env.LEAKSHIELD_CONFIG, workspaceRoot);
+        return encodingDepthSummary(config, findConfigPath(process.env.LEAKSHIELD_CONFIG, workspaceRoot));
+      } catch {
+        return null;
       }
     },
   };

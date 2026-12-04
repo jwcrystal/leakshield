@@ -497,18 +497,24 @@ function decodeNestedLayer(
         add("Base64", decoded, 0.6, { start: candidate.index, end: candidate.index + candidate.text.length });
       }
     }
+    const runUrl = (plusAsSpace: boolean): void => {
+      const segments = decodeSegments(source, { plusAsSpace });
+      if (!segments.changed) return;
+      const decoded: DecodingResult = {
+        decoded: segments.decoded,
+        encoding_type: "URL",
+        confidence: SENSITIVE_HINT.test(segments.decoded) ? 0.85 : 0.5,
+      };
+      // A whole-source URL decode has no candidate span: each finding's span is
+      // where its decoded material came from in the source view.
+      add("URL", decoded, 0.5, null, (finding) => spanInMap(segments.map, finding));
+    };
     if (!exhausted() && (PERCENT_RUN.test(source) || source.includes("+"))) {
-      const segments = decodeSegments(source, { plusAsSpace: true });
-      if (segments.changed) {
-        const decoded: DecodingResult = {
-          decoded: segments.decoded,
-          encoding_type: "URL",
-          confidence: SENSITIVE_HINT.test(segments.decoded) ? 0.85 : 0.5,
-        };
-        // A whole-source URL decode has no candidate span: each finding's span
-        // is where its decoded material came from in the source view.
-        add("URL", decoded, 0.5, null, (finding) => spanInMap(segments.map, finding));
-      }
+      runUrl(true);
+      // "+" is ambiguous. Keep the literal reading too when both a percent run
+      // and "+" are present, so a value containing "+" is not lost to the
+      // form-decoding reading (the first-layer locator does the same).
+      if (!exhausted() && PERCENT_RUN.test(source) && source.includes("+")) runUrl(false);
     }
     for (const candidate of detectHexMatches(source)) {
       if (exhausted()) break;

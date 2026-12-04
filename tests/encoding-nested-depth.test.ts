@@ -145,6 +145,23 @@ describe("nested decoding (encoding_depth: 2)", () => {
     expect(created.restoreText("s", result.text)).toEqual({ ok: true, text });
   });
 
+  it("keeps literal plus signs in nested URL decoding", () => {
+    const text = BASE64("project+%61lpha");
+    const keyword = (depth: 0 | 1 | 2): GuardConfig => ({
+      ...config(depth),
+      nda_keywords: ["project+alpha"],
+    });
+    expect(scanText(text, keyword(1)).safe).toBe(true);
+    expect(scanText(text, keyword(2)).safe).toBe(false);
+    const created = createPseudonymizer(keyword(2));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const result = created.protectText("s", text);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(created.restoreText("s", result.text)).toEqual({ ok: true, text });
+  });
+
   it("charges the nested decodes against the decode budget", () => {
     const payload = ["Q", "R", "S"].map((letter) => BASE64(`AKIA${letter.repeat(16)}`)).join(" ");
     const outer = BASE64(payload);

@@ -41,11 +41,6 @@ interface DecodeState {
 }
 
 /**
- * Scan one decoded payload, counting it against the budget only on the first
- * scan. Returns null once the budget is exhausted, so callers fail closed
- * instead of continuing to decode.
- */
-/**
  * Decoded payloads have their own coordinates. A token span supplied for the
  * source text points at unrelated bytes here, so ownership is never carried
  * across a decode.
@@ -54,6 +49,11 @@ function withoutTokenOwnership(opts: ScanOptions | undefined): ScanOptions | und
   return opts?.tokenSpans === undefined ? opts : { ...opts, tokenSpans: [] };
 }
 
+/**
+ * Scan one decoded payload, counting it against the budget only on the first
+ * scan. Returns null once the budget is exhausted, so callers fail closed
+ * instead of continuing to decode.
+ */
 function scanDecoded(
   state: DecodeState,
   kind: "Base64" | "URL" | "Hex",

@@ -271,6 +271,23 @@ describe("pi doctor", () => {
     expect(stateOf(config, "pi-config")).toBe("fail");
   });
 
+  it("reports the effective encoding depth and the deprecated alias", async () => {
+    const nested = await runPiDoctor(deps({}, { encodingDepth: () => ({ depth: 2, deprecated: false }) }));
+    expect(stateOf(nested, "pi-encoding-depth")).toBe("ok");
+    expect(checksDetail(nested, "pi-encoding-depth")).toContain("Encoding depth 2 (nested (two layers))");
+
+    const legacy = await runPiDoctor(deps({}, { encodingDepth: () => ({ depth: 1, deprecated: true }) }));
+    expect(stateOf(legacy, "pi-encoding-depth")).toBe("warn");
+    expect(checksDetail(legacy, "pi-encoding-depth")).toContain("deprecated");
+    expect(legacy.find((check) => check.id === "pi-encoding-depth")?.fix).toContain("settings.encoding_depth");
+
+    const broken = await runPiDoctor(deps({}, {
+      checkConfig: () => "bad rule",
+      encodingDepth: () => ({ depth: 2, deprecated: false }),
+    }));
+    expect(stateOf(broken, "pi-encoding-depth")).toBeUndefined();
+  });
+
   it("reports a missing extension build and a missing binary", async () => {
     const missing = await runPiDoctor(deps({}, { fileExists: () => false }));
     expect(stateOf(missing, "pi-extension")).toBe("fail");

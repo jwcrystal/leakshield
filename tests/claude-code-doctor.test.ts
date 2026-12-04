@@ -37,6 +37,25 @@ describe("Claude Code doctor", () => {
     expect(checks).toEqual([expect.objectContaining({ id: "claude-code", state: "skip" })]);
   });
 
+  it("reports the effective encoding depth and the deprecated alias", async () => {
+    const nested = await runClaudeCodeDoctor({
+      ...deps(),
+      encodingDepth: () => ({ depth: 2, deprecated: false }),
+    });
+    expect(byId(nested, "claude-code-encoding-depth")?.state).toBe("ok");
+    expect(byId(nested, "claude-code-encoding-depth")?.detail).toContain(
+      "Encoding depth 2 (nested (two layers))",
+    );
+
+    const legacy = await runClaudeCodeDoctor({
+      ...deps(),
+      encodingDepth: () => ({ depth: 1, deprecated: true }),
+    });
+    expect(byId(legacy, "claude-code-encoding-depth")?.state).toBe("warn");
+    expect(byId(legacy, "claude-code-encoding-depth")?.detail).toContain("deprecated");
+    expect(byId(legacy, "claude-code-encoding-depth")?.fix).toContain("settings.encoding_depth");
+  });
+
   it("warns when ANTHROPIC_BASE_URL is not set anywhere", async () => {
     const d = deps();
     const check = byId(await runClaudeCodeDoctor(d), "claude-code-proxy");

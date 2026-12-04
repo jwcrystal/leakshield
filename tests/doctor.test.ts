@@ -262,8 +262,32 @@ describe("runDoctor", () => {
     expect(check?.fix).toContain(path.join(tmp, ".leakshield", "guard.config.yaml"));
   });
 
-  it("names the .leakshield/ source without a deprecation warning", async () => {
+  it("reports the effective encoding depth and flags the deprecated key", async () => {
     const { loadConfig } = await import("../src/config/loader.js");
+    const { deps, tmp } = makeFixture({
+      distFiles: true,
+      config: (t) => ({ plugins: [{ package: distRef(t), options: {} }] }),
+      options: { loadGuardConfig: (overridePath, workspaceRoot) => loadConfig(overridePath, workspaceRoot) },
+    });
+    const file = path.join(tmp, ".leakshield", "guard.config.yaml");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "settings:\n  encoding_detection: true\n", "utf-8");
+    const warned = await runDoctor(deps);
+    const legacy = warned.checks.find((c) => c.id === "encoding-depth");
+    expect(legacy?.state).toBe("warn");
+    expect(legacy?.detail).toContain("Encoding depth 1 (one layer)");
+    expect(legacy?.detail).toContain("deprecated");
+    expect(legacy?.fix).toContain("settings.encoding_depth");
+
+    fs.writeFileSync(file, "settings:\n  encoding_depth: 2\n", "utf-8");
+    const nested = await runDoctor(deps);
+    const check = nested.checks.find((c) => c.id === "encoding-depth");
+    expect(check?.state).toBe("ok");
+    expect(check?.detail).toContain("Encoding depth 2 (nested (two layers))");
+    expect(check?.detail).not.toContain("deprecated");
+  });
+
+  it("names the .leakshield/ source without a deprecation warning", async () => {    const { loadConfig } = await import("../src/config/loader.js");
     const { deps, tmp } = makeFixture({
       distFiles: true,
       config: (t) => ({ plugins: [{ package: distRef(t), options: {} }] }),

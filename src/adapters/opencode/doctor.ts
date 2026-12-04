@@ -24,7 +24,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { findConfigPath, legacyProjectConfigPath, loadConfig, projectConfigPath } from "../../config/loader.js";
+import { findConfigPath, legacyProjectConfigPath, loadConfig, projectConfigPath, encodingDepthSummary } from "../../config/loader.js";
 import { defaultKeyfilePath, defaultStorePath } from "../../decision/mapping-key.js";
 import { InMemoryMappingKeyProvider, openMappingStore } from "../../decision/mapping-store.js";
 import { validatePluginOptions, type PluginOptions } from "../../guard-options.js";
@@ -804,6 +804,19 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
     id: "limits",
     state: "ok",
     detail: `Request body ${Math.round(((guardSettings?.max_body_bytes ?? DEFAULT_MAX_BODY_BYTES) / (1024 * 1024)) * 10) / 10} MiB, one masking operation ${Math.round((guardSettings?.max_operation_units ?? DEFAULT_MAX_OPERATION_UNITS) / (1024 * 1024))} Mi units of combined input+output. Raise them in settings for a long session.`,
+  });
+  // The plugin forces encoding detection on, so report the depth it will use,
+  // not the raw setting. Naming the deprecated alias matters: renaming it later
+  // would otherwise silently change the depth.
+  const encoding = encodingDepthSummary(guardConfig, guardConfigPath);
+  const encodingLayer = encoding.depth === 2 ? "nested (two layers)" : "one layer";
+  checks.push({
+    id: "encoding-depth",
+    state: encoding.deprecated ? "warn" : "ok",
+    detail: `Encoding depth ${encoding.depth} (${encodingLayer}) for the OpenCode plugin; this host forces at least one layer.${encoding.deprecated ? ` ${guardConfigPath} still sets settings.encoding_detection, which is deprecated.` : ""}`,
+    ...(encoding.deprecated
+      ? { fix: "Rename settings.encoding_detection to settings.encoding_depth (true -> 1, false -> 0)." }
+      : {}),
   });
 
   // Custom rules the scanner skips (the ReDoS timing heuristic; uncompileable

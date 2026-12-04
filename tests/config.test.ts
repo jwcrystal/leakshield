@@ -12,6 +12,8 @@ import {
   loadConfigWithFingerprint,
   projectConfigPath,
   withEncodingDetection,
+  encodingDepthSummary,
+  usesDeprecatedEncodingDetection,
 } from "../src/config/loader.js";
 
 // The ESM namespace of fs cannot be spied on directly; a transparent spread
@@ -394,6 +396,36 @@ describe("loadConfig() — zod 4 嚴格性", () => {
     expect(GuardConfigSchema.safeParse({ settings: { encoding_depth: 0 } }).success).toBe(true);
     expect(GuardConfigSchema.safeParse({ settings: { encoding_depth: 3 } }).success).toBe(false);
     expect(GuardConfigSchema.safeParse({ settings: { encoding_depth: 1.5 } }).success).toBe(false);
+  });
+
+  it("summarises the host-effective depth and the deprecated alias", () => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "guard-depth-"));
+    const file = path.join(temp, "guard.config.yaml");
+    try {
+      fs.writeFileSync(file, "settings:\n  encoding_detection: true\n", "utf-8");
+      expect(usesDeprecatedEncodingDetection(file)).toBe(true);
+      expect(encodingDepthSummary(GuardConfigSchema.parse({ settings: { encoding_depth: 0 } }), file)).toEqual({
+        depth: 1,
+        deprecated: true,
+      });
+      expect(encodingDepthSummary(GuardConfigSchema.parse({ settings: { encoding_depth: 2 } }), file)).toEqual({
+        depth: 2,
+        deprecated: true,
+      });
+
+      fs.writeFileSync(file, "settings:\n  encoding_depth: 2\n", "utf-8");
+      expect(usesDeprecatedEncodingDetection(file)).toBe(false);
+      expect(encodingDepthSummary(GuardConfigSchema.parse({ settings: { encoding_depth: 2 } }), file)).toEqual({
+        depth: 2,
+        deprecated: false,
+      });
+      expect(encodingDepthSummary(GuardConfigSchema.parse({ settings: {} }), undefined)).toEqual({
+        depth: 1,
+        deprecated: false,
+      });
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
   });
 
   it("接受範圍內的自訂上限，超出範圍則載入失敗（fail-closed）", () => {

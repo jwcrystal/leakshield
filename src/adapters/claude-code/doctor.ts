@@ -3,6 +3,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { DoctorCheck } from "../../doctor-report.js";
+import {
+  encodingDepthSummary,
+  findConfigPath,
+  loadConfig,
+  type EncodingDepthSummary,
+} from "../../config/loader.js";
 import { DEFAULT_PROXY_HOST, DEFAULT_PROXY_PORT, HEALTH_PATH, HEALTH_SERVICE } from "./proxy.js";
 
 export type ProxyProbe = { ok: true; upstream: string | null } | { ok: false; reason: "unreachable" | "not-leakshield" };
@@ -14,6 +20,8 @@ export interface ClaudeCodeDoctorDeps {
   env: Readonly<Record<string, string | undefined>>;
   cwd: string;
   home: string;
+  /** Effective encoding depth and deprecated-key use, when the config loads. */
+  encodingDepth?(): EncodingDepthSummary | null;
 }
 
 const PROXY_URL = `http://${DEFAULT_PROXY_HOST}:${DEFAULT_PROXY_PORT}`;
@@ -53,6 +61,15 @@ export function createClaudeCodeDoctorDeps(): ClaudeCodeDoctorDeps {
     env: process.env,
     cwd: process.cwd(),
     home: os.homedir(),
+    encodingDepth() {
+      try {
+        const cwd = process.cwd();
+        const config = loadConfig(process.env.LEAKSHIELD_CONFIG, cwd);
+        return encodingDepthSummary(config, findConfigPath(process.env.LEAKSHIELD_CONFIG, cwd));
+      } catch {
+        return null;
+      }
+    },
   };
 }
 
@@ -118,6 +135,19 @@ export async function runClaudeCodeDoctor(deps: ClaudeCodeDoctorDeps): Promise<D
     return checks;
   }
   checks.push({ id: "claude-code", state: "ok", detail: version });
+
+  const encoding = deps.encodingDepth?.() ?? null;
+  if (encoding !== null) {
+    const layer = encoding.depth === 2 ? "nested (two layers)" : "one layer";
+    checks.push({
+      id: "claude-code-encoding-depth",
+      state: encoding.deprecated ? "warn" : "ok",
+      detail: `Encoding depth ${encoding.depth} (${layer}) for the Claude Code proxy; this host forces at least one layer.${encoding.deprecated ? " The guard config still sets settings.encoding_detection, which is deprecated." : ""}`,
+      ...(encoding.deprecated
+        ? { fix: "Rename settings.encoding_detection to settings.encoding_depth (true -> 1, false -> 0)." }
+        : {}),
+    });
+  }
 
   const { sources, broken } = envSources(deps);
   for (const file of broken) {

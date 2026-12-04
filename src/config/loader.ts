@@ -84,6 +84,45 @@ export function withEncodingDetection(config: GuardConfig): GuardConfig {
   };
 }
 
+export interface EncodingDepthSummary {
+  /** Effective depth for a host that forces detection on (at least 1). */
+  depth: 0 | 1 | 2;
+  /** The file still writes the deprecated settings.encoding_detection key. */
+  deprecated: boolean;
+}
+
+/**
+ * True when the YAML at `configPath` still sets the deprecated
+ * settings.encoding_detection key. The resolved config cannot tell: the schema
+ * drops the alias after resolving it, so doctor reads the file again. A read or
+ * parse error means "not observed", never a failed doctor check.
+ */
+export function usesDeprecatedEncodingDetection(configPath?: string): boolean {
+  if (configPath === undefined) return false;
+  try {
+    const raw = yaml.load(fs.readFileSync(configPath, "utf-8")) as unknown;
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return false;
+    const settings = (raw as { settings?: unknown }).settings;
+    return (
+      typeof settings === "object" &&
+      settings !== null &&
+      !Array.isArray(settings) &&
+      Object.prototype.hasOwnProperty.call(settings, "encoding_detection")
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** What a host doctor should show: the depth it actually runs, not the raw setting. */
+export function encodingDepthSummary(config: GuardConfig, configPath?: string): EncodingDepthSummary {
+  const depth = config.settings?.encoding_depth ?? 0;
+  return {
+    depth: depth >= 1 ? depth : 1,
+    deprecated: usesDeprecatedEncodingDetection(configPath),
+  };
+}
+
 export const GuardConfigSchema = plainObject(z.object({
   nda_keywords: z.array(z.string().min(1).max(MAX_DYNAMIC_RULE_LENGTH)).max(MAX_NDA_KEYWORDS).default(["CONFIDENTIAL", "INTERNAL ONLY", "DO NOT SHARE", "NDA"]),
   private_domains: z.array(z.string().min(1).max(MAX_PRIVATE_DOMAIN_LENGTH)).max(MAX_PRIVATE_DOMAINS).default([]),

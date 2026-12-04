@@ -380,9 +380,10 @@ interface Transaction {
    */
   remaskDetected: boolean;
   /**
-   * Values first discovered by an output rescan in this pass. A later pass
-   * cannot apply them to strings it has already built; if one appears in the
-   * final pass without having been seeded, the walk refuses.
+   * Values first discovered by an output rescan that also occur in the source
+   * text. Only those need to reach strings built earlier in a JSON walk; a
+   * substitution-only value is handled inside its own string, and its text
+   * contains minted tokens whose identity differs between passes.
    */
   remaskValues: Set<string>;
 }
@@ -1225,7 +1226,11 @@ function protectStringTx(
         tx.detectedValues.set(span.value, { type: span.type, severity: span.severity });
       }
       tx.detectedOriginals.add(span.value);
-      tx.remaskValues.add(span.value);
+      // Only a value the source still holds needs the earlier strings of a
+      // JSON walk to see it. A substitution-only value (one that contains a
+      // freshly minted token) is fully handled inside this string, and its
+      // token identity changes on the retry.
+      if (text.includes(span.value)) tx.remaskValues.add(span.value);
     }
     tx.valuesSearch = searchOver(tx.valuesSearch, tx.detectedValues.keys(), tx.detectedValues.size);
 

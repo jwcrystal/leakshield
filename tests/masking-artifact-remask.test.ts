@@ -141,6 +141,28 @@ describe("masking-induced findings at the model boundary", () => {
     expect(result).toMatchObject({ ok: false, reason: "residual_sensitive_content" });
   });
 
+  it("accepts a crossing artifact in a JSON string", () => {
+    const created = createPseudonymizer(
+      configWith([
+        {
+          description: "crossing artifact",
+          pattern: "left \\[SGP2:[^\\]]*\\] right",
+          severity: "MEDIUM",
+        },
+      ]),
+    );
+    if (!created.ok) throw new Error("factory failed");
+
+    const input = ["left Wistron right"];
+    const result = created.protectJsonForModel("s", input);
+
+    // The artifact contains a freshly minted token, so it is not a discovery
+    // that earlier strings need; refusing here would reject a maskable value.
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(created.restoreJson("s", result.value)).toEqual({ ok: true, value: input });
+  });
+
   it("splits a substitution-created finding around an intact token", () => {
     const created = createPseudonymizer(
       configWith([

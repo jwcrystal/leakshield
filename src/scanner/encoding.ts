@@ -1220,7 +1220,13 @@ export function anchorDecodedFindings(
           run.end >= span.end &&
           run.findings.some((candidate) => findingIdentity(candidate) === identity),
       );
-      if (retainedByRun) continue;
+      const alreadyDirect = scan.original.findings.some(
+        (candidate) =>
+          candidate.match_start === span.start &&
+          candidate.match_end === span.end &&
+          findingIdentity(candidate) === identity,
+      );
+      if (retainedByRun || alreadyDirect) continue;
       const cover = directSpans.find((direct) => direct.start <= span.start && direct.end >= span.end);
       if (cover === undefined) continue;
       const { line, col } = getLineCol(text, cover.start);

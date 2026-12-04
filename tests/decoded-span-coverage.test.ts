@@ -118,4 +118,22 @@ describe("decoded span covered by a direct finding", () => {
     expect(decision.decision).toBe("CONFIRM");
     expect(decision.recommendedAction).toBe("BLOCK");
   });
+
+  it("does not duplicate a decoded finding already reported directly", () => {
+    // The HIGH rule matches `bar` literally, so the decoded HIGH finding is
+    // already represented by the original HIGH finding at its own span. Rule
+    // order must not add a second copy at the outer LOW span.
+    const rules = [
+      { description: "low-prefix", pattern: "foo\\+bar", severity: "LOW" as const },
+      { description: "high-bar", pattern: "bar", severity: "HIGH" as const },
+    ];
+    const text = "foo+bar %FF";
+
+    for (const ordered of [rules, [rules[1], rules[0]]]) {
+      const scanConfig = { ...config, custom_rules: ordered };
+      const scan = scanText(text, scanConfig);
+      expect(scan.findings).toHaveLength(2);
+      expect(scan.findings.filter((finding) => finding.severity === "HIGH")).toHaveLength(1);
+    }
+  });
 });

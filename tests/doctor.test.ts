@@ -282,7 +282,7 @@ describe("runDoctor", () => {
       nda_keywords: [],
       private_domains: [],
       custom_rules: [{ description: "employee id", pattern: "[", severity: "HIGH" }],
-      settings: { max_chars: 200000, show_line_numbers: true, preview_length: 60, encoding_detection: false },
+      settings: { max_chars: 200000, show_line_numbers: true, preview_length: 60, encoding_depth: 0 },
     } as GuardConfig;
     const { deps } = makeFixture({
       distFiles: true,
@@ -305,7 +305,7 @@ describe("runDoctor", () => {
       nda_keywords: [],
       private_domains: [],
       custom_rules: [{ description: "timing rule", pattern, severity: "HIGH" }],
-      settings: { max_chars: 200000, show_line_numbers: true, preview_length: 60, encoding_detection: false },
+      settings: { max_chars: 200000, show_line_numbers: true, preview_length: 60, encoding_depth: 0 },
     } as GuardConfig;
     let calls = 0;
     const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => (++calls === 2 ? 250 : 0));

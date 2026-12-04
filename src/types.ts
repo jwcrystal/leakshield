@@ -49,7 +49,11 @@ export interface GuardConfig {
     max_operation_units?: number;
     show_line_numbers: boolean;
     preview_length: number;
-    encoding_detection: boolean;
+    /**
+     * Encode decode depth: 0 off, 1 one layer. Depth 2 (nested) is reserved
+     * and rejected at load until nested decoding lands.
+     */
+    encoding_depth: 0 | 1 | 2;
     env_files?: string[];
     /** Built-in rule id → enabled. Absent id = the rule's own default (opt-in rules stay off). */
     rule_overrides?: Record<string, boolean>;

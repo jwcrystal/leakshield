@@ -368,7 +368,7 @@ function scanTextInternal(text: string, config: GuardConfig, opts?: ScanOptions)
 
 export function scanText(text: string, config: GuardConfig, opts?: ScanOptions): ScanResult {
   // If encoding detection is enabled, use the enhanced scanner
-  if (config.settings.encoding_detection) {
+  if (config.settings.encoding_depth > 0) {
     const result = encoding.scanTextWithDecoding(text, config, opts);
     // Decoded findings carry offsets of the decoded string; anchor them to
     // spans of `text` so redaction and previews apply to the right bytes.

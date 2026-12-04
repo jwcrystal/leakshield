@@ -49,6 +49,44 @@ const CustomRuleSchema = z.object({
   path: z.array(z.string().min(1).max(MAX_RULE_PATH_LENGTH)).max(MAX_RULE_PATH_ENTRIES).optional(),
 });
 
+type EncodingDepth = 0 | 1 | 2;
+/**
+ * Resolve the deprecated boolean and the depth into one value. Depth 2 stays
+ * rejected until nested decoding lands; the two inputs may not disagree.
+ */
+function resolveEncodingDepth(settings: {
+  encoding_detection?: boolean;
+  encoding_depth?: number;
+}): { depth?: EncodingDepth; error?: string } {
+  const legacy = settings.encoding_detection;
+  const explicit = settings.encoding_depth;
+  if (explicit !== undefined) {
+    if (legacy === true && explicit === 0) {
+      return { error: "encoding_detection: true conflicts with encoding_depth: 0" };
+    }
+    if (legacy === false && explicit >= 1) {
+      return { error: "encoding_detection: false conflicts with encoding_depth >= 1" };
+    }
+    if (explicit === 2) {
+      return { error: "encoding_depth: 2 is not available yet (nested decoding has not landed)" };
+    }
+    return { depth: explicit as EncodingDepth };
+  }
+  return { depth: legacy === true ? 1 : 0 };
+}
+
+/**
+ * Hosts and the --enable-encoding-detection flag force encoding detection on.
+ * A future deeper level is kept, never downgraded.
+ */
+export function withEncodingDetection(config: GuardConfig): GuardConfig {
+  const depth = config.settings.encoding_depth;
+  return {
+    ...config,
+    settings: { ...config.settings, encoding_depth: depth >= 1 ? depth : 1 },
+  };
+}
+
 export const GuardConfigSchema = plainObject(z.object({
   nda_keywords: z.array(z.string().min(1).max(MAX_DYNAMIC_RULE_LENGTH)).max(MAX_NDA_KEYWORDS).default(["CONFIDENTIAL", "INTERNAL ONLY", "DO NOT SHARE", "NDA"]),
   private_domains: z.array(z.string().min(1).max(MAX_PRIVATE_DOMAIN_LENGTH)).max(MAX_PRIVATE_DOMAINS).default([]),
@@ -59,13 +97,19 @@ export const GuardConfigSchema = plainObject(z.object({
     max_operation_units: z.number().int().min(MIN_MAX_OPERATION_UNITS).max(MAX_MAX_OPERATION_UNITS).default(DEFAULT_MAX_OPERATION_UNITS),
     show_line_numbers: z.boolean().default(true),
     preview_length: z.number().int().positive().default(60),
-    encoding_detection: z.boolean().default(false),
+    /** Deprecated: use encoding_depth. true -> 1, false -> 0 when depth is unset. */
+    encoding_detection: z.boolean().optional(),
+    encoding_depth: z.number().int().min(0).max(2).optional(),
     env_files: z.array(z.string().min(1).max(MAX_ENV_FILE_PATH_LENGTH)).max(16).default([]),
     rule_overrides: z.record(z.string().min(1), z.boolean()).default({}),
     private_cidrs: z.array(z.string().min(1).max(64)).max(64).default([]),
     allowlist: z.array(AllowEntry).max(MAX_GLOBAL_ALLOW_ENTRIES).default([]),
   })).prefault({}),
 })).superRefine((config, ctx) => {
+  const depth = resolveEncodingDepth(config.settings);
+  if (depth.error !== undefined) {
+    ctx.addIssue({ code: "custom", path: ["settings"], message: depth.error });
+  }
   // Unknown rule ids in `rule_overrides` fail the parse (fail-closed): a typo
   // must never silently leave a rule in the wrong state.
   const overrides = config.settings.rule_overrides ?? {};
@@ -108,6 +152,13 @@ export const GuardConfigSchema = plainObject(z.object({
       });
     }
   });
+}).transform((config) => {
+  const { encoding_detection: _deprecated, ...settings } = config.settings;
+  // superRefine rejected every input that cannot resolve.
+  return {
+    ...config,
+    settings: { ...settings, encoding_depth: resolveEncodingDepth(config.settings).depth ?? 0 },
+  };
 });
 
 function finalizeConfig(config: GuardConfig, workspaceRoot: string): GuardConfig {

@@ -29,10 +29,10 @@ describe("i18n — scan warning labels", () => {
   const long = `${KEY} ${"x".repeat(100)}`;
 
   it.each([
-    ["en", encoded, { encoding_detection: true }, "[WARNING: Encoded content: Base64]"],
-    ["zh-TW", encoded, { encoding_detection: true }, "[WARNING: 編碼檢測: Base64]"],
-    ["en", long, { encoding_detection: true, max_chars: 40 }, "[WARNING: Content truncated]"],
-    ["zh-TW", long, { encoding_detection: true, max_chars: 40 }, "[WARNING: 內容截斷]"],
+    ["en", encoded, { encoding_depth: 1 }, "[WARNING: Encoded content: Base64]"],
+    ["zh-TW", encoded, { encoding_depth: 1 }, "[WARNING: 編碼檢測: Base64]"],
+    ["en", long, { encoding_depth: 1, max_chars: 40 }, "[WARNING: Content truncated]"],
+    ["zh-TW", long, { encoding_depth: 1, max_chars: 40 }, "[WARNING: 內容截斷]"],
     ["en", long, { max_chars: 40 }, "[WARNING: Content truncated]"],
     ["zh-TW", long, { max_chars: 40 }, "[WARNING: 內容截斷]"],
     ["en", zeroWidth, {}, "[WARNING: Zero-width characters]"],

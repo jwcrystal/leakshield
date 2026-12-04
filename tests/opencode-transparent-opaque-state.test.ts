@@ -5,7 +5,7 @@ import type { GuardConfig } from "../src/types.js";
 const EMAIL = "opaque-canary@example.org";
 const config: GuardConfig = {
   nda_keywords: [], private_domains: [], custom_rules: [],
-  settings: { max_chars: 200000, show_line_numbers: false, severity_threshold: "medium", scan_commands: true, ignore_patterns: [], encoding_detection: true },
+  settings: { max_chars: 200000, show_line_numbers: false, severity_threshold: "medium", scan_commands: true, ignore_patterns: [], encoding_depth: 1 },
 };
 const guards: ReturnType<typeof createTransparentSessionGuard>[] = [];
 afterEach(async () => {

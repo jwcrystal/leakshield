@@ -13,7 +13,7 @@ const config: GuardConfig = {
     max_chars: 200000,
     show_line_numbers: true,
     preview_length: 60,
-    encoding_detection: true,
+    encoding_depth: 1,
   },
 };
 
@@ -137,13 +137,13 @@ describe("filterBySeverity keeps the scan warnings", () => {
   });
 
   it("keeps the truncation warning with encoding detection off", () => {
-    const small: GuardConfig = { ...config, settings: { ...config.settings, max_chars: 20, encoding_detection: false } };
+    const small: GuardConfig = { ...config, settings: { ...config.settings, max_chars: 20, encoding_depth: 0 } };
     const filtered = filterBySeverity(scanText(`${KEY} ${"x".repeat(100)}`, small), "low");
     expect(filtered.summary).toContain("Content truncated");
   });
 
   it("adds no suffix when there is no warning", () => {
-    const filtered = filterBySeverity(scanText(`token=${KEY}`, { ...config, settings: { ...config.settings, encoding_detection: false } }), "low");
+    const filtered = filterBySeverity(scanText(`token=${KEY}`, { ...config, settings: { ...config.settings, encoding_depth: 0 } }), "low");
     expect(filtered.summary).not.toContain("[WARNING:");
   });
 });

@@ -100,6 +100,17 @@ describe("nested decoding (encoding_depth: 2)", () => {
     expect(anchored.safe).toBe(false);
   });
 
+  it("detects a hidden character inside the inner encoded run", () => {
+    const inner = BASE64(AWS_KEY);
+    const hiddenInner = `${inner.slice(0, 8)}\u200B${inner.slice(8)}`;
+    const outer = BASE64(hiddenInner);
+    const cfg = config(2);
+    expect(scanText(outer, cfg).safe).toBe(false);
+    const decision = toDecisionResult(scanText(outer, cfg), outer, cfg);
+    expect(decision.redactedContent).toBeDefined();
+    expect(decision.redactedContent).not.toContain(outer);
+  });
+
   it("masks a nested secret even when the first URL layer already has a finding", () => {
     // First layer decodes to CONFIDENTIAL (a direct finding) followed by a
     // Base64 AWS key. Masking only the first finding's span used to leave the

@@ -440,50 +440,82 @@ function decodeNestedLayer(
 ): NestedDecode {
   const findings: NestedFinding[] = [];
   let wasTruncated = false;
-  const collect = (
-    kind: DecodeKind,
-    decoded: DecodingResult,
-    minConfidence: number,
-    span: SourceSpan | null,
-  ): void => {
-    if (decoded.confidence < minConfidence) return;
-    const result = runScan(kind, decoded.decoded);
-    if (result === null) return; // budget exhausted
-    if (result.was_truncated) wasTruncated = true;
-    if (!result.safe) {
-      for (const finding of result.findings) findings.push({ finding, span });
-    }
-  };
-  for (const candidate of detectBase64Matches(text, minBase64Entropy)) {
-    if (exhausted()) break;
-    const decoded = tryDecodeBase64(candidate.text);
-    if (decoded !== null) {
-      collect("Base64", decoded, 0.6, { start: candidate.index, end: candidate.index + candidate.text.length });
+  // A zero-width or folded character inside the inner run breaks candidate
+  // detection exactly as it does at the first layer, so inspect the same
+  // normalized views. Their spans map back to `text`; a span that cannot be
+  // mapped stays null, which the caller treats as unattributable.
+  const stripped = text.replace(ZERO_WIDTH_CHARS, "");
+  const folded = foldConfusables(stripped);
+  const sources = [...new Set([text, stripped, folded])];
+  let strippedIndex: number[] | null = null;
+  if (stripped !== text) {
+    const zeroWidthChar = new RegExp(ZERO_WIDTH_CHARS.source);
+    strippedIndex = [];
+    for (let index = 0; index < text.length; index += 1) {
+      if (zeroWidthChar.test(text[index])) continue;
+      strippedIndex.push(index);
     }
   }
-  if (!exhausted() && (PERCENT_RUN.test(text) || text.includes("+"))) {
-    const segments = decodeSegments(text, { plusAsSpace: true });
-    if (segments.changed) {
-      const decoded: DecodingResult = {
-        decoded: segments.decoded,
-        encoding_type: "URL",
-        confidence: SENSITIVE_HINT.test(segments.decoded) ? 0.85 : 0.5,
-      };
-      // A whole-source URL decode has no candidate span: each finding's span
-      // is where its decoded material came from in `text`.
-      const before = findings.length;
-      collect("URL", decoded, 0.5, null);
-      for (let index = before; index < findings.length; index += 1) {
-        const finding = findings[index].finding;
-        findings[index] = { ...findings[index], span: spanInMap(segments.map, finding) };
+  const toTextSpan = (source: string, span: SourceSpan | null): SourceSpan | null => {
+    if (span === null) return null;
+    if (source === text || strippedIndex === null) return span;
+    const start = strippedIndex[span.start];
+    const last = strippedIndex[span.end - 1];
+    if (start === undefined || last === undefined) return null;
+    return { start, end: last + 1 };
+  };
+  const seen = new Set<string>();
+  const push = (finding: Finding, span: SourceSpan | null): void => {
+    const id = `${findingIdentity(finding)}\0${span?.start}:${span?.end}`;
+    if (seen.has(id)) return;
+    seen.add(id);
+    findings.push({ finding, span });
+  };
+
+  for (const source of sources) {
+    if (exhausted()) break;
+    const add = (
+      kind: DecodeKind,
+      decoded: DecodingResult,
+      minConfidence: number,
+      span: SourceSpan | null,
+      spanOf?: (finding: Finding) => SourceSpan | null,
+    ): void => {
+      if (decoded.confidence < minConfidence) return;
+      const result = runScan(kind, decoded.decoded);
+      if (result === null) return; // budget exhausted
+      if (result.was_truncated) wasTruncated = true;
+      if (result.safe) return;
+      for (const finding of result.findings) {
+        push(finding, toTextSpan(source, spanOf === undefined ? span : spanOf(finding)));
+      }
+    };
+    for (const candidate of detectBase64Matches(source, minBase64Entropy)) {
+      if (exhausted()) break;
+      const decoded = tryDecodeBase64(candidate.text);
+      if (decoded !== null) {
+        add("Base64", decoded, 0.6, { start: candidate.index, end: candidate.index + candidate.text.length });
       }
     }
-  }
-  for (const candidate of detectHexMatches(text)) {
-    if (exhausted()) break;
-    const decoded = tryDecodeHex(candidate.text);
-    if (decoded !== null) {
-      collect("Hex", decoded, 0.5, { start: candidate.index, end: candidate.index + candidate.text.length });
+    if (!exhausted() && (PERCENT_RUN.test(source) || source.includes("+"))) {
+      const segments = decodeSegments(source, { plusAsSpace: true });
+      if (segments.changed) {
+        const decoded: DecodingResult = {
+          decoded: segments.decoded,
+          encoding_type: "URL",
+          confidence: SENSITIVE_HINT.test(segments.decoded) ? 0.85 : 0.5,
+        };
+        // A whole-source URL decode has no candidate span: each finding's span
+        // is where its decoded material came from in the source view.
+        add("URL", decoded, 0.5, null, (finding) => spanInMap(segments.map, finding));
+      }
+    }
+    for (const candidate of detectHexMatches(source)) {
+      if (exhausted()) break;
+      const decoded = tryDecodeHex(candidate.text);
+      if (decoded !== null) {
+        add("Hex", decoded, 0.5, { start: candidate.index, end: candidate.index + candidate.text.length });
+      }
     }
   }
   return { findings, wasTruncated };

@@ -385,7 +385,9 @@ CHANGELOG 已更新；`tests/config.test.ts` 新增遷移、衝突、depth 2、h
 實作結果（2026-12-04，PR 待開）：第一層解碼後（無論該層是否已有 finding），
 `decodeNestedLayer` 對同一份已解碼文字再跑一次 Base64／URL／Hex 偵測與
 `scanTextInternal`（內層絕不回到 `scanText`），最多兩層；plus-only 的 form
-編碼（只有 `+`、沒有 percent run）也會在內層解碼。第一層 findings 與巢狀
+編碼（只有 `+`、沒有 percent run）也會在內層解碼，內層文字也會再看
+stripped／folded 兩種正規化視圖（零寬／同形字藏在內層 run 裡時仍可命中，
+span 用 index map 映回解碼文字，映不回就 null 讓 attribution fail closed）。第一層 findings 與巢狀
 findings 會合併，因為整段 URL 解碼只遮自己 finding 的 span，不能假設外層
 候選整個被遮掉。巢狀 finding 以
 「內層編碼素材在上一層文字中的 span」回傳，呼叫端再經外層 `decodeSegments`
@@ -402,8 +404,8 @@ schema 開放 `encoding_depth: 2`，host 的 `withEncodingDetection` 不降級�
 hex→Base64、三層不遞迴、hidden fail closed、預算、長識別字反例）；
 `tests/encoding-hidden-source.test.ts` 補 depth 2 的 mask／restore 與 hidden
 fail closed；`tests/config.test.ts` 的 depth 2 由拒絕改為接受。Codex 兩個 P1 的回歸
-（第一層已有 finding 時仍要巢狀、plus-only 巢狀）也已補上。全套 2,292
-tests 綠、`tsc` 乾淨。仍未做：5.3 doctor 回報有效 depth／deprecated key。
+（第一層已有 finding 時仍要巢狀、plus-only 巢狀、內層零寬／同形字）也已
+補上。全套 2,293 tests 綠、`tsc` 乾淨。仍未做：5.3 doctor 回報有效 depth／deprecated key。
 
 ### 步驟 6：明確不做
 

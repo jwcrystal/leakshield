@@ -2,6 +2,12 @@
 
 All notable changes are listed here.
 
+## Unreleased
+
+### Changed
+
+- Encoding detection is configured by `settings.encoding_depth` (`0` off, `1` decode one layer). `settings.encoding_detection` is still read as a deprecated alias (`true` → `1`, `false` → `0`) and is dropped from the resolved config; conflicting values fail the load. `encoding_depth: 2` is rejected until nested decoding lands. The OpenCode plugin, pi and Claude Code keep forcing at least depth 1.
+
 ## 0.5.9 — 2026-12-03
 
 ### Changed

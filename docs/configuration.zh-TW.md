@@ -18,7 +18,7 @@
 | `settings.max_operation_units` | `16777216`（16 Mi units） | 單次遮罩／還原操作的輸入＋輸出合計 UTF-16 units（1–64 Mi units）。很長的 session 要兩個一起調 | — |
 | `settings.show_line_numbers` | `true` | 命中結果是否附上行號與欄位 | — |
 | `settings.preview_length` | `60` | 第一個命中周圍、已遮罩的 `safePreview` 摘錄長度 | [敏感資訊預覽行為](cli.zh-TW.md#敏感資訊預覽行為) |
-| `settings.encoding_detection` | `false` | 掃描前先解碼 Base64、URL、Hex 文字（OpenCode plugin 一律開啟） | [編碼檢測功能](cli.zh-TW.md#編碼檢測功能) |
+| `settings.encoding_depth` | `0` | 掃描前先解碼 Base64、URL、Hex 文字：`0` 關閉、`1` 解一層。已棄用的 `encoding_detection` 布林值仍會讀取（`true` → `1`），兩者衝突會讓設定載入失敗；OpenCode plugin、pi、Claude Code 一律至少 `1` | [編碼檢測功能](cli.zh-TW.md#編碼檢測功能) |
 | `settings.env_files` | 無 | 要做精確值比對的檔案 | [`.env` 精確值偵測](#env-精確值偵測) |
 | `settings.rule_overrides` | `{}` | 依 id 開關內建規則，例如 `{ url: true, email: false }`。不認得的 id 會讓設定載入失敗 | [內建規則 id](#內建規則-id) |
 | `settings.private_cidrs` | RFC 1918、CGNAT、link-local | opt-in 的 `private-ipv4` 規則要偵測的 IPv4 網段。列出清單會**取代**預設網段，例如只偵測自己的 VPN。CIDR 格式錯誤會讓設定載入失敗 | — |
@@ -51,7 +51,7 @@ private_domains:
   - "internal.example.com"
 
 settings:
-  encoding_detection: false
+  encoding_depth: 0
   rule_overrides:
     private-ipv4: true
   private_cidrs:

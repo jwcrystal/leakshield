@@ -1,6 +1,13 @@
 import path from "node:path";
+import fs from "node:fs";
+import os from "node:os";
 import { describe, expect, it } from "vitest";
-import { runClaudeCodeDoctor, type ClaudeCodeDoctorDeps, type ProxyProbe } from "../src/adapters/claude-code/doctor.js";
+import {
+  claudeCodeEncodingDepth,
+  runClaudeCodeDoctor,
+  type ClaudeCodeDoctorDeps,
+  type ProxyProbe,
+} from "../src/adapters/claude-code/doctor.js";
 import { doctorExitCode, formatDoctorReport, type DoctorReport } from "../src/doctor-report.js";
 
 const HOME = "/home/u";
@@ -35,6 +42,29 @@ describe("Claude Code doctor", () => {
   it("skips when claude is not installed", async () => {
     const checks = await runClaudeCodeDoctor(deps({ claude: null }));
     expect(checks).toEqual([expect.objectContaining({ id: "claude-code", state: "skip" })]);
+  });
+
+  it("resolves the proxy's default config and ignores LEAKSHIELD_CONFIG", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "claude-doctor-"));
+    const dir = path.join(tmp, ".leakshield");
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "guard.config.yaml");
+    const previous = process.env.LEAKSHIELD_CONFIG;
+    try {
+      fs.writeFileSync(file, "settings:\n  encoding_depth: 2\n", "utf-8");
+      expect(claudeCodeEncodingDepth(tmp)).toEqual({ depth: 2, deprecated: false });
+
+      // The proxy ignores this variable; doctor must not read it either.
+      process.env.LEAKSHIELD_CONFIG = "/nonexistent/leakshield.yaml";
+      expect(claudeCodeEncodingDepth(tmp)).toEqual({ depth: 2, deprecated: false });
+
+      fs.writeFileSync(file, "settings:\n  encoding_detection: true\n", "utf-8");
+      expect(claudeCodeEncodingDepth(tmp)).toEqual({ depth: 1, deprecated: true });
+    } finally {
+      if (previous === undefined) delete process.env.LEAKSHIELD_CONFIG;
+      else process.env.LEAKSHIELD_CONFIG = previous;
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it("reports the effective encoding depth and the deprecated alias", async () => {

@@ -27,6 +27,20 @@ export interface ClaudeCodeDoctorDeps {
 const PROXY_URL = `http://${DEFAULT_PROXY_HOST}:${DEFAULT_PROXY_PORT}`;
 const ALTERNATE_PROVIDERS = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
 
+/**
+ * Depth of the config the proxy uses when it is started without --config.
+ * The proxy never reads LEAKSHIELD_CONFIG, and doctor cannot see a running
+ * proxy's flag, so this function deliberately ignores the env override.
+ */
+export function claudeCodeEncodingDepth(cwd: string): EncodingDepthSummary | null {
+  try {
+    const config = loadConfig(undefined, cwd);
+    return encodingDepthSummary(config, findConfigPath(undefined, cwd));
+  } catch {
+    return null;
+  }
+}
+
 export function createClaudeCodeDoctorDeps(): ClaudeCodeDoctorDeps {
   return {
     claudeVersion() {
@@ -62,13 +76,10 @@ export function createClaudeCodeDoctorDeps(): ClaudeCodeDoctorDeps {
     cwd: process.cwd(),
     home: os.homedir(),
     encodingDepth() {
-      try {
-        const cwd = process.cwd();
-        const config = loadConfig(process.env.LEAKSHIELD_CONFIG, cwd);
-        return encodingDepthSummary(config, findConfigPath(process.env.LEAKSHIELD_CONFIG, cwd));
-      } catch {
-        return null;
-      }
+      // The Claude Code proxy only reads its --config flag (or the default
+      // discovery); it does not read LEAKSHIELD_CONFIG. Doctor cannot see the
+      // running proxy's flag, so report the default config and say so.
+      return claudeCodeEncodingDepth(process.cwd());
     },
   };
 }
@@ -142,7 +153,7 @@ export async function runClaudeCodeDoctor(deps: ClaudeCodeDoctorDeps): Promise<D
     checks.push({
       id: "claude-code-encoding-depth",
       state: encoding.deprecated ? "warn" : "ok",
-      detail: `Encoding depth ${encoding.depth} (${layer}) for the Claude Code proxy; this host forces at least one layer.${encoding.deprecated ? " The guard config still sets settings.encoding_detection, which is deprecated." : ""}`,
+      detail: `Encoding depth ${encoding.depth} (${layer}) for the Claude Code proxy's default guard config; this host forces at least one layer. A --config override passed to --claude-code-proxy is not visible to doctor.${encoding.deprecated ? " The guard config still sets settings.encoding_detection, which is deprecated." : ""}`,
       ...(encoding.deprecated
         ? { fix: "Rename settings.encoding_detection to settings.encoding_depth (true -> 1, false -> 0)." }
         : {}),

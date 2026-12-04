@@ -393,7 +393,10 @@ OpenCode（`encoding-depth`）、pi（`pi-encoding-depth`）、Claude Code
 false -> 0).`。pi 與 Claude Code 的 doctor deps 新增選用 `encodingDepth()`，
 讀不到或載入失敗時不產生該 check（不影響原有 verdict）。
 `tests/config.test.ts` 補 summary／舊 key 偵測；三個 doctor 測試各補 ok 與
-warn 案例。全套 2,298 tests 綠、`tsc` 乾淨。
+warn 案例。Claude Code proxy 只讀自己的 `--config`（或預設探索），不讀
+`LEAKSHIELD_CONFIG`，doctor 看不到執行中 proxy 的旗標，因此 Claude 的 check
+明確標示是「proxy 預設 config」並註明 `--config` 覆寫不在此檢查內；測試釘住
+不讀 `LEAKSHIELD_CONFIG`。全套 2,299 tests 綠、`tsc` 乾淨。
 
 #### 5.6：巢狀解碼與開放 depth 2（已實作）
 

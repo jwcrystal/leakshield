@@ -1,7 +1,7 @@
 # Placeholder 原子性：token-aware rescan 與 substitution artifact
 
 - 日期：2026-12-05
-- 狀態：計畫；尚未實作
+- 狀態：步驟 1–2 已實作（PR 待開）；property／fuzz 與 transport 路徑檢查待做
 - 基線：LeakShield 0.5.11（`fd30b9c`）
 - Issue：[#189](https://github.com/jwcrystal/leakshield/issues/189)
 - Reviewer：`openai/gpt-6.1-sol#high`（session `ses_dbdfd3870ffeJcXSvEYYdxrNtl`），

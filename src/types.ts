@@ -153,6 +153,26 @@ export interface RedactResult {
   summary: string;
 }
 
+/** A UTF-16 code-unit span, half-open [start, end). */
+export interface Utf16Span {
+  start: number;
+  end: number;
+}
+
+/**
+ * The context a `Rule.validate` callback receives.
+ *
+ * `tokens` lists the spans of placeholders this session already issued, in the
+ * SAME representation as `text` (and therefore only present when the caller
+ * knows that representation's ownership). It is absent for plain scans of
+ * user-supplied text, where byte shape alone is not proof of ownership.
+ */
+export interface RuleValidationContext {
+  text: string;
+  index: number;
+  tokens?: readonly Utf16Span[];
+}
+
 export interface Rule {
   type: FindingType;
   severity: Finding["severity"];
@@ -184,9 +204,10 @@ export interface Rule {
    * `context` carries the scanned text and the match offset for rules whose
    * meaning depends on surrounding syntax (an email-shaped span that is really
    * an SSH remote authority). It is supplied by the engine, never by callers
-   * that only know the matched string.
+   * that only know the matched string. `context.tokens` holds the session's
+   * issued placeholder spans when the caller knows them.
    */
-  validate?: (match: string, context: { text: string; index: number }) => boolean;
+  validate?: (match: string, context: RuleValidationContext) => boolean;
   /**
    * Characters at the start of `pattern`'s match that are syntax, not the
    * finding. The engine reports and redacts from `match.index + skipPrefix`.

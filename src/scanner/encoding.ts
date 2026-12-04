@@ -45,6 +45,15 @@ interface DecodeState {
  * scan. Returns null once the budget is exhausted, so callers fail closed
  * instead of continuing to decode.
  */
+/**
+ * Decoded payloads have their own coordinates. A token span supplied for the
+ * source text points at unrelated bytes here, so ownership is never carried
+ * across a decode.
+ */
+function withoutTokenOwnership(opts: ScanOptions | undefined): ScanOptions | undefined {
+  return opts?.tokenSpans === undefined ? opts : { ...opts, tokenSpans: [] };
+}
+
 function scanDecoded(
   state: DecodeState,
   kind: "Base64" | "URL" | "Hex",
@@ -68,7 +77,7 @@ function scanDecoded(
       return null;
     }
   }
-  const result = scanTextInternal(decoded, config, opts);
+  const result = scanTextInternal(decoded, config, withoutTokenOwnership(opts));
   state.scans.set(key, result);
   return result;
 }
@@ -1289,7 +1298,7 @@ function locateEncoded(
   const base64Floor = base64EntropyFloor(config);
   const runScan = (kind: DecodeKind, decoded: string): ScanResult | null =>
     state === undefined
-      ? scanTextInternal(decoded, config, opts)
+      ? scanTextInternal(decoded, config, withoutTokenOwnership(opts))
       : scanDecoded(state, kind, decoded, config, opts);
 
   const locate = (
@@ -1368,7 +1377,7 @@ function locateUrlRuns(
 
   const runScan = (kind: DecodeKind, decoded: string): ScanResult | null =>
     state === undefined
-      ? scanTextInternal(decoded, config, opts)
+      ? scanTextInternal(decoded, config, withoutTokenOwnership(opts))
       : scanDecoded(state, kind, decoded, config, opts);
   const result = runScan("URL", decodedText);
   if (result === null) return { runs: [], evasion: false, budgetExceeded: true };

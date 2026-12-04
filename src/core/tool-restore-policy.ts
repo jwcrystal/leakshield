@@ -1,4 +1,5 @@
 import { containsTokenPrefix } from "../decision/pseudonymization.js";
+import { issuedPlaceholderScan } from "./placeholder-grammar.js";
 import { FINDING_TYPES } from "../types.js";
 
 /** Shell syntax excluded from unquoted literal words. Known tokens are
@@ -296,8 +297,7 @@ export function isWgetExecuteCommand(text: string): boolean {
   });
 }
 /** Matches a fully formed reserved token (either version), for per-token shell safety checks. */
-export const TOKEN_SCAN =
-  /\[SGP1:[0-9a-f]{32}-\d{8,12}\]|\[SGP2:[A-Z][A-Z_]{0,31}-[a-z]{4}-[a-z]{4}-[a-z]{4}\]/g;
+export const TOKEN_SCAN = issuedPlaceholderScan();
 
 /**
  * Relaxed (brackets optional, separators up to 4 non-alphanumerics, any case)

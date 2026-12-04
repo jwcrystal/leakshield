@@ -8,7 +8,8 @@
 import { initWindowsEncoding } from "./utils/win-encoding.js";
 import { runCli } from "./transports/cli.js";
 import { runWeb } from "./transports/web.js";
-import { HELP_TEXT, isHelpRequest } from "./help.js";
+import { HELP_TEXT, isHelpRequest, isVersionRequest } from "./help.js";
+import { packageVersion } from "./version.js";
 
 // Re-export for tests and external consumers
 export type { GuardConfig, Finding, ScanResult, FindingType, Rule } from "./types.js";
@@ -61,6 +62,8 @@ if (isPiMode) {
   process.exitCode = 2;
 } else if (isHelpRequest(args)) {
   console.log(HELP_TEXT);
+} else if (isVersionRequest(args)) {
+  console.log(`leakshield ${packageVersion()}`);
 } else if (isForgetMode) {
   // W2/B5: active erasure of persisted mappings. Content-free output.
   const { runForget } = await import("./forget.js");

@@ -45,9 +45,49 @@ pi (the LeakShield extension runs inside pi; see docs/pi.md):
 Forget options:
   --path <file>                  Mapping store location (default: ~/.local/share/leakshield/SGP.db)
 
+Other:
+  --version, -v                  Show the LeakShield version
+
 Exit codes: 0 = safe, 1 = findings detected, 2 = file not found
 `;
 
+/**
+ * Options whose next argument is their value. A flag-shaped value (for example
+ * `--text "--version"`) is content, not a top-level flag; skip it so the
+ * version/help checks do not hijack a scan.
+ */
+const VALUE_OPTIONS = new Set([
+  "--port",
+  "--session",
+  "--path",
+  "--text",
+  "--file",
+  "--dir",
+  "--ext",
+  "--format",
+  "--min-severity",
+  "--out",
+  "--upstream",
+  "--config",
+  "--attachments",
+]);
+
+function hasTopLevelFlag(args: readonly string[], flags: readonly string[]): boolean {
+  for (let index = 2; index < args.length; index += 1) {
+    const arg = args[index];
+    if (VALUE_OPTIONS.has(arg)) {
+      index += 1;
+      continue;
+    }
+    if (flags.includes(arg)) return true;
+  }
+  return false;
+}
+
 export function isHelpRequest(args: readonly string[]): boolean {
-  return args.includes("--help") || args.includes("-h");
+  return hasTopLevelFlag(args, ["--help", "-h"]);
+}
+
+export function isVersionRequest(args: readonly string[]): boolean {
+  return hasTopLevelFlag(args, ["--version", "-v"]);
 }

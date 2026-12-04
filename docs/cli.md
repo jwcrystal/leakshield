@@ -56,6 +56,7 @@ Redacted output goes to **stdout**; the findings summary goes to **stderr** so t
 
 | Option | Description |
 |--------|-------------|
+| `--version`, `-v` | Print the LeakShield version and exit |
 | `--format json` | JSON output (CI/CD friendly) |
 | `--min-severity high` | Only report HIGH (or `medium` / `low`) |
 | `--allow-outside` | Allow scanning paths outside the current working directory (disabled by default) |

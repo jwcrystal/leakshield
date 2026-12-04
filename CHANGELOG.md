@@ -2,6 +2,12 @@
 
 All notable changes are listed here.
 
+## Unreleased
+
+### Fixed
+
+- A whole-source URL decode turns `+` into a space and can report a second email from a plus-containing address (for example a GitHub noreply address) whose source span is inside the direct finding. The input scan now treats that decoded finding as covered by the direct finding, so the request is masked instead of refused with `encoded_content`.
+
 ## 0.5.11 — 2026-12-05
 
 ### Added

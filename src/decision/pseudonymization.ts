@@ -560,10 +560,6 @@ function urlContextHazard(
   if (!segments.changed) return null;
   const reassembled = segments.decoded;
   const ownedRanges = segments.retained;
-  const directSpans = new Set<string>();
-  for (const finding of directFindings) {
-    directSpans.add(`${finding.match_start}:${finding.match_end}:${finding.match_text}`);
-  }
   let scan: ScanResult;
   try {
     scan = scanTextInternal(reassembled, config, MODEL_BOUNDARY_SCAN);
@@ -589,20 +585,36 @@ function urlContextHazard(
     // Token interior in the changed representation: exempt before overlap.
     if (containedInAnySpan({ start, end }, ownedRanges)) continue;
     // Only a decoded unit can form a crossing the direct scan cannot see. A
-    // finding with no hot unit is byte-identical to the source, so the direct
-    // scan reports it at the same span and splitAroundOwnedTokens masks it; an
-    // unrelated distant escape must not turn it into a decoded crossing. The
-    // direct finding is required because a lookaround outside the span can
-    // still be enabled by a neighbouring decoded unit: without it, keep the
-    // fail-closed rejection.
+    // finding with no hot unit is byte-identical to the source, or differs only
+    // at a decoded boundary, so the direct scan reports it at the same span or
+    // a containing span and splitAroundOwnedTokens masks it; an unrelated
+    // distant escape must not turn it into a decoded crossing. The direct
+    // finding is required because a lookaround outside the span can still be
+    // enabled by a neighbouring decoded unit: without it, keep the fail-closed
+    // rejection.
     let decoded = false;
     for (let index = start; index < end && !decoded; index += 1) {
       decoded = segments.map.hot[index];
     }
     if (!decoded) {
+      // The direct scan must also cover findings whose span grew or shrank at a
+      // decoded boundary (for example a "+" terminating a URL match). Requiring
+      // the exact same span/text rejected a direct finding that still contains
+      // the mapped span, which would block a maskable request. If a direct
+      // finding contains this span, splitAroundOwnedTokens masks that raw range.
       const spanStart = segments.map.start[start];
       const spanEnd = segments.map.end[end - 1];
-      if (directSpans.has(`${spanStart}:${spanEnd}:${matched}`)) continue;
+      const coveredByDirect = directFindings.some((finding) => {
+        const directStart = finding.match_start;
+        const directEnd = finding.match_end;
+        return (
+          typeof directStart === "number" &&
+          typeof directEnd === "number" &&
+          directStart <= spanStart &&
+          directEnd >= spanEnd
+        );
+      });
+      if (coveredByDirect) continue;
     }
     // Everything else is decoded sensitive content. A maskable (input)
     // scan tolerates only findings that touch no retained token fragment

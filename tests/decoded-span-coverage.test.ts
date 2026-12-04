@@ -57,4 +57,27 @@ describe("decoded span covered by a direct finding", () => {
       value: { note: PAYLOAD },
     });
   });
+
+  it("fails closed when the covering direct finding exists only in the segment", () => {
+    // A rule anchored to the segment start matches after an owned token, but
+    // the full-string scan cannot match it there. Treating that segment-local
+    // finding as coverage would leave `foo+bar` unmasked.
+    const rules = [
+      { description: "anchored-prefix", pattern: "^foo\\+bar", severity: "HIGH" as const },
+      { description: "decoded-bar", pattern: "(?<=^foo )bar", severity: "HIGH" as const },
+    ];
+    const created = createPseudonymizer({ ...config, custom_rules: rules });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    const issued = created.protectText("s", "sk-Abcdef1234567890abcdef");
+    expect(issued.ok).toBe(true);
+    if (!issued.ok) return;
+
+    const payload = `${issued.text}foo+bar %62ob%40example%2Ecom`;
+    expect(created.protectTextForModel("s", payload)).toEqual({
+      ok: false,
+      reason: "encoded_content",
+    });
+  });
 });

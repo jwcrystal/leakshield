@@ -15,6 +15,8 @@ All notable changes are listed here.
 
 ### Fixed
 
+- A malformed percent escape (for example `%FF`) no longer disables decoding for the rest of its contiguous `%XX` run. The decoder now keeps only the invalid escape literal and still decodes every valid UTF-8 sequence around it, so a bad byte cannot hide a percent-encoded secret in the same run.
+
 - A direct finding that contains the decoded span no longer turns a request into `encoded_content` when URL decoding shifts the finding boundary (for example a `+` terminating a URL match) and the direct finding would mask that same raw range.
 
 ## 0.5.9 — 2026-12-03

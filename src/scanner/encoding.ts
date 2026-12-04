@@ -1198,6 +1198,51 @@ export function anchorDecodedFindings(
       );
     }
   }
+  // A decoded finding can be covered by a direct finding or by a run that
+  // does not retain its identity (for example a LOW run spanning a HIGH
+  // decoded finding). Anchor it to the covering direct span so its severity
+  // stays in the decision.
+  const directSpans = scan.original.findings.flatMap((finding) => {
+    const start = finding.match_start;
+    const end = finding.match_end;
+    return typeof start === "number" && typeof end === "number" ? [{ start, end }] : [];
+  });
+  for (const result of scan.decoded) {
+    if (result.kind !== "URL" || result.source !== "raw") continue;
+    for (let index = 0; index < result.findings.length; index += 1) {
+      const finding = result.findings[index];
+      const span = result.findingSpans?.[index];
+      if (span === undefined || span === null) continue;
+      const identity = findingIdentity(finding);
+      const retainedByRun = scan.runs.some(
+        (run) =>
+          run.start <= span.start &&
+          run.end >= span.end &&
+          run.findings.some((candidate) => findingIdentity(candidate) === identity),
+      );
+      const alreadyDirect = scan.original.findings.some(
+        (candidate) =>
+          candidate.match_start === span.start &&
+          candidate.match_end === span.end &&
+          findingIdentity(candidate) === identity,
+      );
+      if (retainedByRun || alreadyDirect) continue;
+      const cover = directSpans.find((direct) => direct.start <= span.start && direct.end >= span.end);
+      if (cover === undefined) continue;
+      const { line, col } = getLineCol(text, cover.start);
+      add(
+        {
+          ...finding,
+          line,
+          column: col,
+          match_start: cover.start,
+          match_end: cover.end,
+          match_text: text.slice(cover.start, cover.end),
+        },
+        identity,
+      );
+    }
+  }
   return anchored;
 }
 

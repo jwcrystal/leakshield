@@ -61,6 +61,15 @@ describe("email rule — SSH transport syntax", () => {
     expect(findings.some((finding) => finding.type === "NDA_KEYWORD")).toBe(true);
     expect(findings.some((finding) => finding.type === "PII_EMAIL")).toBe(false);
   });
+  it.each([
+    ["v2", "[SGP2:NDA_KEYWORD-wxyz-abcd-efgh]"],
+    ["v1", `[SGP1:${"a".repeat(32)}-12345678]`],
+  ])("keeps a %s placeholder path start classified as a remote", (_label, placeholder) => {
+    // The first path character can itself be masked. Replacing `project-hermes`
+    // with a placeholder must not turn the remote's `user@host` into an email.
+    const findings = scanText(`git@${HOST}:${placeholder}/team/repo.git`, config).findings;
+    expect(findings.some((finding) => finding.type === "PII_EMAIL")).toBe(false);
+  });
 
   it("does not extend an SSH authority past its closing bracket", () => {
     // The `)` closes the URL; the address after it belongs to prose and must

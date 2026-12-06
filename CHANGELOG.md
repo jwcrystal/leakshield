@@ -2,6 +2,12 @@
 
 All notable changes are listed here.
 
+## 0.5.15 — 2026-12-06
+
+### Fixed
+
+- OpenCode transparent mode no longer refuses Anthropic `thinking` / `redacted_thinking` history blocks. The guard now passes `anthropicThinking: "mask"` (the same path the Claude Code proxy and pi adapters use): thinking text is masked like other text and `signature` / `redacted_thinking` `data` cross verbatim. Before this, a Claude-style model that replays signed thinking history stopped the conversation with `anthropic-content-block-type`. Note the `signature` is verified over the original thinking text, so if masking changes a signed block's text the provider can reject the request.
+
 ## 0.5.14 — 2026-12-05
 
 ### Added

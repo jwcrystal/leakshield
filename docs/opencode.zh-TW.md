@@ -65,7 +65,7 @@ transparent 模式下，`attachments` 決定 media／file part（圖片、PDF、
 
 ### 擴展思考
 
-transparent 模式下，Anthropic `thinking` 與 `redacted_thinking` 歷史 block 會照一般文字遮罩：思考文字進入同一個遮罩交易，而 `signature` 與 `redacted_thinking` 的 `data` 原樣通過，視為不透明的 provider 狀態。0.5.14 之前這些 block 會直接被拒絕，於是會重播帶簽章思考歷史的 Claude 風格模型會讓對話停擺。注意：`signature` 是對原始思考文字簽章的，若遮罩改變了已簽章 block 的文字，provider 可能拒絕該請求——請維持同一 provider／模型，不要期待簽章思考能跨新偵測存活。這些 block 不會在顯示時還原。
+transparent 模式下，Anthropic `thinking` 與 `redacted_thinking` 歷史 block 會照一般文字遮罩：思考文字進入同一個遮罩交易，而 `signature` 與 `redacted_thinking` 的 `data` 原樣通過，視為不透明的 provider 狀態。0.5.14 及之前這些 block 會直接被拒絕，於是會重播帶簽章思考歷史的 Claude 風格模型會讓對話停擺。注意：`signature` 是對原始思考文字簽章的，若遮罩改變了已簽章 block 的文字，provider 可能拒絕該請求——請維持同一 provider／模型，不要期待簽章思考能跨新偵測存活。這些 block 不會在顯示時還原。
 
 OpenCode 目前會記錄並跳過在 plugin factory 執行前就載入失敗的模組，例如套件缺失或 JavaScript 語法錯誤。安裝或升級後，請先用 `sk-` 加至少 20 個英數字元的合成測試 key 執行 smoke test，確認訊息已被 LeakShield 替換，再處理真實機敏資料。
 

@@ -184,4 +184,48 @@ describe("TW_BUSINESS_NO（opt-in）", () => {
       expect(types(`統編 ${value}`, optInConfig)).not.toContain("TW_BUSINESS_NO");
     }
   });
+
+  // 宿主產生的 tool-call id 可能是 UUID 形狀；其中一段剛好通過統編檢查碼。
+  // 結構識別碼不能遮罩，誤判會讓整個 request 被拒（#173 殘留）。
+  const UUID = "53626577-c305-4f39-8604-b2d93b4094dc";
+
+  it("UUID 分段中的 8 位數字不算統編", () => {
+    for (const value of [
+      UUID,
+      `call-${UUID}`,
+      `CALL-${UUID.toUpperCase()}`,
+      `{${UUID}}`,
+      `urn:uuid:${UUID}`,
+      `prefix-${UUID}`,
+    ]) {
+      expect(types(value, optInConfig)).not.toContain("TW_BUSINESS_NO");
+    }
+  });
+
+  it("UUID 之外的同一組數字仍算統編", () => {
+    expect(types("統編 53626577", optInConfig)).toContain("TW_BUSINESS_NO");
+    expect(types("call-53626577", optInConfig)).toContain("TW_BUSINESS_NO");
+  });
+
+  it("UUID 與獨立統編並存時只報獨立那一個", () => {
+    for (const text of [`${UUID} 53626577`, `53626577 ${UUID}`]) {
+      const findings = scanText(text, optInConfig).findings.filter((f) => f.type === "TW_BUSINESS_NO");
+      expect(findings).toHaveLength(1);
+      expect(findings[0].match_text).toBe("53626577");
+    }
+  });
+
+  it("UUID 形狀不成立時，checksum 有效的 8 位數仍會命中", () => {
+    expect(types("53626577-c305-4f39-8604-b2d93b4094dg", optInConfig)).toContain("TW_BUSINESS_NO");
+  });
+
+  it("redactText 保留 UUID，遮罩隔壁的獨立統編", () => {
+    const { redacted } = redactText(`${UUID} 統編 53626577`, optInConfig);
+    expect(redacted).toContain(UUID);
+    expect(redacted).not.toContain("統編 53626577");
+  });
+
+  it("紅字時保留 UUID 內的 8 位數（沒有 finding 可遮）", () => {
+    expect(redactText(UUID, optInConfig).redacted).toBe(UUID);
+  });
 });

@@ -2,6 +2,12 @@
 
 All notable changes are listed here.
 
+## 0.5.16 — 2026-12-06
+
+### Fixed
+
+- `tw-business-no` no longer matches an 8-digit segment inside a UUID-shaped identifier. A host-generated tool-call id such as `call-53626577-c305-4f39-8604-b2d93b4094dc` is a structural identifier that cannot be masked, so a checksum-valid segment refused the whole request; the rule now reuses `credit-card`'s UUID containment check (#49). Standalone business numbers still match, and the same-value body residual still fails closed (#194).
+
 ## 0.5.15 — 2026-12-06
 
 ### Fixed

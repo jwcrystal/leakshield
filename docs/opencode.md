@@ -63,6 +63,10 @@ In transparent mode, `attachments` decides what happens to a media/file part (an
 
 How to adjust: add `"attachments": "allow"` to the plugin options (plural key; `attachment` is not recognised). Keep `"block"` when you cannot vouch for the bytes. Existing conversations can replay originals, subject to the [restart limitations](plugin/transparent-mode.md#restart-limitation); starting a new conversation is not a substitute for verifying recovery. The plugin protects OpenCode model requests only, not other AI clients or local tools.
 
+### Extended thinking
+
+In transparent mode, Anthropic `thinking` and `redacted_thinking` history blocks are masked like other text: the thinking text goes through the same masking transaction, while the `signature` and `redacted_thinking` `data` cross verbatim as opaque provider state. Before 0.5.14 these blocks were refused outright, so a Claude-style model that replays signed thinking history stopped the conversation. Caveat: the `signature` is verified over the original thinking text, so if masking changes a signed block's text the provider can reject the request — keep the session on one provider/model and do not expect signed thinking to survive a new detection. The blocks are not restored in display.
+
 OpenCode currently logs and skips modules that fail before their plugin factory can run, such as a missing package or JavaScript syntax error. After installation or upgrade, run a smoke test with a synthetic key matching `sk-` followed by at least 20 letters or digits and verify that LeakShield replaces the message before using real sensitive data.
 
 ## Isolated smoke test (OpenCode v2)

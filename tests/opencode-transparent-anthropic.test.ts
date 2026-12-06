@@ -155,7 +155,7 @@ describe("anthropic messages http.request wire mask", () => {
     for (const block of [
       { type: "image", source: { type: "base64" } },
       { type: "document", source: {} },
-      { type: "thinking", thinking: "x" },
+      { type: "server_tool_use", name: "x" },
     ]) {
       const event = {
         sessionID: "s",
@@ -168,6 +168,31 @@ describe("anthropic messages http.request wire mask", () => {
       };
       await expect(hook("session:http.request")(event)).rejects.toThrow();
     }
+  });
+
+  it("masks thinking text and keeps the signature verbatim", async () => {
+    const { hook } = await arm();
+    const event = {
+      sessionID: "s",
+      kind: "primary",
+      request: anthropicRequest({
+        model: "c",
+        max_tokens: 8,
+        messages: [
+          {
+            role: "assistant",
+            content: [{ type: "thinking", thinking: `consider ${KEY}`, signature: "opaque-signature-value" }],
+          },
+        ],
+      }),
+    };
+    await hook("session:http.request")(event);
+    const body = JSON.parse(await (event.request as Request).clone().text());
+    const block = body.messages[0].content[0];
+    expect(block.type).toBe("thinking");
+    expect(block.signature).toBe("opaque-signature-value");
+    expect(block.thinking).not.toContain(KEY);
+    expect(block.thinking).toMatch(TOKEN_RE);
   });
 
   it("allows auth headers but refuses sensitive custom headers", async () => {

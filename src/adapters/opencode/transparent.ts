@@ -139,7 +139,7 @@ export function createTransparentSessionGuard(
   wireProtection = true,
   persistence?: GuardPersistenceOptions,
 ): TransparentSessionGuard {
-  const core = createGuardCore(config, attachmentsPolicy, wireProtection, persistence, {}, opencodeToolPolicy);
+  const core = createGuardCore(config, attachmentsPolicy, wireProtection, persistence, { anthropicThinking: "mask" }, opencodeToolPolicy);
   if (core === null) return createFailClosedTransparentGuard(wireProtection);
   const disposals: Array<() => Promise<void>> = [];
   const aiSDK = createAISDKTransportAdmission(wireProtection);

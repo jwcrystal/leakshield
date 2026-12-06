@@ -1,4 +1,4 @@
-import type { Rule } from "../types.js";
+import type { Rule, RuleValidationContext } from "../types.js";
 import { containsAddressInRun, ipv4Windows, parseCidrList } from "../scanner/cidr.js";
 import { ISSUED_PLACEHOLDER_WHOLE } from "../core/placeholder-grammar.js";
 import { ISO_3166_ALPHA2 } from "./iso3166.js";
@@ -80,8 +80,12 @@ function mrzLine2Valid(raw: string): boolean {
  * 也通過，所以不另外判斷舊制）。第 7 碼為 7 時乘積是 28，官方允許把「2+8=10」再視為 1，
  * 因此那一種算法也接受。全部同一個數字（含 00000000）不算：檢查碼對它沒有鑑別力。
  */
-function twBusinessNoValid(raw: string): boolean {
+function twBusinessNoValid(raw: string, context?: RuleValidationContext): boolean {
   if (!/^[0-9]{8}$/.test(raw) || /^(\d)\1{7}$/.test(raw)) return false;
+  // UUID/hex identifier segments are not business numbers: a structural id
+  // such as `call-53626577-c305-…` cannot be masked, and ~1 in 5 random
+  // 8-digit segments passes the checksum. Same exception as credit-card (#49).
+  if (context !== undefined && insideUuid(context.text, context.index, raw.length)) return false;
   const weights = [1, 2, 1, 2, 1, 2, 4, 1];
   let sum = 0;
   for (let i = 0; i < 8; i++) {

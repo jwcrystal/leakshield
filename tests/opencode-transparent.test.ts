@@ -51,6 +51,11 @@ const businessNoConfig: GuardConfig = {
   settings: { ...baseConfig.settings, rule_overrides: { "tw-business-no": true } },
 };
 
+// A UUID-shaped tool-call id whose first group passes the business-number
+// checksum. Structural ids are preserved verbatim, so a false positive here
+// refuses the whole request (#173 residual).
+const UUID_CALL_ID = "call-53626577-c305-4f39-8604-b2d93b4094dc";
+
 const PROTECT_FAILED = "LeakShield blocked a model request because it could not be masked safely.";
 const INIT_FAILED = "LeakShield initialization failed";
 const AWS_KEY = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
@@ -483,6 +488,57 @@ describe("transparent outbound request snapshots", () => {
       );
       expect(JSON.stringify(event)).toBe(before);
     }
+  });
+
+  it("accepts a UUID-shaped tool-call id whose 8-digit group passes the business-number checksum", async () => {
+    const { hook } = await arm(businessNoConfig);
+    const event = requestEvent();
+    const part = (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[1].content[0];
+    part.id = UUID_CALL_ID;
+
+    await expect(hook("session:context")(event)).resolves.toBeUndefined();
+    const after = JSON.stringify(event);
+    expect(after).toContain(UUID_CALL_ID);
+    expect(after).not.toContain(KEY);
+    expect(after).not.toContain(EMAIL);
+  });
+
+  it("still refuses a standalone business-number structural id", async () => {
+    const { hook } = await arm(businessNoConfig);
+    const event = requestEvent();
+    const part = (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[1].content[0];
+    part.id = "22099131";
+    const before = JSON.stringify(event);
+
+    await expect(hook("session:context")(event)).rejects.toThrow("scans as sensitive");
+    expect(JSON.stringify(event)).toBe(before);
+  });
+
+  it("masks an independent standalone business number alongside the UUID id", async () => {
+    const { hook } = await arm(businessNoConfig);
+    const event = requestEvent();
+    const part = (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[1].content[0];
+    part.id = UUID_CALL_ID;
+    (event.messages as Array<{ content: Array<{ text: string }> }>)[0].content[0].text = "統編 22099131";
+
+    await expect(hook("session:context")(event)).resolves.toBeUndefined();
+    const after = JSON.stringify(event);
+    expect(after).toContain(UUID_CALL_ID);
+    expect(after).not.toContain("22099131");
+  });
+
+  it("still refuses when the body repeats the UUID's checksum-valid group as a standalone number", async () => {
+    // Fail-closed residual: the id keeps `53626577` literal, so the
+    // original-value-absence check refuses rather than certifying the request.
+    const { hook } = await arm(businessNoConfig);
+    const event = requestEvent();
+    const part = (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[1].content[0];
+    part.id = UUID_CALL_ID;
+    (event.messages as Array<{ content: Array<{ text: string }> }>)[0].content[0].text = "統編 53626577";
+    const before = JSON.stringify(event);
+
+    await expect(hook("session:context")(event)).rejects.toThrow();
+    expect(JSON.stringify(event)).toBe(before);
   });
 
   it("refuses a non-writable snapshot before consuming mapping capacity", async () => {

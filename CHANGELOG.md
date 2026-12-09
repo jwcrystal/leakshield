@@ -2,6 +2,12 @@
 
 All notable changes are listed here.
 
+## 0.5.17 — 2026-12-09
+
+### Fixed
+
+- OpenCode transparent mode no longer stops a session when a replayed Responses reasoning item carries `encrypted_content: null`. The outbound validator accepted only an absent field or a string, while OpenCode copies a provider's missing encrypted reasoning into that field as `null`; the item's `summary` and `content` already allowed `null`. Reasoning text in `summary` / `content` is still masked, and a non-string, non-null `encrypted_content` is still refused (#195).
+
 ## 0.5.16 — 2026-12-06
 
 ### Fixed

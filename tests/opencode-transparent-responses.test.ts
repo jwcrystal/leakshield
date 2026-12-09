@@ -140,6 +140,30 @@ describe("openai responses http.request wire mask", () => {
     expect(body.input[0].encrypted_content).toBe(ENCRYPTED);
     expect(body.input[0].id).toBe("rs_1");
 
+    // OpenCode replays `encrypted_content: null` when the provider returned
+    // no encrypted reasoning; the summary still carries plaintext to mask.
+    const nullEncrypted = {
+      sessionID: "s",
+      kind: "primary",
+      request: responsesRequest({
+        model: "gpt-response",
+        input: [
+          {
+            type: "reasoning",
+            id: "rs_null",
+            summary: [{ type: "summary_text", text: `thought about ${EMAIL}` }],
+            encrypted_content: null,
+          },
+        ],
+      }),
+    };
+    await hook("session:http.request")(nullEncrypted);
+    const nullBody = JSON.parse(await (nullEncrypted.request as Request).clone().text());
+    expect(nullBody.input[0].encrypted_content).toBeNull();
+    expect(nullBody.input[0].summary[0].text).toMatch(TOKEN_RE);
+    expect(nullBody.input[0].summary[0].text).not.toContain(EMAIL);
+    expect(nullBody.input[0].id).toBe("rs_null");
+
     const malformed = {
       sessionID: "s",
       kind: "primary",
@@ -148,6 +172,15 @@ describe("openai responses http.request wire mask", () => {
         input: [{ type: "reasoning", id: "rs_2", summary: "not-an-array" }],
       }),
     };
+    const nonStringEncrypted = {
+      sessionID: "s",
+      kind: "primary",
+      request: responsesRequest({
+        model: "gpt-response",
+        input: [{ type: "reasoning", id: "rs_4", encrypted_content: 42 }],
+      }),
+    };
+    await expect(hook("session:http.request")(nonStringEncrypted)).rejects.toThrow("[responses-reasoning-shape]");
     await expect(hook("session:http.request")(malformed)).rejects.toThrow("[responses-reasoning-shape]");
 
     const reference = {

@@ -1429,7 +1429,11 @@ function validateResponsesInputItem(item: unknown, allowAttachments: boolean): v
       // traffic and return to the same provider, disclosing nothing new.
       // The plaintext channels (summary / content parts) are masked like
       // ordinary text; the id survives verbatim as a structural identifier.
-      if (item.encrypted_content !== undefined && typeof item.encrypted_content !== "string") {
+      if (
+        item.encrypted_content !== undefined &&
+        item.encrypted_content !== null &&
+        typeof item.encrypted_content !== "string"
+      ) {
         throw new Error(refusal("responses-reasoning-shape"));
       }
       validateResponsesReasoningParts(item.summary);

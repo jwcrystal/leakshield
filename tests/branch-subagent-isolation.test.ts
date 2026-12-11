@@ -229,13 +229,19 @@ describe("branch and subagent isolation", () => {
 
     const second = await arm(undefined, persistence);
 
-    // A different session gets no parent mapping from the store.
+    // A different session gets no parent mapping from the store: its own
+    // outbound text keeps the parent placeholder literal, and a child reply
+    // quoting that placeholder must not restore the parent original.
     const child = contextEvent("child", `history ${parentToken} and ${BOB}`);
     await second.call("session:context")(child);
     const childText = JSON.stringify(child);
     expect(childText).toContain(parentToken);
     expect(childText).not.toContain(ALICE);
     expect(childText).not.toContain(BOB);
+    const childReply = await exchanged(second.call, "child", parentToken);
+    const childReplyText = await childReply.clone().text();
+    expect(childReplyText).toContain(parentToken);
+    expect(childReplyText).not.toContain(ALICE);
 
     // The exact session is hydrated and can restore its own placeholder.
     const resumed = contextEvent("parent", `resume ${parentToken}`);
@@ -243,5 +249,12 @@ describe("branch and subagent isolation", () => {
     expect(JSON.stringify(resumed)).toContain(parentToken);
     const reply = await exchanged(second.call, "parent", parentToken);
     expect(await reply.clone().text()).toContain(ALICE);
+
+    // Hydrating the parent did not authorize the child: the child still keeps
+    // the parent placeholder literal in a later reply.
+    const childAfterParent = await exchanged(second.call, "child", parentToken);
+    const childAfterParentText = await childAfterParent.clone().text();
+    expect(childAfterParentText).toContain(parentToken);
+    expect(childAfterParentText).not.toContain(ALICE);
   });
 });

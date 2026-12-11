@@ -186,35 +186,48 @@ describe.each(Object.entries(boundaries))("%s L1 boundary contract", (name, crea
       }
 
       // A second turn with the same values reuses the same placeholders.
+      // Compare token sets, not record order: concurrent completion order is
+      // not part of the contract.
+      const firstRound = new Set(provider.sent.flatMap(tokensOf));
       await boundary.attempt(CANARIES[0], { session: "shared" });
       await boundary.attempt(CANARIES[1], { session: "shared" });
       expect(provider.sent).toHaveLength(4);
-      expect(tokensOf(provider.sent[2])).toEqual(tokensOf(provider.sent[0]));
-      expect(tokensOf(provider.sent[3])).toEqual(tokensOf(provider.sent[1]));
+      const secondRound = new Set(provider.sent.slice(2).flatMap(tokensOf));
+      expect(secondRound).toEqual(firstRound);
     } finally {
       await boundary.dispose?.();
     }
   });
 
-  it("does not forward a cancelled attempt and re-protects the retry", async () => {
+  it("keeps a cancelled attempt masked and re-protects the retry while it is still pending", async () => {
     const provider = recordingProvider();
     const boundary = await createBoundary(provider, config);
     try {
       const controller = new AbortController();
+      const releaseAbort = provider.holdNextAbort();
       provider.abortNext(controller.signal);
-      const pending = boundary.attempt(COMBINED, { session: "shared", signal: controller.signal });
+      let cancelledSettled = false;
+      const pending = boundary.attempt(COMBINED, { session: "shared", signal: controller.signal })
+        .finally(() => { cancelledSettled = true; });
       await waitForSent(provider, 1);
       controller.abort();
-      const cancelled = await pending;
-      expect(cancelled.status === 0 || cancelled.status >= 400).toBe(true);
-      expect(containsCanary(provider.sent[0])).toBe(false);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(cancelledSettled).toBe(false);
 
+      // The retry runs while the cancelled attempt is still held by the
+      // upstream, so this is the actual race the checklist asks for.
       const retry = await boundary.attempt(COMBINED, { session: "shared" });
       expect(retry.status).toBe(200);
       expect(provider.sent).toHaveLength(2);
       expect(containsCanary(provider.sent[1])).toBe(false);
       expect(retry.body).toContain(COMBINED);
       expect(tokensOf(provider.sent[1])).toEqual(tokensOf(provider.sent[0]));
+      expect(cancelledSettled).toBe(false);
+
+      releaseAbort();
+      const cancelled = await pending;
+      expect(cancelled.status === 0 || cancelled.status >= 400).toBe(true);
+      expect(containsCanary(provider.sent[0])).toBe(false);
     } finally {
       await boundary.dispose?.();
     }

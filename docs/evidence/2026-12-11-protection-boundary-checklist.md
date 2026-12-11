@@ -3,13 +3,31 @@
 - 日期：2026-12-11
 - 基線：0.5.17（`a1ba5f2`）
 - 狀態：現行（清單驗收；只新增回歸測試，沒有原始碼變更）
-- 重跑：`npx vitest run`（101 個檔案、2359 個測試）、`npx tsc --noEmit`
+- 重跑：`npx vitest run`（102 個檔案、2371 個測試）、`npx tsc --noEmit`
 
 ## 範圍與方法
 
 這份紀錄把待辦清單的六個情境逐項寫成可重跑的回歸測試。除了 `proxy-bypass-verification` 會讀 capability 宣告外，其餘都是元件層測試：mock host hook、in-process stub provider、不連外網。目的不是重做既有 E2E，而是把清單的「測試／驗收」釘在會擋回歸的位置。
 
-結論：六項現況都符合驗收，沒有需要修的原始碼缺陷。新增的六個檔案是覆蓋缺口，不是行為變更。
+分成兩層，避免三個 adapter 各有一套驗收標準：
+
+- **L1 共同契約**：`tests/adapter-protection-boundary-matrix.test.ts` 用同一組 synthetic secrets 與同一個 recording upstream（`tests/support/protection-fixtures.ts`），把「並行請求、取消後重試、初始化失敗 0 轉送、未知 route 0 轉送」跑過 Claude Code proxy、OpenCode wire hooks、pi fetch 邊界。
+- **L2 host 專屬**：其餘六個檔案只測各 host 才有的語意（OpenCode 的 title／generate／compaction kind、branch delete event、plugin 註冊路徑、capability 宣告等），不重複定義安全標準。
+
+結論：六項現況都符合驗收，沒有需要修的原始碼缺陷。新增的檔案是覆蓋缺口，不是行為變更。
+
+## L1：跨 adapter 共同契約
+
+`tests/adapter-protection-boundary-matrix.test.ts`（12 個測試，3 個 adapter × 4 個案例）：
+
+| 案例 | 驗收 | 結果 |
+|---|---|---|
+| 並行請求與 mapping 穩定 | 同一 session 的兩個並行請求都遮罩；各自回覆只還原自己的值；下一回合重用相同 placeholder | PASS |
+| 取消後重試 | 被取消的那次只有 1 個已遮罩的 upstream 請求；重試重新遮罩、可還原，且沿用同一 placeholder | PASS |
+| 初始化失敗 | core 建不起來時，三個 adapter 的 upstream 請求數皆為 0 | PASS |
+| 未知 route | 各 adapter 的未覆蓋路徑 upstream 請求數皆為 0 | PASS |
+
+## L2：host 專屬語意
 
 | 項目 | 新測試 | 驗收斷言 | 結果 |
 |---|---|---|---|
@@ -24,7 +42,7 @@
 
 清單項目本來就散落在既有測試裡，新檔案只補缺口並提供單一驗收入口：
 
-- `tests/adapter-protection-matrix.test.ts`：三個 adapter 的 summary 請求、重試與 session 切換。
+- `tests/adapter-protection-matrix.test.ts`：三個 adapter 的 summary 請求、重試與 session 切換（現在與 L1 共用 `tests/support/protection-fixtures.ts` 的 secrets 與 recording upstream）。
 - `tests/opencode-transparent-recovery.test.ts`：kind 與 model 的 scoped 還原、未知 route、串流取消。
 - `tests/opencode-transparent-aisdk.test.ts`：abort 與網路錯誤不被改寫成守衛拒絕。
 - `tests/claude-code-proxy.test.ts`、`tests/pi-guard.test.ts`：route／transport 拒絕與 redirect。
@@ -36,3 +54,4 @@
 - 這是元件層證據。host 的實際排程、真實 provider 與真實取消時序仍要靠 E2E 與實機紀錄，例如 `scripts/e2e/run-boundary.mjs` 與 `docs/evidence/2026-11-27-production-readiness.md`。
 - 背景請求的辨識依賴 host 傳入的 hook 名稱；若 host 把背景摘要走 `context`，守衛會按 primary 處理（既有設計，不是本清單能從 adapter 內分辨的訊號）。
 - Proxy 旁路驗的是受控路徑與宣告本身。未受控的路徑（Bedrock／Vertex／Foundry、Claude Code 雲端 session、pi 非 fetch transport）仍是 `outside` 或 `refused`，以 capability 表為準。
+- 取消語意不是三個 adapter 完全相同：pi 與 OpenCode 把 `AbortError` 原樣往上拋，Claude Code proxy 的 `send` 會把 upstream 中止收斂成 502，不會轉送或重試。L1 因此只共同斷言「不轉送原始內容、重試重新遮罩」，abort 型別留在 pi／OpenCode 的 L2 測試。

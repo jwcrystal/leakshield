@@ -218,10 +218,12 @@ describe.each(Object.entries(boundaries))("%s L1 boundary contract", (name, crea
   it("keeps a cancelled attempt masked and re-protects the retry while it is still pending", async () => {
     const provider = recordingProvider();
     const boundary = await createBoundary(provider, config);
+    // The controller lives outside the try so cleanup can abort the upstream
+    // wait even when an assertion fails before the retry starts.
+    const controller = new AbortController();
     let releaseAbort: (() => void) | undefined;
     let pending: Promise<Outcome> | undefined;
     try {
-      const controller = new AbortController();
       releaseAbort = provider.holdNextAbort();
       provider.abortNext(controller.signal);
       let cancelledSettled = false;
@@ -249,8 +251,9 @@ describe.each(Object.entries(boundaries))("%s L1 boundary contract", (name, crea
       expect(cancelled.status === 0 || cancelled.status >= 400).toBe(true);
       expect(containsCanary(provider.sent[0])).toBe(false);
     } finally {
-      // A failing assertion before the release would otherwise leave the held
-      // upstream promise pending for the rest of the process.
+      // A failing assertion before the release would otherwise leave the
+      // provider waiting for the abort signal and the held gate pending.
+      controller.abort();
       releaseAbort?.();
       await pending?.catch(() => undefined);
       await boundary.dispose?.();

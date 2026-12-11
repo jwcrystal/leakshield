@@ -168,9 +168,11 @@ describe.each(Object.entries(boundaries))("%s L1 boundary contract", (name, crea
     const provider = recordingProvider();
     const boundary = await createBoundary(provider, config);
     try {
+      const MARKER_ONE = "marker-one";
+      const MARKER_TWO = "marker-two";
       const [first, second] = await Promise.all([
-        boundary.attempt(CANARIES[0], { session: "shared" }),
-        boundary.attempt(CANARIES[1], { session: "shared" }),
+        boundary.attempt(`${MARKER_ONE} ${CANARIES[0]}`, { session: "shared" }),
+        boundary.attempt(`${MARKER_TWO} ${CANARIES[1]}`, { session: "shared" }),
       ]);
       expect(first.status).toBe(200);
       expect(second.status).toBe(200);
@@ -185,15 +187,29 @@ describe.each(Object.entries(boundaries))("%s L1 boundary contract", (name, crea
         expect(tokensOf(body)).toHaveLength(1);
       }
 
-      // A second turn with the same values reuses the same placeholders.
-      // Compare token sets, not record order: concurrent completion order is
-      // not part of the contract.
-      const firstRound = new Set(provider.sent.flatMap(tokensOf));
-      await boundary.attempt(CANARIES[0], { session: "shared" });
-      await boundary.attempt(CANARIES[1], { session: "shared" });
+      // A second turn with the same values must reuse each value's own
+      // placeholder. Locate bodies by a non-secret marker instead of recording
+      // order, then compare each marker's token across rounds.
+      const tokenForMarker = (bodies: string[], marker: string): string => {
+        const matching = bodies.filter((body) => body.includes(marker));
+        expect(matching).toHaveLength(1);
+        const tokens = tokensOf(matching[0]);
+        expect(tokens).toHaveLength(1);
+        return tokens[0];
+      };
+      const firstRound = provider.sent.slice(0, 2);
+      const [againFirst, againSecond] = await Promise.all([
+        boundary.attempt(`${MARKER_ONE} ${CANARIES[0]}`, { session: "shared" }),
+        boundary.attempt(`${MARKER_TWO} ${CANARIES[1]}`, { session: "shared" }),
+      ]);
+      expect(againFirst.status).toBe(200);
+      expect(againSecond.status).toBe(200);
+      expect(againFirst.body).toContain(CANARIES[0]);
+      expect(againSecond.body).toContain(CANARIES[1]);
       expect(provider.sent).toHaveLength(4);
-      const secondRound = new Set(provider.sent.slice(2).flatMap(tokensOf));
-      expect(secondRound).toEqual(firstRound);
+      const secondRound = provider.sent.slice(2);
+      expect(tokenForMarker(secondRound, MARKER_ONE)).toBe(tokenForMarker(firstRound, MARKER_ONE));
+      expect(tokenForMarker(secondRound, MARKER_TWO)).toBe(tokenForMarker(firstRound, MARKER_TWO));
     } finally {
       await boundary.dispose?.();
     }
@@ -202,12 +218,14 @@ describe.each(Object.entries(boundaries))("%s L1 boundary contract", (name, crea
   it("keeps a cancelled attempt masked and re-protects the retry while it is still pending", async () => {
     const provider = recordingProvider();
     const boundary = await createBoundary(provider, config);
+    let releaseAbort: (() => void) | undefined;
+    let pending: Promise<Outcome> | undefined;
     try {
       const controller = new AbortController();
-      const releaseAbort = provider.holdNextAbort();
+      releaseAbort = provider.holdNextAbort();
       provider.abortNext(controller.signal);
       let cancelledSettled = false;
-      const pending = boundary.attempt(COMBINED, { session: "shared", signal: controller.signal })
+      pending = boundary.attempt(COMBINED, { session: "shared", signal: controller.signal })
         .finally(() => { cancelledSettled = true; });
       await waitForSent(provider, 1);
       controller.abort();
@@ -225,10 +243,16 @@ describe.each(Object.entries(boundaries))("%s L1 boundary contract", (name, crea
       expect(cancelledSettled).toBe(false);
 
       releaseAbort();
+      releaseAbort = undefined;
       const cancelled = await pending;
+      pending = undefined;
       expect(cancelled.status === 0 || cancelled.status >= 400).toBe(true);
       expect(containsCanary(provider.sent[0])).toBe(false);
     } finally {
+      // A failing assertion before the release would otherwise leave the held
+      // upstream promise pending for the rest of the process.
+      releaseAbort?.();
+      await pending?.catch(() => undefined);
       await boundary.dispose?.();
     }
   });

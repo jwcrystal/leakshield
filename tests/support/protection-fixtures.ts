@@ -42,15 +42,17 @@ export function modelRequest(sessionID: string, text: string, options: RequestOp
 }
 
 /**
- * Records exactly what would have reached a provider. `abortOnSignal` keeps
- * the first request in flight until its cancellation signal fires, so a test
- * can prove that a cancelled attempt was not retried by the guard itself.
+ * Records exactly what would have reached a provider. `abortNext` makes the
+ * next request wait for its cancellation signal and then reject; `holdNextAbort`
+ * additionally keeps that rejection pending until the test releases it, so a
+ * retry can genuinely overlap the cancelled attempt.
  */
 export function recordingProvider(options: { echo?: boolean } = {}) {
   const sent: string[] = [];
   let nextStatus = 200;
   let reply: string | undefined;
   let abortedOnce: AbortSignal | undefined;
+  let heldAbort: Promise<void> | undefined;
   const fetchImpl = (async (input: Request, init?: RequestInit) => {
     const body = await input.clone().text();
     sent.push(body);
@@ -61,6 +63,9 @@ export function recordingProvider(options: { echo?: boolean } = {}) {
         if (signal.aborted) resolve();
         else signal.addEventListener("abort", () => resolve(), { once: true });
       });
+      const gate = heldAbort;
+      heldAbort = undefined;
+      if (gate !== undefined) await gate;
       throw new DOMException("synthetic cancellation", "AbortError");
     }
     const status = nextStatus;
@@ -82,6 +87,12 @@ export function recordingProvider(options: { echo?: boolean } = {}) {
     failNext: () => { nextStatus = 500; },
     replyWith: (text: string) => { reply = text; },
     abortNext: (signal: AbortSignal) => { abortedOnce = signal; },
+    /** Holds the next aborted attempt's rejection until the returned release runs. */
+    holdNextAbort: () => {
+      let release!: () => void;
+      heldAbort = new Promise<void>((resolve) => { release = resolve; });
+      return release;
+    },
   };
 }
 

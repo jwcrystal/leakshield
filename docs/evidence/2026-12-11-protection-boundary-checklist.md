@@ -23,7 +23,7 @@
 | 案例 | 驗收 | 結果 |
 |---|---|---|
 | 並行請求與 mapping 穩定 | 同一 session 的兩個並行請求都遮罩；各自回覆只還原自己的值；下一回合重用相同 placeholder | PASS |
-| 取消後重試 | 被取消的那次只有 1 個已遮罩的 upstream 請求；重試重新遮罩、可還原，且沿用同一 placeholder | PASS |
+| 取消後重試 | 被取消的那次只有 1 個已遮罩的 upstream 請求；重試在被取消的請求仍未結束時就重新遮罩、可還原，且沿用同一 placeholder | PASS |
 | 初始化失敗 | core 建不起來時，三個 adapter 的 upstream 請求數皆為 0 | PASS |
 | 未知 route | 各 adapter 的未覆蓋路徑 upstream 請求數皆為 0 | PASS |
 
@@ -33,9 +33,9 @@
 |---|---|---|---|
 | P0 背景請求隔離 | `tests/background-request-isolation.test.ts` | 同一 session 的前景與 title／generate 共用一份 mapping，但 snapshot 不互相覆寫；交錯送出、逆序回覆時只還原自己 session 的 placeholder；被拒的背景請求不改寫前景或重試的 mapping；所有已送出的 body 不含原始值 | PASS |
 | P0 Policy 初始化失敗 | `tests/policy-initialization-failure.test.ts` | 政策檔無效、明確指定的政策檔缺失、core 建不起來時：12 個 hook 全部 fail closed、`provider.transform` 未註冊、轉送計數 = 0 | PASS |
-| P0 取消與重試競速 | `tests/cancellation-retry-race.test.ts` | remask 後保留 `AbortSignal`（取消會傳導）；取消不產生第二次轉送；重試重新遮罩、重用同一 placeholder、回覆可還原；pi fetch 邊界把 `AbortError` 原樣往上拋，不當成遮罩失敗 | PASS |
-| P1 Compaction 映射連續 | `tests/compaction-continuity.test.ts` | compaction 重用既有 placeholder、新值在同一 session 穩定；被拒的 compaction 不做部分改寫；其他 session 取得自己的 placeholder，且不能還原原 session 的值 | PASS |
-| P1 Branch／subagent 隔離 | `tests/branch-subagent-isolation.test.ts` | 子 session 不繼承父 session 的 mapping，父 token 在子 session 維持字面；刪除子 session 不清父 session；只有同一 session id 經加密 store 水合才允許繼承 | PASS |
+| P0 取消與重試競速 | `tests/cancellation-retry-race.test.ts`、L1 matrix | remask 後保留 `AbortSignal`（取消會傳導）；被取消的那次只送出一個已遮罩的 upstream 請求；重試在被取消的請求仍未結束時重新遮罩、重用同一 placeholder、回覆可還原；pi fetch 邊界把 `AbortError` 原樣往上拋，不當成遮罩失敗 | PASS |
+| P1 Compaction 映射連續 | `tests/compaction-continuity.test.ts` | compaction 重用既有 placeholder、新值在同一 session 穩定；被拒的 compaction 中，前面可遮罩的 leaf 也不會被部分改寫；其他 session 取得自己的 placeholder，且不能還原原 session 的值 | PASS |
+| P1 Branch／subagent 隔離 | `tests/branch-subagent-isolation.test.ts` | 子 session 不繼承父 session 的 mapping；父 token 在子 session 的 outbound 與回覆中都維持字面；刪除子 session 不清父 session；只有同一 session id 經加密 store 水合才允許繼承，且父 session 水合後子 session 仍不能還原父 token | PASS |
 | P1 Proxy 旁路 | `tests/proxy-bypass-verification.test.ts` | Claude Code proxy 拒絕未知 route（upstream 0 次）且不跟隨 307（僅 1 次、body 已遮罩）；pi 拒絕非 fetch transport 與未知 route（upstream 0 次）；OpenCode wire 模式拒絕 `/alpha/generate`；hook-only 不註冊 outbound hooks，且宣告 nonFetch `unknown`、verdict 為 PARTIAL；三個 host 的 `assertCapabilities` 全數通過 | PASS |
 
 ## 與既有覆蓋的關係
@@ -48,6 +48,14 @@
 - `tests/claude-code-proxy.test.ts`、`tests/pi-guard.test.ts`：route／transport 拒絕與 redirect。
 - `tests/capabilities.test.ts`、`tests/host-capabilities.test.ts`：未覆蓋路徑必須有 note／residual／tracking issue。
 - `tests/transparent-persistence.test.ts`：同一 session 跨行程水合。
+
+## 審查修正（2026-12-11）
+
+合併後的 blocking review 指出三處測試不足以支撐原本的宣稱，這一輪補上：
+
+- 取消與重試改成真正重疊：upstream 把被取消的請求壓住，重試先完成並還原，才釋放被取消的那次。
+- branch／subagent 的持久化負向案例改由「子 session 回覆引用父 token」驗證，確認父 session 水合後子 session 仍不還原。
+- compaction 的拒絕案例讓前面的 `system` leaf 含可遮罩值，後面的結構 id 才失敗，據此支撐「不做部分改寫」。
 
 ## 已知限制
 

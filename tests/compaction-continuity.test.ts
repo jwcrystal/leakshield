@@ -133,16 +133,18 @@ describe("compaction mapping continuity", () => {
     const aliceToken = uniqueToken(JSON.stringify(primary));
 
     // A structural identifier is preserved verbatim; a sensitive one refuses
-    // the whole compaction instead of renaming or half-masking it.
+    // the whole compaction. The system leaf is maskable on its own, so an
+    // implementation that published earlier masked leaves before the later
+    // failure would leave the placeholder behind here.
     const compaction: Record<string, unknown> = {
       sessionID: "session-1",
       model: { providerID: "openai", id: "gpt-test" },
-      system: [{ type: "text", text: "unchanged" }],
+      system: [{ type: "text", text: `mail ${ALICE}` }],
       messages: [{ id: KEY, role: "user", content: [{ type: "text", text: "unchanged body" }] }],
       options: {},
     };
     await expect(call("session:compaction")(compaction)).rejects.toThrow("LeakShield");
-    expect((compaction.system as Array<{ text: string }>)[0].text).toBe("unchanged");
+    expect((compaction.system as Array<{ text: string }>)[0].text).toBe(`mail ${ALICE}`);
     expect((compaction.messages as Array<{ id: string; content: Array<{ text: string }> }>)[0].id).toBe(KEY);
     expect((compaction.messages as Array<{ content: Array<{ text: string }> }>)[0].content[0].text).toBe("unchanged body");
 

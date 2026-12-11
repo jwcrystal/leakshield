@@ -4,60 +4,24 @@ import { createClaudeCodeProxy } from "../src/adapters/claude-code/proxy.js";
 import { createTransparentSessionGuard } from "../src/adapters/opencode/transparent.js";
 import { createPiGuard } from "../src/adapters/pi/guard.js";
 import { loadConfig } from "../src/config/loader.js";
+import {
+  CANARIES as canaries,
+  COMBINED as combined,
+  ENDPOINT as endpoint,
+  TOKEN_PATTERN as tokenPattern,
+  modelRequest,
+  recordingProvider,
+} from "./support/protection-fixtures.js";
 
-const canaries = ["LEAKSHIELD_MATRIX_PROJECT", "LEAKSHIELD_MATRIX_CUSTOMER"];
-const combined = canaries.join(" and ");
 const config = {
   ...loadConfig(undefined, process.cwd()),
-  nda_keywords: canaries,
+  nda_keywords: [...canaries],
   private_domains: [],
   custom_rules: [],
 };
-const tokenPattern = /\[SGP2:[A-Z_]+-[a-z]{4}-[a-z]{4}-[a-z]{4}\]/g;
-const endpoint = "https://api.anthropic.com/v1/messages";
-
-function payload(text: string) {
-  return {
-    model: "claude-test",
-    max_tokens: 64,
-    messages: [{ role: "user", content: [{ type: "text", text }] }],
-  };
-}
 
 function request(sessionID: string, text: string, url = endpoint, malformed = false) {
-  return new Request(url, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-claude-code-session-id": sessionID,
-      "x-api-key": "synthetic-fixture",
-    },
-    body: malformed ? `{"messages":[${text}` : JSON.stringify(payload(text)),
-  });
-}
-
-function recordingProvider() {
-  const sent: string[] = [];
-  let nextStatus = 200;
-  let reply: string | undefined;
-  return {
-    sent,
-    failNext: () => { nextStatus = 500; },
-    replyWith: (text: string) => { reply = text; },
-    fetch: async (input: Request) => {
-      const body = await input.text();
-      sent.push(body);
-      const status = nextStatus;
-      nextStatus = 200;
-      if (status !== 200) return Response.json({ error: "synthetic failure" }, { status });
-      const content = reply ?? (body.match(tokenPattern) ?? []).join(" and ");
-      reply = undefined;
-      return Response.json({
-        id: "msg_matrix", type: "message", role: "assistant", model: "claude-test",
-        content: [{ type: "text", text: content }],
-      });
-    },
-  };
+  return modelRequest(sessionID, text, { url, malformed });
 }
 
 type Provider = ReturnType<typeof recordingProvider>;
@@ -65,7 +29,7 @@ type Send = (sessionID: string, text: string, kind?: "primary" | "compaction" | 
 
 const adapters: Record<string, (provider: Provider) => Promise<{ send: Send; dispose?: () => void | Promise<void> }>> = {
   "Claude Code proxy": async (provider) => {
-    const proxy = createClaudeCodeProxy({ config, fetch: provider.fetch as typeof fetch, log: () => {} });
+    const proxy = createClaudeCodeProxy({ config, fetch: provider.fetch, log: () => {} });
     return {
       send: (sessionID, text, kind) => proxy.handle(request(sessionID, text, "http://127.0.0.1/v1/messages", kind === "malformed")),
       dispose: () => proxy.dispose(),
@@ -106,7 +70,7 @@ const adapters: Record<string, (provider: Provider) => Promise<{ send: Send; dis
     };
   },
   "Pi fetch boundary": async (provider) => {
-    const guard = createPiGuard({ config, fetchImpl: provider.fetch as typeof fetch });
+    const guard = createPiGuard({ config, fetchImpl: provider.fetch });
     guard.setModel({ api: "anthropic-messages", provider: "anthropic", id: "claude-test", baseUrl: "https://api.anthropic.com" });
     return {
       send: (sessionID, text, kind) => {

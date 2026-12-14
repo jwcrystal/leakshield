@@ -1795,6 +1795,62 @@ describe("transparent tool execution gate", () => {
       });
     }
 
+    // A command that names a shell or interpreter before the placeholder is
+    // refused wholesale, whatever option spelling it would use, because that
+    // word parses the rest of the command again (ADR-0009).
+    it.skipIf(process.platform === "win32").each([
+      "ssh host T",
+      "ssh -p 2222 user@host T",
+      "mosh host T",
+      "watch T",
+      "watch -n 5 T",
+      "script T",
+      "script -c T",
+      "script --command T",
+      "script -qc T",
+      "script --comm T",
+      "python app.py T",
+      "node x.js T",
+      "docker exec node T",
+      "ruby -0e T",
+      "perl -0e T",
+      "php --run T",
+      "php -r T",
+      "docker exec ctr sh -c T",
+      "docker exec node sh -c T",
+      "docker exec -it ctr bash -lc T",
+      "docker exec ctr python3 -c T",
+      "docker exec ctr ssh host T",
+      "docker exec ctr watch T",
+      "docker exec ctr env -S T",
+      "docker exec ctr env FOO=1 T",
+      "docker exec ctr script --comm T",
+      "kubectl exec -it pod -- sh -c T",
+      "kubectl exec node -- sh -c T",
+    ])("refuses a token a second parser would read: %s", async (template) => {
+      await refused(KEY, baseConfig, template);
+    });
+
+    it.skipIf(process.platform === "win32")("refuses a placeholder that restores to an interpreter name", async () => {
+      const config = { ...baseConfig, nda_keywords: ["sh"] };
+      const { hook } = await arm(config);
+      const token = await mintToken(hook, "sh");
+      const command = `docker exec ctr ${token} -c x`;
+      const input = { command };
+      await expect(run(hook, input)).rejects.toThrow(TOOL_REFUSED);
+      expect(input.command).toBe(command);
+    });
+
+    it.skipIf(process.platform === "win32").each([
+      "docker exec ctr cat T",
+      "find . -name T",
+      "grep T f",
+      "grep sed T f",
+      "git log --grep awk T",
+    ])("keeps a token that no second parser reads: %s", async (template) => {
+      expect(await allowed(KEY, baseConfig, template)).toBe(template.replaceAll("T", KEY));
+    });
+
     // Documents current behaviour only; no extra rules were added for these.
     it.skipIf(process.platform === "win32")("documents current behaviour: curl -K T", async () => {
       expect(await allowed(KEY, baseConfig, "curl -K T")).toBe(`curl -K ${KEY}`);

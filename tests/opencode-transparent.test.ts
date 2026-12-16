@@ -1157,7 +1157,7 @@ describe("transparent tool execution gate", () => {
     const input = { command: `echo ${token}` };
     await expect(
       hook("tool:execute.before")({ tool: "bash", sessionID: "session-1", input }),
-    ).rejects.toThrow("shell command's quoting is not supported");
+    ).rejects.toThrow("[stage=shell.restore reason=unsafe_original]");
     expect(input.command).toBe(`echo ${token}`);
   });
 
@@ -1849,6 +1849,22 @@ describe("transparent tool execution gate", () => {
       "git log --grep awk T",
     ])("keeps a token that no second parser reads: %s", async (template) => {
       expect(await allowed(KEY, baseConfig, template)).toBe(template.replaceAll("T", KEY));
+    });
+
+    it.skipIf(process.platform === "win32").each([
+      ["sh -c T", "second_parse"],
+      ["ssh host T", "second_parse"],
+      ["echo T | cat", "unsupported_form"],
+      ["echo a:T", "argument_position"],
+      ["curl -HT u", "option_value"],
+      ["wget -e T u", "wget_execute"],
+    ])("names the refusal reason for %s", async (template, reason) => {
+      const { hook } = await arm(baseConfig);
+      const T = await mintToken(hook, KEY);
+      const command = template.replaceAll("T", T);
+      const input = { command };
+      await expect(run(hook, input)).rejects.toThrow(`[stage=shell.restore reason=${reason}]`);
+      expect(input.command).toBe(command);
     });
 
     // Documents current behaviour only; no extra rules were added for these.

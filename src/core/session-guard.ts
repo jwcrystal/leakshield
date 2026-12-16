@@ -28,6 +28,7 @@ import {
 import { createResponsesWebSocketAdapter } from "./ws.js";
 import {
   parseSupportedShellArguments,
+  type ShellArgumentRefusal,
   ToolLeafPolicy,
   warnDegradation,
   isShellSafeOriginal,
@@ -65,8 +66,25 @@ const TOOL_UNKNOWN_MAPPING_ERROR =
   "LeakShield blocked this tool call before execution: a placeholder has no mapping in this session. The tool did not run. Reread the source and rebuild the affected arguments from current references; rereading does not make an old placeholder valid. If it is refused again, stop retrying and ask the user.";
 const TOOL_RESTORE_LIMIT_ERROR =
   "LeakShield blocked this tool call because its arguments are too large to restore safely. Use smaller arguments and try again.";
-const TOOL_SHELL_CONTEXT_ERROR =
-  "LeakShield blocked this tool call because the shell command's quoting is not supported. Use a simple command with plain arguments, or a different tool.";
+type ShellRestoreReason = ShellArgumentRefusal | "argument_position" | "option_value" | "unsafe_original" | "wget_execute";
+const TOOL_SHELL_REASONS: Record<ShellRestoreReason, string> = {
+  unsupported_form:
+    "the shell command's quoting, syntax or redirect is not in the supported literal-argument form. Rewrite it as a simple command with plain arguments, or use a different tool.",
+  second_parse:
+    "this command, or a shell or interpreter named in its arguments, would read the restored value again and could change the command's structure. Use a simple command with plain arguments, or a different tool.",
+  argument_position:
+    "a placeholder must be a complete argument word of a simple command (or inside a plain argument to curl or http). Move it into its own argument, or use a different tool.",
+  option_value:
+    "a placeholder may follow an option only as --name=value; short options could change meaning after restoration. Write --name=<placeholder> instead, or use a different tool.",
+  unsafe_original:
+    "the protected value contains characters that are not safe inside this argument's quoting, so restoring it could change the shell command's structure. Use quoting that fits the value, or pass it to a different tool as a plain argument.",
+  wget_execute:
+    "wget -e/--execute reads its value as configuration and parses it again, so the placeholder cannot be restored there. Use another option or a different tool.",
+};
+/** Refusal for a shell argument that cannot safely carry the restored value. */
+function shellRestoreError(reason: ShellRestoreReason): string {
+  return `LeakShield blocked this tool call; the tool did not run. Reason: ${TOOL_SHELL_REASONS[reason]} [stage=shell.restore reason=${reason}]`;
+}
 const TOOL_CODE_CONTEXT_ERROR =
   "LeakShield blocked this tool call because a protected value cannot be safely inserted into code. Pass the value through a plain argument or a file instead, or ask the user.";
 const TOOL_CODE_POSITION_ERROR =
@@ -1223,10 +1241,11 @@ export function createGuardCore(
       }
     }
     if (policy === "shell" && containsMappedToken(sessionID, text)) {
-      const argumentsOnly = parseSupportedShellArguments(text);
-      if (argumentsOnly === null) throw new Error(TOOL_SHELL_CONTEXT_ERROR);
+      const parsedShell = parseSupportedShellArguments(text);
+      if (!parsedShell.ok) throw new Error(shellRestoreError(parsedShell.reason));
+      const argumentsOnly = parsedShell.argumentsOnly;
       const embedded = commandAllowsEmbeddedTokens(text);
-      if (isWgetExecuteCommand(text)) throw new Error(TOOL_SHELL_CONTEXT_ERROR);
+      if (isWgetExecuteCommand(text)) throw new Error(shellRestoreError("wget_execute"));
       for (const match of text.matchAll(TOKEN_SCAN)) {
         const end = match.index + match[0].length;
         // A word before the placeholder that names a shell or interpreter makes
@@ -1242,20 +1261,20 @@ export function createGuardCore(
           const restoredWord = transportService.restoreText(sessionID, word.value);
           return restoredWord.ok && isSecondParseCommandName(restoredWord.text);
         });
-        if (nestedRefused) throw new Error(TOOL_SHELL_CONTEXT_ERROR);
+        if (nestedRefused) throw new Error(shellRestoreError("second_parse"));
         const argument = argumentsOnly.find(
           (word) => (embedded || word.value === match[0]) && word.start <= match.index && word.end >= end,
         );
-        if (argument === undefined) throw new Error(TOOL_SHELL_CONTEXT_ERROR);
+        if (argument === undefined) throw new Error(shellRestoreError("argument_position"));
         // In a word starting with `-`, only `--name=value` may hold a token. Short
         // options cluster, with punctuation flags too (`-#`, `-:`), so restored
         // text could become an option and its value (`-#T/tmp/x` uploads a file).
         const valueStart = argument.start + (argument.quote === "none" ? 0 : 1);
         const before = text.slice(valueStart, match.index);
-        if (before.startsWith("-") && !/^--[A-Za-z0-9-]+=/.test(before)) throw new Error(TOOL_SHELL_CONTEXT_ERROR);
+        if (before.startsWith("-") && !/^--[A-Za-z0-9-]+=/.test(before)) throw new Error(shellRestoreError("option_value"));
         const restoredToken = transportService.restoreText(sessionID, match[0]);
         if (!restoredToken.ok) throw new Error(toolRestoreError(restoredToken.reason));
-        if (!isShellSafeOriginal(restoredToken.text, argument.quote)) throw new Error(TOOL_SHELL_CONTEXT_ERROR);
+        if (!isShellSafeOriginal(restoredToken.text, argument.quote)) throw new Error(shellRestoreError("unsafe_original"));
       }
     }
     const restored = transportService.restoreText(sessionID, text);

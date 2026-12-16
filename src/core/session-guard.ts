@@ -33,6 +33,7 @@ import {
   isShellSafeOriginal,
   commandAllowsEmbeddedTokens,
   isWgetExecuteCommand,
+  isSecondParseCommandName,
   TOKEN_SCAN,
   NEAR_MISS_V2_HEAD,
   HAS_V2_HEAD,
@@ -1228,6 +1229,20 @@ export function createGuardCore(
       if (isWgetExecuteCommand(text)) throw new Error(TOOL_SHELL_CONTEXT_ERROR);
       for (const match of text.matchAll(TOKEN_SCAN)) {
         const end = match.index + match[0].length;
+        // A word before the placeholder that names a shell or interpreter makes
+        // the rest of this command a second parse (`docker exec <ctr> sh -c …`,
+        // `find … -exec sh -c …`), also when the word only reads as an
+        // interpreter after restoration. The placeholder's own word counts too:
+        // it can be the command a forwarder runs.
+        const nestedRefused = argumentsOnly.some((word) => {
+          if (word.redirect) return false;
+          if (word.start > match.index) return false;
+          if (isSecondParseCommandName(word.value)) return true;
+          if (!containsTokenPrefix(word.value)) return false;
+          const restoredWord = transportService.restoreText(sessionID, word.value);
+          return restoredWord.ok && isSecondParseCommandName(restoredWord.text);
+        });
+        if (nestedRefused) throw new Error(TOOL_SHELL_CONTEXT_ERROR);
         const argument = argumentsOnly.find(
           (word) => (embedded || word.value === match[0]) && word.start <= match.index && word.end >= end,
         );

@@ -76,21 +76,51 @@ export const SHELL_COMMAND_WRAPPERS = new Set([
   "xargs",
 ]);
 
-export const INLINE_SCRIPT_FLAGS = new Map<string, Set<string>>([
-  ["python", new Set(["-c"])],
-  ["python3", new Set(["-c"])],
-  ["node", new Set(["-e", "--eval", "-p", "--print"])],
-  ["nodejs", new Set(["-e", "--eval", "-p", "--print"])],
-  ["ruby", new Set(["-e", "-pe", "-ne"])],
-  ["perl", new Set(["-e", "-pe", "-ne", "-E"])],
-  ["php", new Set(["-r"])],
-  ["lua", new Set(["-e"])],
-  ["powershell", new Set(["-c", "-command", "-encodedcommand", "-e"])],
-  ["pwsh", new Set(["-c", "-command", "-encodedcommand", "-e"])],
-  ["cmd", new Set(["/c", "/k"])],
+/**
+ * Commands that run their own arguments through a shell they start, so a
+ * restored word is parsed again outside this command's quoting: `ssh` and
+ * `mosh` hand their non-option words to the remote login shell, and `watch`
+ * runs its argument with `sh -c`. Refused wholesale rather than guessed at.
+ */
+export const SHELL_ARGUMENT_RUNNERS = new Set(["mosh", "ssh", "watch"]);
+
+/**
+ * Interpreters that take a program or command as an argument. The value of the
+ * option that carries it is parsed again, and every one of them has several
+ * spellings (`-c`, `--command`, `--comm`, `-0e`, `--run`, …), so the option is
+ * never modelled: a command that names one of these is refused wholesale.
+ */
+export const INLINE_SCRIPT_COMMANDS = new Set([
+  "python",
+  "python3",
+  "node",
+  "nodejs",
+  "ruby",
+  "perl",
+  "php",
+  "lua",
+  "script",
+  "powershell",
+  "pwsh",
+  "cmd",
 ]);
 export const SCRIPT_ARGUMENT_INTERPRETERS = new Set(["awk", "sed", "jq"]);
 export const SHELL_INTERPRETERS = new Set(["sh", "bash", "dash", "zsh", "ksh", "ash", "csh", "tcsh", "fish"]);
+
+/**
+ * Commands whose arguments are parsed again by a shell or an interpreter:
+ * `ssh` and `mosh` hand their words to the remote login shell, `watch` runs its
+ * argument with `sh -c`, `env -S` splits and runs its own string, and an inline
+ * script interpreter parses whatever follows its option. This is a refusal of
+ * known executors, not a proof that every other command is safe.
+ */
+export const SECOND_PARSE_COMMANDS = new Set([
+  ...SHELL_INTERPRETERS,
+  ...SHELL_ARGUMENT_RUNNERS,
+  ...INLINE_SCRIPT_COMMANDS,
+  "deno",
+  "env",
+]);
 
 /**
  * `rtk` is a command-output wrapper: `rtk <command> <args>` runs the command
@@ -140,17 +170,25 @@ export function parseSupportedShellArguments(text: string): LiteralShellWord[] |
   const commandIndex = resolveExecutedCommandIndex(words);
   if (commandIndex === -1) return null;
   const commandName = words[commandIndex].value.split("/").at(-1)?.toLowerCase() ?? "";
-  if (SHELL_COMMAND_WRAPPERS.has(commandName) || SCRIPT_ARGUMENT_INTERPRETERS.has(commandName)) return null;
-  const argumentsOnly = words.slice(commandIndex + 1);
-  if (SHELL_INTERPRETERS.has(commandName)) {
-    if (argumentsOnly.some((argument) => /^-[A-Za-z]*c[A-Za-z]*$/.test(argument.value))) return null;
-  }
-  const inlineFlags =
-    INLINE_SCRIPT_FLAGS.get(commandName) ??
-    (/^python(?:\d+(?:\.\d+)*)?$/.test(commandName) ? INLINE_SCRIPT_FLAGS.get("python") : undefined);
-  if (inlineFlags && argumentsOnly.some((argument) => inlineFlags.has(argument.value.toLowerCase()))) return null;
-  if (commandName === "deno" && argumentsOnly.some((argument) => argument.value === "eval")) return null;
-  return argumentsOnly;
+  if (
+    SHELL_COMMAND_WRAPPERS.has(commandName) ||
+    SCRIPT_ARGUMENT_INTERPRETERS.has(commandName) ||
+    isSecondParseCommandName(commandName)
+  ) return null;
+  return words.slice(commandIndex + 1);
+}
+
+/**
+ * A word that names a shell or interpreter which parses what follows it again.
+ * Used for a nested executor inside another command's argv (`docker exec <ctr>
+ * sh -c …`, `find … -exec sh -c …`), where a whole-word placeholder is not a
+ * plain argument either. `awk`/`sed`/`jq` are left out on purpose: as a nested
+ * word they cannot be told apart from an ordinary argument, and their top-level
+ * refusal is about an unknown argument grammar, not about a second shell parse.
+ */
+export function isSecondParseCommandName(raw: string): boolean {
+  const name = raw.split("/").at(-1)?.toLowerCase() ?? "";
+  return SECOND_PARSE_COMMANDS.has(name) || /^python(?:\d+(?:\.\d+)*)?$/.test(name);
 }
 
 /** Characters forbidden inside restored shell argument words. */

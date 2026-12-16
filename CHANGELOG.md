@@ -2,6 +2,12 @@
 
 All notable changes are listed here.
 
+## 0.5.18 — 2026-12-16
+
+### Fixed
+
+- Transparent-mode shell restoration no longer restores a placeholder into a command that hands its words to another shell or interpreter. A whole-word placeholder in `ssh host <placeholder>`, `mosh`, `watch`, `script`, or in an executor carried inside another command's argv (`docker exec <ctr> sh -c …`, `kubectl exec … sh -c …`, `find … -exec sh -c …`) was restored while that executor parsed its arguments again, so an original containing `;`, `|` or `$()` became command structure. A command whose own name, or a word before the placeholder (before or after restoration), names a shell or inline-script interpreter (`sh`, `python`, `node`, `ruby`, `perl`, `php`, `script`, `ssh`, `watch`, `env`, `deno`, …) is now refused whatever option spelling would carry the value, so `script <placeholder>`, `python app.py <placeholder>`, `node x.js <placeholder>`, a container named `node`, `env FOO=1 <placeholder>` and `grep bash <placeholder> f` also refuse now; ADR-0009 records the boundary and the residue (#198).
+
 ## 0.5.17 — 2026-12-09
 
 ### Fixed

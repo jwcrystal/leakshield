@@ -154,28 +154,38 @@ export function resolveExecutedCommandIndex(words: readonly LiteralShellWord[]):
   return commandIndex + 1;
 }
 
-/** Returns only ordinary arguments, never command/assignment/redirect words. */
-export function parseSupportedShellArguments(text: string): LiteralShellWord[] | null {
+/** Why a shell command cannot be restored into; both are content-free. */
+export type ShellArgumentRefusal = "unsupported_form" | "second_parse";
+
+/**
+ * Returns only ordinary arguments, never command/assignment/redirect words, or
+ * the reason the form is refused: the literal-word lexer/redirect/command
+ * checks are `unsupported_form`; a wrapper or interpreter that would read the
+ * arguments again is `second_parse`.
+ */
+export function parseSupportedShellArguments(text: string):
+  | { ok: true; argumentsOnly: LiteralShellWord[] }
+  | { ok: false; reason: ShellArgumentRefusal } {
   const parsed = parseLiteralShellWords(text);
-  if (parsed === null) return null;
+  if (parsed === null) return { ok: false, reason: "unsupported_form" };
   const redirectIndex = parsed.findIndex((word) => word.redirect);
   if (redirectIndex !== -1) {
     const target = parsed[redirectIndex + 1];
     if (
       redirectIndex === 0 || redirectIndex !== parsed.length - 2 ||
       target.redirect || target.value.length === 0 || containsTokenPrefix(target.value)
-    ) return null;
+    ) return { ok: false, reason: "unsupported_form" };
   }
   const words = redirectIndex === -1 ? parsed : parsed.slice(0, redirectIndex);
   const commandIndex = resolveExecutedCommandIndex(words);
-  if (commandIndex === -1) return null;
+  if (commandIndex === -1) return { ok: false, reason: "unsupported_form" };
   const commandName = words[commandIndex].value.split("/").at(-1)?.toLowerCase() ?? "";
   if (
     SHELL_COMMAND_WRAPPERS.has(commandName) ||
     SCRIPT_ARGUMENT_INTERPRETERS.has(commandName) ||
     isSecondParseCommandName(commandName)
-  ) return null;
-  return words.slice(commandIndex + 1);
+  ) return { ok: false, reason: "second_parse" };
+  return { ok: true, argumentsOnly: words.slice(commandIndex + 1) };
 }
 
 /**

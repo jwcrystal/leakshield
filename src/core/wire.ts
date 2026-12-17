@@ -18,8 +18,8 @@
  *   content-free WARN; sensitive content still refuses (unmaskable
  *   position).
  * - Transport metadata is inspected: decoded non-auth headers and query
- *   parameters, and numeric body values, must not scan as sensitive;
- *   legitimate authentication headers are preserved.
+ *   parameters, and numeric content values (never protocol metadata), must
+ *   not scan as sensitive; legitimate authentication headers are preserved.
  * - A declared request body coding (gzip, deflate, br, zstd) is decoded before
  *   scanning, under the same byte cap; an unknown or undecodable coding
  *   refuses rather than being scanned as text. A decoded request is forwarded
@@ -30,7 +30,8 @@
  * - Protocol metadata (model ids, tools, usage, numeric fields, envelopes) is
  *   never rewritten: structural identifiers (message ids, roles, part types,
  *   tool names and schema keys/enum constraints) are preserved and a
- *   sensitive one refuses the request rather than being silently renamed.
+ *   sensitive one refuses the request rather than being silently renamed;
+ *   numeric metadata is not scanned as content.
  * - Response restore touches assistant display text only: owned tokens are
  *   restored and unknown/malformed marker strings remain literal there. A
  *   placeholder in an unplaceable response field is degradation — kept
@@ -51,6 +52,7 @@ import {
 } from "../decision/pseudonymization.js";
 import { walkSchemaStrings } from "../decision/schema-strings.js";
 import { createRecoveringSseStream } from "./sse-recovery.js";
+import { walkContentNumbers } from "./numeric-content.js";
 
 /** The masking/detection subset of the pseudonymization core this module needs. */
 export interface TransportMaskingService {
@@ -353,18 +355,16 @@ async function readRequestBody(request: Request, limit: number): Promise<{ text:
   return { text: await decodeRequestBody(bytes, encoding, limit), decoded: true };
 }
 
-/** Visits every numeric value in a strict-JSON tree. */
-function walkNumbers(value: unknown, visit: (value: number) => void): void {
-  if (typeof value === "number") {
-    visit(value);
-    return;
-  }
-  if (value === null || typeof value !== "object") return;
-  if (Array.isArray(value)) {
-    for (const item of value) walkNumbers(item, visit);
-    return;
-  }
-  for (const item of Object.values(value as Record<string, unknown>)) walkNumbers(item, visit);
+/** True when any number at a content position scans as sensitive. */
+function hasSensitiveContentNumber(
+  value: unknown,
+  detectSensitive: (text: string) => boolean,
+): boolean {
+  let unsafe = false;
+  walkContentNumbers(value, (number) => {
+    if (detectSensitive(String(number))) unsafe = true;
+  });
+  return unsafe;
 }
 
 type PathSegment = string | number;
@@ -977,20 +977,19 @@ export async function remaskChatCompletionsRequest(
     }
   }
 
-  // Structural identifiers and numeric values (now including values inside
-  // tool arguments) must be safe BEFORE masking, so no mapping is committed for
-  // content we are about to refuse.
+  // Structural identifiers and numeric content values (now including values
+  // inside tool arguments) must be safe BEFORE masking, so no mapping is
+  // committed for content we are about to refuse. Numeric protocol metadata
+  // is not content and is skipped.
   const structuralBefore = collectWireStructuralStrings(body);
   for (const identifier of structuralBefore) {
     if (containsTokenPrefix(identifier) || service.detectSensitive(identifier)) {
       throw new Error(refusal("structural-identifier"));
     }
   }
-  let unsafeNumber = false;
-  walkNumbers(body, (value) => {
-    if (service.detectSensitive(String(value))) unsafeNumber = true;
-  });
-  if (unsafeNumber) throw new Error(refusal("number-sensitive"));
+  if (hasSensitiveContentNumber(body.messages, service.detectSensitive)) {
+    throw new Error(refusal("number-sensitive"));
+  }
 
   // Atomic protection: one transaction over the whole body.
   const next = withOpaqueAttachments(
@@ -1270,11 +1269,9 @@ export async function remaskAnthropicMessagesRequest(
       throw new Error(refusal("structural-identifier"));
     }
   }
-  let unsafeNumber = false;
-  walkNumbers(body, (value) => {
-    if (service.detectSensitive(String(value))) unsafeNumber = true;
-  });
-  if (unsafeNumber) throw new Error(refusal("number-sensitive"));
+  if (hasSensitiveContentNumber([body.system, body.messages], service.detectSensitive)) {
+    throw new Error(refusal("number-sensitive"));
+  }
 
   const protect = (input: Record<string, unknown>): Record<string, unknown> => {
     const masked = service.protectJsonForModel(sessionID, input);
@@ -1572,11 +1569,9 @@ export async function remaskResponsesRequest(
       throw new Error(refusal("structural-identifier"));
     }
   }
-  let unsafeNumber = false;
-  walkNumbers(body, (value) => {
-    if (service.detectSensitive(String(value))) unsafeNumber = true;
-  });
-  if (unsafeNumber) throw new Error(refusal("number-sensitive"));
+  if (hasSensitiveContentNumber(body.input, service.detectSensitive)) {
+    throw new Error(refusal("number-sensitive"));
+  }
 
   const attachments = responsesAttachmentParts(body);
   const next = withOpaqueReasoningContent(body, (stage) =>

@@ -448,13 +448,88 @@ describe("transparent outbound request snapshots", () => {
     const event = {
       sessionID: "truncated-number",
       system: [{ type: "text", text: "safe" }],
-      messages: [],
-      options: { pin: 10912345678 },
+      messages: [
+        {
+          id: "msg_1",
+          role: "assistant",
+          content: [{ type: "tool-call", input: { pin: 10912345678 } }],
+        },
+      ],
+      options: {},
     };
     const before = JSON.stringify(event);
 
     await expect(hook("session:context")(event)).rejects.toThrow(PROTECT_FAILED);
     expect(JSON.stringify(event)).toBe(before);
+  });
+
+  it("ignores Luhn-shaped timestamps in protocol metadata but still refuses sensitive numeric content", async () => {
+    const { hook } = await arm();
+    const timestamp = 1797217677442; // 13 digits and passes Luhn
+    const event = {
+      sessionID: "metadata-timestamp",
+      system: [{ type: "text", text: `system ${EMAIL}` }],
+      messages: [
+        {
+          id: "msg_1",
+          role: "assistant",
+          time: { created: timestamp, completed: timestamp },
+          tokens: { input: 1200, output: 400 },
+          content: [
+            {
+              type: "tool-call",
+              input: { path: "/tmp/notes.txt" },
+              time: { created: timestamp, ran: timestamp, completed: timestamp },
+            },
+          ],
+        },
+        {
+          id: "msg_2",
+          role: "tool",
+          time: { created: timestamp },
+          content: [
+            {
+              type: "tool",
+              state: {
+                status: "completed",
+                input: { path: "/tmp/notes.txt" },
+                content: [{ type: "text", text: `tool saw ${KEY}` }],
+                metadata: { duration: timestamp },
+              },
+              time: { created: timestamp, ran: timestamp, completed: timestamp },
+            },
+          ],
+        },
+      ],
+      options: { temperature: 0.7, pin: timestamp },
+    };
+
+    await expect(hook("session:context")(event)).resolves.toBeUndefined();
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(KEY);
+    expect(serialized).not.toContain(EMAIL);
+    expect(serialized).toContain(String(timestamp));
+
+    const numericConfig: GuardConfig = {
+      ...baseConfig,
+      custom_rules: [{ description: "pin code", pattern: "12345678", severity: "HIGH" }],
+    };
+    const numeric = await arm(numericConfig);
+    const refused = {
+      sessionID: "numeric-content",
+      system: [{ type: "text", text: "safe" }],
+      messages: [
+        {
+          id: "msg_1",
+          role: "assistant",
+          content: [{ type: "tool-call", input: { pin: 12345678 } }],
+        },
+      ],
+      options: {},
+    };
+    const before = JSON.stringify(refused);
+    await expect(numeric.hook("session:context")(refused)).rejects.toThrow(PROTECT_FAILED);
+    expect(JSON.stringify(refused)).toBe(before);
   });
 
   it("refuses sensitive-looking structural identifiers instead of renaming them", async () => {
@@ -2721,7 +2796,7 @@ describe("transparent http.request wire mask", () => {
     expect((event.request as Request).headers.get("authorization")).toBe("Bearer test-key");
   });
 
-  it("refuses sensitive numeric metadata and token-bearing schema keys", async () => {
+  it("ignores numeric protocol metadata and refuses token-bearing schema keys", async () => {
     const numericConfig: GuardConfig = {
       ...baseConfig,
       custom_rules: [{ description: "pin code", pattern: "12345678", severity: "HIGH" }],
@@ -2731,11 +2806,12 @@ describe("transparent http.request wire mask", () => {
     const numericPin = chatRequest({
       model: "g",
       messages: [{ role: "user", content: "safe" }],
-      metadata: { pin: 12345678 },
+      metadata: { pin: 12345678, created: 1797217677442 },
     });
-    await expect(
-      hook("session:http.request")({ sessionID: "s", kind: "primary", request: numericPin }),
-    ).rejects.toThrow();
+    const numericEvent = { sessionID: "s", kind: "primary", request: numericPin };
+    await expect(hook("session:http.request")(numericEvent)).resolves.toBeUndefined();
+    const numericWire = JSON.parse(await (numericEvent.request as Request).clone().text());
+    expect(numericWire.metadata).toEqual({ pin: 12345678, created: 1797217677442 });
 
     const tokenKey = chatRequest({
       model: "g",

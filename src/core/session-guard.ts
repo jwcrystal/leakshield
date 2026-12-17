@@ -45,6 +45,7 @@ import {
 } from "./tool-restore-policy.js";
 import { DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_OPERATION_UNITS, type GuardConfig } from "../types.js";
 import { canonicalSgp2 } from "./placeholder-grammar.js";
+import { walkContentNumbers } from "./numeric-content.js";
 
 export type RecordLike = { [key: string]: unknown };
 
@@ -740,18 +741,15 @@ export function createGuardCore(
     }
     if (detectSensitive(text)) throw new Error(STRUCTURAL_SENSITIVE_ERROR);
   };
-  /** Rejects a snapshot whose numeric values scan as sensitive (never masked). */
-  const assertNumbersSafe = (value: unknown): void => {
-    if (typeof value === "number") {
+  /**
+   * Rejects sensitive numbers at content positions only (never masked, so
+   * they refuse). Protocol metadata such as message/part timestamps, token
+   * counters, options and tool schemas is not content and is skipped.
+   */
+  const assertNumbersSafe = (snapshot: RecordLike): void => {
+    walkContentNumbers([snapshot.system, snapshot.messages], (value) => {
       if (detectSensitive(String(value))) throw new Error(PROTECT_FAILED_ERROR);
-      return;
-    }
-    if (value === null || typeof value !== "object") return;
-    if (Array.isArray(value)) {
-      for (const item of value) assertNumbersSafe(item);
-      return;
-    }
-    for (const item of Object.values(value as RecordLike)) assertNumbersSafe(item);
+    });
   };
 
   const transportService: TransportMaskingService = {
@@ -1024,8 +1022,8 @@ export function createGuardCore(
     // masking: a sensitive one (sensitive-looking id/name) refuses the whole
     // request rather than being silently renamed, while a placeholder-shaped
     // one is judged session-aware — clean markers are preserved literal with
-    // a WARN (P1, 2026-10-06b). Numeric values are never transformed by
-    // masking, so a sensitive one refuses.
+    // a WARN (P1, 2026-10-06b). Numeric content values are never transformed
+    // by masking, so a sensitive one refuses; protocol metadata is skipped.
     const structuralBefore = collectStructuralStrings(plain);
     for (const identifier of structuralBefore) assertStructuralSafe(identifier, sessionID);
     assertNumbersSafe(plain);

@@ -216,6 +216,44 @@ describe("anthropic messages http.request wire mask", () => {
     await expect(hook("session:http.request")(badEvent)).rejects.toThrow();
   });
 
+  it("ignores numeric protocol metadata but refuses sensitive numeric tool_use input", async () => {
+    const config: GuardConfig = {
+      ...baseConfig,
+      custom_rules: [{ description: "pin code", pattern: "12345678", severity: "HIGH" }],
+    };
+    const { hook } = await arm(config);
+
+    const metadataEvent = {
+      sessionID: "s",
+      kind: "primary",
+      request: anthropicRequest({
+        model: "claude-test",
+        max_tokens: 8,
+        metadata: { pin: 12345678, created: 1797217677442 },
+        messages: [{ role: "user", content: "safe" }],
+      }),
+    };
+    await expect(hook("session:http.request")(metadataEvent)).resolves.toBeUndefined();
+    const body = JSON.parse(await (metadataEvent.request as Request).clone().text());
+    expect(body.metadata).toEqual({ pin: 12345678, created: 1797217677442 });
+
+    const refused = {
+      sessionID: "s",
+      kind: "primary",
+      request: anthropicRequest({
+        model: "claude-test",
+        max_tokens: 8,
+        messages: [
+          {
+            role: "assistant",
+            content: [{ type: "tool_use", id: "toolu_1", name: "write", input: { pin: 12345678 } }],
+          },
+        ],
+      }),
+    };
+    await expect(hook("session:http.request")(refused)).rejects.toThrow("[number-sensitive]");
+  });
+
   it("still refuses unknown routes (embeddings) and mixed dialects", async () => {
     const { hook } = await arm();
     const embeddings = new Request("https://api.openai.com/v1/embeddings", {

@@ -327,6 +327,44 @@ describe("openai responses http.request wire mask", () => {
     };
     await expect(hook("session:http.request")(badOutput)).rejects.toThrow("[responses-function-output]");
   });
+
+  it("ignores numeric protocol metadata but refuses sensitive numeric function_call arguments", async () => {
+    const config: GuardConfig = {
+      ...baseConfig,
+      custom_rules: [{ description: "pin code", pattern: "12345678", severity: "HIGH" }],
+    };
+    const { hook } = await arm(config);
+
+    const metadataEvent = {
+      sessionID: "s",
+      kind: "primary",
+      request: responsesRequest({
+        model: "gpt-response",
+        metadata: { pin: 12345678, created: 1797217677442 },
+        input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "safe" }] }],
+      }),
+    };
+    await expect(hook("session:http.request")(metadataEvent)).resolves.toBeUndefined();
+    const body = JSON.parse(await (metadataEvent.request as Request).clone().text());
+    expect(body.metadata).toEqual({ pin: 12345678, created: 1797217677442 });
+
+    const refused = {
+      sessionID: "s",
+      kind: "primary",
+      request: responsesRequest({
+        model: "gpt-response",
+        input: [
+          {
+            type: "function_call",
+            call_id: "call_1",
+            name: "write",
+            arguments: JSON.stringify({ pin: 12345678 }),
+          },
+        ],
+      }),
+    };
+    await expect(hook("session:http.request")(refused)).rejects.toThrow("[number-sensitive]");
+  });
 });
 
 describe("openai responses http.response restore", () => {

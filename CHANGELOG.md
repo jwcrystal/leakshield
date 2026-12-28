@@ -2,11 +2,13 @@
 
 All notable changes are listed here.
 
-## Unreleased
+## 0.5.19 — 2026-12-28
 
 ### Fixed
 
 - Transport metadata checks now scan the request path and query as sent, as well as their decoded form. A configured value that itself contains percent escapes was missed because only the decoded text was scanned. This covers OpenCode, pi and the Claude Code proxy, including its body-less requests.
+- A millisecond timestamp in message metadata that happens to pass the Luhn check no longer refuses the whole model request. Numbers are now scanned at content positions only (message content, tool arguments and results); protocol metadata such as times, token counts and tool schemas is skipped, and a sensitive number in content still refuses (#199, #201).
+- A refused shell restoration now names its actual reason (`unsupported_form`, `second_parse`, `argument_position`, `option_value`, `unsafe_original` or `wget_execute`) instead of always blaming unsupported quoting. What is refused has not changed (#200).
 
 ## 0.5.18 — 2026-12-16
 

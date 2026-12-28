@@ -448,19 +448,22 @@ function inspectTransportMetadata(
   request: Request,
 ): void {
   const url = new URL(request.url);
-  let pathname: string;
+  let decodedPathname: string;
   try {
-    pathname = decodeURIComponent(url.pathname);
+    decodedPathname = decodeURIComponent(url.pathname);
   } catch {
     throw new Error(refusal("metadata-path-encoding"));
   }
-  if (containsTokenPrefix(pathname)) {
-    if (!service.isTransportIdentifierSafe(sessionID, pathname)) {
-      throw new Error(refusal("metadata-path-token"));
+  // Keep both spellings: a configured exact value may itself contain escapes.
+  for (const pathname of new Set([url.pathname, decodedPathname])) {
+    if (containsTokenPrefix(pathname)) {
+      if (!service.isTransportIdentifierSafe(sessionID, pathname)) {
+        throw new Error(refusal("metadata-path-token"));
+      }
+      warnDegradation("request path preserved with a literal placeholder");
+    } else if (service.transportDetectSensitive(pathname)) {
+      throw new Error(refusal("metadata-path-sensitive"));
     }
-    warnDegradation("request path preserved with a literal placeholder");
-  } else if (service.transportDetectSensitive(pathname)) {
-    throw new Error(refusal("metadata-path-sensitive"));
   }
   for (const [name, value] of url.searchParams) {
     if (containsTokenPrefix(name) || containsTokenPrefix(value)) {

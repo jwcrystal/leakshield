@@ -13,7 +13,7 @@ const body = { model: "stub-model", messages: [{ role: "user", content: "safe" }
 
 function config(url = false): GuardConfig {
   return GuardConfigSchema.parse({
-    nda_keywords: [CANARY],
+    nda_keywords: [CANARY, "TENANT%2FPRIVATE"],
     private_domains: ["private.example.test"],
     custom_rules: [{ description: "synthetic custom secret", pattern: "CUSTOM_METADATA_VALUE" }],
     settings: { encoding_depth: 1, rule_overrides: { url } },
@@ -101,12 +101,23 @@ describe.each(["pi", "opencode", "claude"] as const)("%s transport metadata", (a
   it.each([false, true])("refuses raw and percent-encoded sensitive paths (url=%s)", async (url) => {
     const guard = await boundary(adapter, config(url));
     try {
-      for (const value of [CANARY, CANARY.replace("M", "%4D"), KEY]) {
+      for (const value of [CANARY, CANARY.replace("M", "%4D"), KEY, "TENANT%2FPRIVATE"]) {
         const result = await guard.send(request(`/${value}/v1/messages`));
         expect(result.refused).toBe(true);
         expect(result.request).toBeUndefined();
       }
       expect((await guard.send(request("/tenant%20name/v1/messages"))).refused).toBe(false);
+    } finally { await guard.dispose(); }
+  });
+
+  it("refuses paths with malformed percent-encoding", async () => {
+    const guard = await boundary(adapter, config());
+    try {
+      for (const segment of ["bad%ZZ", "bad%C3%28", "bad%"]) {
+        const result = await guard.send(request(`/${segment}/v1/messages`));
+        expect(result.refused).toBe(true);
+        expect(result.request).toBeUndefined();
+      }
     } finally { await guard.dispose(); }
   });
 
@@ -177,6 +188,8 @@ it.each([false, true])("checks WebSocket handshake paths and header names (url=%
   try {
     expect(await guard.handshake!(`wss://api.example.test/${CANARY}/v1/responses`, {})).toBe(false);
     expect(await guard.handshake!("wss://api.example.test/v1/responses", { [CANARY]: MARKER })).toBe(false);
+    expect(await guard.handshake!("wss://api.example.test/TENANT%2FPRIVATE/v1/responses", {})).toBe(false);
+    expect(await guard.handshake!("wss://api.example.test/bad%ZZ/v1/responses", {})).toBe(false);
     expect(await guard.handshake!("wss://api.example.test/v1/responses", { "x-context": MARKER })).toBe(true);
   } finally { await guard.dispose(); }
 });

@@ -2,6 +2,12 @@
 
 All notable changes are listed here.
 
+## Unreleased
+
+### Fixed
+
+- Transport metadata checks now scan the request path and query as sent, as well as their decoded form. A configured value that itself contains percent escapes was missed because only the decoded text was scanned. This covers OpenCode, pi and the Claude Code proxy, including its body-less requests.
+
 ## 0.5.18 — 2026-12-16
 
 ### Fixed

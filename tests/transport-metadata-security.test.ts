@@ -110,6 +110,29 @@ describe.each(["pi", "opencode", "claude"] as const)("%s transport metadata", (a
     } finally { await guard.dispose(); }
   });
 
+  it.each([false, true])("refuses escaped configured values in raw query names and values (url=%s)", async (url) => {
+    const guard = await boundary(adapter, config(url));
+    try {
+      for (const query of ["context=TENANT%2FPRIVATE", "TENANT%2FPRIVATE=1", "TENANT%2FPRIVATE", "a=1&context=x=TENANT%2FPRIVATE"]) {
+        const result = await guard.send(request(`/v1/messages?${query}`));
+        expect(result.refused).toBe(true);
+        expect(result.request).toBeUndefined();
+      }
+      for (const query of ["beta=true", "context=a%20b+c%2Fd"]) {
+        expect((await guard.send(request(`/v1/messages?${query}`))).refused).toBe(false);
+      }
+      // The Claude Code proxy refuses any placeholder in a URL; the shared core accepts a clean one.
+      const refusesMarkers = adapter === "claude";
+      for (const path of [
+        `/v1/messages?context=${MARKER}`,
+        `/v1/messages?context=${encodeURIComponent(MARKER)}`,
+        `/${encodeURIComponent(MARKER)}/v1/messages`,
+      ]) {
+        expect((await guard.send(request(path))).refused).toBe(refusesMarkers);
+      }
+    } finally { await guard.dispose(); }
+  });
+
   it("refuses paths with malformed percent-encoding", async () => {
     const guard = await boundary(adapter, config());
     try {
@@ -133,6 +156,18 @@ describe.each(["pi", "opencode", "claude"] as const)("%s transport metadata", (a
       expect(safe.request?.headers.get("x-context")).toBe(MARKER);
     } finally { await guard.dispose(); }
   });
+});
+
+it("refuses escaped configured values on Claude Code body-less requests", async () => {
+  const guard = await boundary("claude", config());
+  try {
+    for (const path of ["/v1/models/TENANT%2FPRIVATE", "/v1/models?context=TENANT%2FPRIVATE"]) {
+      const result = await guard.send(new Request(`https://api.example.test${path}`));
+      expect(result.refused).toBe(true);
+      expect(result.request).toBeUndefined();
+    }
+    expect((await guard.send(new Request("https://api.example.test/v1/models?limit=10"))).refused).toBe(false);
+  } finally { await guard.dispose(); }
 });
 
 describe.each(["pi", "opencode"] as const)("%s URL rule exemption", (adapter) => {
@@ -189,6 +224,7 @@ it.each([false, true])("checks WebSocket handshake paths and header names (url=%
     expect(await guard.handshake!(`wss://api.example.test/${CANARY}/v1/responses`, {})).toBe(false);
     expect(await guard.handshake!("wss://api.example.test/v1/responses", { [CANARY]: MARKER })).toBe(false);
     expect(await guard.handshake!("wss://api.example.test/TENANT%2FPRIVATE/v1/responses", {})).toBe(false);
+    expect(await guard.handshake!("wss://api.example.test/v1/responses?context=TENANT%2FPRIVATE", {})).toBe(false);
     expect(await guard.handshake!("wss://api.example.test/bad%ZZ/v1/responses", {})).toBe(false);
     expect(await guard.handshake!("wss://api.example.test/v1/responses", { "x-context": MARKER })).toBe(true);
   } finally { await guard.dispose(); }

@@ -131,6 +131,8 @@ type Unsafe = (text: string) => boolean;
 
 function urlCarriesFinding(url: URL, unsafe: Unsafe): boolean {
   let text = url.pathname + url.search;
+  // A configured exact value may itself contain escapes, so check the raw text too.
+  if (unsafe(text)) return true;
   try {
     text = decodeURIComponent(text);
   } catch {

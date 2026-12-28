@@ -433,8 +433,16 @@ function strayTokenIn(value: unknown, path: readonly PathSegment[] = []): boolea
 
 // ─── Transport metadata inspection ──────────────────────────────────────────
 
+/** Query names and values as sent, without percent- or form-decoding. */
+function rawQueryPairs(url: URL): [string, string][] {
+  return url.search.slice(1).split("&").filter((pair) => pair !== "").map((pair) => {
+    const separator = pair.indexOf("=");
+    return separator < 0 ? [pair, ""] : [pair.slice(0, separator), pair.slice(separator + 1)];
+  });
+}
+
 /**
- * Inspects decoded transport metadata. P1 (2026-10-06b): a placeholder in a
+ * Inspects raw and decoded transport metadata. P1 (2026-10-06b): a placeholder in a
  * header or query parameter is no longer refused per se — it is judged
  * session-aware (registered-marker interiors exempt, unregistered payloads
  * scanned); clean markers are preserved verbatim with a content-free WARN.
@@ -465,7 +473,9 @@ function inspectTransportMetadata(
       throw new Error(refusal("metadata-path-sensitive"));
     }
   }
-  for (const [name, value] of url.searchParams) {
+  // searchParams yields decoded text only; the raw pairs keep the escapes.
+  const queryPairs = [...url.searchParams, ...rawQueryPairs(url)];
+  for (const [name, value] of queryPairs) {
     if (containsTokenPrefix(name) || containsTokenPrefix(value)) {
       if (
         !service.isStructuralIdentifierSafe(sessionID, name) ||

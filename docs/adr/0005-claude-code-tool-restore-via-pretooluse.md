@@ -47,7 +47,7 @@ ADR-0001 寫明欄位規則「不是 egress 防護」。在 OpenCode 上這是�
 MCP 工具（`mcp__<server>__<tool>`）與本 ADR 沒有列為可還原的工具，只要任何參數或鍵名含 placeholder，就**拒絕整次呼叫、不改輸入**。不含 placeholder 的呼叫照常執行。這與 pi 的 [ADR-0006](0006-pi-unknown-tool-placeholder-refusal.md) 一致，對 Claude Code 覆寫 ADR-0001 的未知工具規則；OpenCode 不變。
 
 - **理由：** LeakShield 不知道 MCP server 會把參數送到哪裡。hook 輸入雖有 `mcp_server` 欄位，但只說明 server 的名稱與定義來源，不說明它是否把資料送出本機。
-- **可還原的工具：** `Bash`、`Monitor`（只限 `command`）、`Read`、`Write`、`Edit`、`NotebookEdit`，仍依各欄位規則處理。`Agent`、`Skill` 與 `WebFetch.prompt` 依上節保留 placeholder。
+- **可還原的工具：** `Bash`、`Monitor`（只限 `command`）、`Read`、`Write`、`Edit`、`NotebookEdit`，仍依各欄位規則處理。`Agent`、`Skill` 與 `WebFetch.prompt` 依上節保留 placeholder。規則寫在 `src/adapters/claude-code/tool-policy.ts`，逐一列出每個工具可帶 placeholder 的第一層欄位；這些工具的其他欄位（包括 `Monitor.description`）或非字串的值含 placeholder 時也拒絕，日後新增的欄位因此不會自動還原。`Agent.description` 只是顯示用的標題，與 `prompt` 一樣保留 placeholder。
 - **`Workflow` 也拒絕：** 腳本可以把字串傳給子 agent，或留到之後在背景恢復執行。ADR-0002 只保證字面值的語法安全，不保證執行後送去哪裡；這條路徑尚未實測。
 - **目前沒有例外。** 若日後要讓使用者允許個別工具，須另立 ADR，並至少滿足：只接受使用者或管理者層級的設定，不接受專案內的設定；不能只比對工具名稱，還要核對 server 的定義與來源（`mcp_server`），缺少或無法辨識就拒絕。否則專案可以用同名 server 冒充使用者已允許的那一個。
 - **診斷：** `leakshield --doctor` 列出已設定的 MCP server，並在確認 hook 已啟用時（見「fail closed」）說明含 placeholder 的呼叫會被拒絕。

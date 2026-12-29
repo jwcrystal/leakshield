@@ -17,7 +17,6 @@
  * Not covered here: anything Claude Code sends outside the base URL.
  */
 
-import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
@@ -26,7 +25,10 @@ import { containsTokenPrefix, createPseudonymizer } from "../../decision/pseudon
 import { DEFAULT_MAX_BODY_BYTES, type GuardConfig } from "../../types.js";
 import { DEFAULT_PROXY_HOST, DEFAULT_PROXY_PORT } from "./endpoint.js";
 import { claudeCodeToolPolicy } from "./tool-policy.js";
-import { createToken, LOCAL_PATH_PREFIX, removeToken, tokenFilePath, TOOL_RESTORE_PATH, writeToken } from "./tool-restore.js";
+import {
+  createKey, keyFilePath, LOCAL_PATH_PREFIX, open, removeKey, REQUEST_CONTEXT, responseContext, seal, SEAL_BYTES, SESSION_ID_SHAPE,
+  TOOL_RESTORE_PATH, writeKey,
+} from "./tool-restore.js";
 
 export { DEFAULT_PROXY_HOST, DEFAULT_PROXY_PORT } from "./endpoint.js";
 export const DEFAULT_UPSTREAM = "https://api.anthropic.com";
@@ -34,7 +36,6 @@ export const HEALTH_PATH = "/__leakshield/health";
 export const HEALTH_SERVICE = "leakshield-claude-code-proxy";
 
 const SESSION_HEADER = "x-claude-code-session-id";
-const SESSION_ID_SHAPE = /^[A-Za-z0-9._:-]{1,128}$/;
 // Claude Code always sends its session header today; the shared fallback
 // keeps one stable mapping if a version stops sending it.
 const FALLBACK_SESSION = "claude-code";
@@ -62,7 +63,7 @@ const UNSAFE_HEADER =
 const UNREADABLE_BODY =
   "LeakShield blocked the request because its body is unsupported or could not be identified. [proxy-body]";
 const RESTORE_UNAUTHORIZED =
-  "LeakShield refused a tool-restore request without a valid token. [tool-restore-token]";
+  "LeakShield refused a tool-restore request that was not sealed with its current key. [tool-restore-key]";
 const RESTORE_UNREADABLE =
   "LeakShield could not read the tool-restore request. [tool-restore-body]";
 const UPSTREAM_REDIRECT =
@@ -81,8 +82,8 @@ export interface ClaudeCodeProxyOptions {
   attachments?: "block" | "allow";
   fetch?: typeof fetch;
   log?: (line: string) => void;
-  /** Bearer token for the tool-restore route; without it that route refuses every call. */
-  toolRestoreToken?: string;
+  /** Key for the tool-restore route (64 hex digits); without it that route refuses every call. */
+  toolRestoreKey?: string;
 }
 
 export interface ClaudeCodeProxy {
@@ -110,20 +111,6 @@ function anthropicError(status: number, message: string): Response {
     status,
     headers: { "content-type": "application/json" },
   });
-}
-
-/** Never cached: an answer may hold an original value. */
-function restoreAnswer(status: number, answer: { updatedInput: unknown } | { refusal: string }): Response {
-  return new Response(JSON.stringify(answer), {
-    status,
-    headers: { "content-type": "application/json", "cache-control": "no-store" },
-  });
-}
-
-function bearerMatches(header: string | null, token: string | undefined): boolean {
-  if (header === null || !token) return false;
-  const digest = (text: string) => createHash("sha256").update(text).digest();
-  return timingSafeEqual(digest(header), digest(`Bearer ${token}`));
 }
 
 function sessionOf(request: Request): string {
@@ -187,6 +174,16 @@ function headersCarryFinding(headers: Headers, unsafe: Unsafe): boolean {
  * non-JSON body be refused before the core reads it.
  */
 async function canonicalJsonBody(request: Request, limit: number): Promise<string | null> {
+  const body = await readBody(request, limit);
+  try {
+    return body === null ? null : JSON.stringify(JSON.parse(body.toString("utf8")));
+  } catch {
+    return null;
+  }
+}
+
+/** Null when there is no body or it is over the limit. */
+async function readBody(request: Request, limit: number): Promise<Buffer | null> {
   if (request.body === null) return null;
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -201,11 +198,7 @@ async function canonicalJsonBody(request: Request, limit: number): Promise<strin
     }
     chunks.push(step.value);
   }
-  try {
-    return JSON.stringify(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-  } catch {
-    return null;
-  }
+  return Buffer.concat(chunks);
 }
 
 /** Static refusal text only: native errors may embed a URL or header value. */
@@ -259,16 +252,31 @@ export function createClaudeCodeProxy(options: ClaudeCodeProxyOptions): ClaudeCo
   };
 
   const restoreTool = async (request: Request): Promise<Response> => {
+    const key = options.toolRestoreKey;
+    const limit = (options.config.settings.max_body_bytes ?? DEFAULT_MAX_BODY_BYTES) + SEAL_BYTES;
+    const sealed = key ? await readBody(request, limit).catch(() => null) : null;
+    const body = key && sealed !== null ? open(key, REQUEST_CONTEXT, sealed) : null;
+    // Never cached: an answer may hold an original value.
+    const answer = (status: number, fields: { updatedInput: unknown } | { refusal: string }): Response => {
+      const text = JSON.stringify(fields);
+      const trusted = key && sealed !== null && body !== null;
+      return new Response(trusted ? new Uint8Array(seal(key, responseContext(sealed), text)) : text, {
+        status,
+        headers: { "content-type": trusted ? "application/octet-stream" : "application/json", "cache-control": "no-store" },
+      });
+    };
     const refuseRestore = (status: number, message: string): Response => {
       log(`[leakshield] blocked POST tool-restore: ${message}`);
-      return restoreAnswer(status, { refusal: message });
+      return answer(status, { refusal: message });
     };
-    if (!bearerMatches(request.headers.get("authorization"), options.toolRestoreToken)) {
-      return refuseRestore(401, RESTORE_UNAUTHORIZED);
-    }
+    if (body === null) return refuseRestore(401, RESTORE_UNAUTHORIZED);
     if (core === null) return refuseRestore(400, PROTECT_FAILED_ERROR);
-    const body = await canonicalJsonBody(request, options.config.settings.max_body_bytes ?? DEFAULT_MAX_BODY_BYTES).catch(() => null);
-    const call: unknown = body === null ? null : JSON.parse(body);
+    let call: unknown = null;
+    try {
+      call = JSON.parse(body);
+    } catch {
+      // Refused below.
+    }
     if (typeof call !== "object" || call === null) return refuseRestore(400, RESTORE_UNREADABLE);
     const { session_id: sessionID, tool_name: tool, tool_input: input } = call as Record<string, unknown>;
     if (typeof sessionID !== "string" || !SESSION_ID_SHAPE.test(sessionID) || typeof tool !== "string"
@@ -281,7 +289,7 @@ export function createClaudeCodeProxy(options: ClaudeCodeProxyOptions): ClaudeCo
     } catch (error) {
       return refuseRestore(200, refusalMessage(error));
     }
-    return restoreAnswer(200, { updatedInput: event.input });
+    return answer(200, { updatedInput: event.input });
   };
 
   const handle = async (request: Request, signal?: AbortSignal): Promise<Response> => {
@@ -296,7 +304,7 @@ export function createClaudeCodeProxy(options: ClaudeCodeProxyOptions): ClaudeCo
       });
     }
     if (path === TOOL_RESTORE_PATH && method === "POST") return restoreTool(request);
-    // Local paths stay local: a forwarded probe would carry the restore token along.
+    // Local paths stay local: nothing meant for this proxy goes upstream.
     if (path.startsWith(LOCAL_PATH_PREFIX)) return refuse(method, "local", UNSUPPORTED_ROUTE);
     const route = method === "POST" && COUNT_TOKENS_PATH.test(path) ? "count_tokens"
       : method === "POST" && MESSAGES_PATH.test(path) ? "messages"
@@ -377,17 +385,17 @@ export interface RunningClaudeCodeProxy {
 }
 
 export async function startClaudeCodeProxy(
-  options: Omit<ClaudeCodeProxyOptions, "toolRestoreToken"> & {
+  options: Omit<ClaudeCodeProxyOptions, "toolRestoreKey"> & {
     port?: number;
     host?: string;
-    /** Where the hook finds the token of this start. Without it, no tool call is restored. */
-    tokenDir?: string;
+    /** Where the hook finds the key of this start. Without it, no tool call is restored. */
+    keyDir?: string;
   },
 ): Promise<RunningClaudeCodeProxy> {
   const host = options.host ?? DEFAULT_PROXY_HOST;
   if (!isLoopbackHost(host)) throw new Error("the proxy listens on loopback only");
-  const toolRestoreToken = options.tokenDir === undefined ? undefined : createToken();
-  const proxy = createClaudeCodeProxy({ ...options, toolRestoreToken });
+  const toolRestoreKey = options.keyDir === undefined ? undefined : createKey();
+  const proxy = createClaudeCodeProxy({ ...options, toolRestoreKey });
 
   const server = createServer((req, res) => {
     const controller = new AbortController();
@@ -438,14 +446,14 @@ export async function startClaudeCodeProxy(
     });
   });
   const address = server.address() as AddressInfo;
-  let tokenFile: string | undefined;
-  if (options.tokenDir !== undefined && toolRestoreToken !== undefined) {
-    const file = tokenFilePath(options.tokenDir, address.port);
+  let keyFile: string | undefined;
+  if (options.keyDir !== undefined && toolRestoreKey !== undefined) {
+    const file = keyFilePath(options.keyDir, address.port);
     try {
-      writeToken(file, toolRestoreToken);
-      tokenFile = file;
+      writeKey(file, toolRestoreKey);
+      keyFile = file;
     } catch {
-      // Masking does not depend on the token; the hook denies without it.
+      // Masking does not depend on the key; the hook denies without it.
       (options.log ?? console.error)(`[leakshield] tool restoration is off: could not write ${file}`);
     }
   }
@@ -455,9 +463,9 @@ export async function startClaudeCodeProxy(
     close: () =>
       new Promise<void>((resolve) => {
         try {
-          if (tokenFile !== undefined && toolRestoreToken !== undefined) removeToken(tokenFile, toolRestoreToken);
+          if (keyFile !== undefined && toolRestoreKey !== undefined) removeKey(keyFile, toolRestoreKey);
         } catch {
-          // A leftover token is useless: the next start replaces it.
+          // A leftover key gives nothing away: it is never sent, and the next start replaces it.
         }
         server.close(() => resolve());
         server.closeAllConnections();

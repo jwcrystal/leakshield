@@ -10,12 +10,17 @@
  */
 import { Agent, request } from "node:http";
 import { DEFAULT_PROXY_HOST, DEFAULT_PROXY_PORT } from "./endpoint.js";
-import { defaultTokenDir, readToken, tokenFilePath, TOOL_RESTORE_PATH } from "./tool-restore.js";
+import {
+  defaultKeyDir, keyFilePath, open, readKey, REQUEST_CONTEXT, responseContext, seal, SESSION_ID_SHAPE, TOOL_RESTORE_PATH,
+} from "./tool-restore.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+/** Bounds what a stranger on the port can make the hook hold. */
+const MAX_ANSWER_BYTES = 64 * 1024 * 1024;
 /** Wider than the core's own checks: whatever they could act on goes to the proxy. */
 const MAY_HOLD_PLACEHOLDER = /SGP[12]/i;
 
+const HOOK_FLAG = "--claude-code-hook";
 const HOOK_FAILED = "LeakShield blocked this tool call because its Claude Code hook failed; the tool did not run. Tell the user.";
 
 export interface HookResult {
@@ -26,8 +31,9 @@ export interface HookResult {
 
 export interface HookOptions {
   port: number;
-  tokenDir: string;
+  keyDir: string;
   timeoutMs?: number;
+  maxAnswerBytes?: number;
 }
 
 type Answer = { updatedInput: Record<string, unknown> } | { refusal: string };
@@ -48,16 +54,17 @@ function unreachable(port: number): string {
   return `LeakShield blocked this tool call; the tool did not run.\n- Reason: its arguments may hold a placeholder, and the LeakShield proxy on port ${port} gave no usable answer.\n- Tell the user to check that the proxy is running and that the hook names the same port. Do not ask for or write the real value.`;
 }
 
-/** Null for anything but one complete, well-formed answer. */
-async function askProxy(body: string, token: string, options: HookOptions): Promise<Answer | null> {
+/** Null for anything but one complete, well-formed answer from the holder of the key. */
+async function askProxy(call: string, key: string, options: HookOptions): Promise<Answer | null> {
   try {
-    const text = await new Promise<string>((resolve, reject) => {
+    const body = seal(key, REQUEST_CONTEXT, call);
+    const sealed = await new Promise<Buffer>((resolve, reject) => {
       const sent = request({
         host: DEFAULT_PROXY_HOST,
         port: options.port,
         path: TOOL_RESTORE_PATH,
         method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+        headers: { "content-type": "application/octet-stream", "content-length": body.byteLength },
         // An own agent: the global one may follow HTTP_PROXY (NODE_USE_ENV_PROXY).
         agent: new Agent(),
         signal: AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS),
@@ -68,13 +75,20 @@ async function askProxy(body: string, token: string, options: HookOptions): Prom
           return;
         }
         const chunks: Buffer[] = [];
-        response.on("data", (chunk: Buffer) => chunks.push(chunk));
+        let total = 0;
+        response.on("data", (chunk: Buffer) => {
+          total += chunk.byteLength;
+          if (total > (options.maxAnswerBytes ?? MAX_ANSWER_BYTES)) response.destroy(new Error("size"));
+          else chunks.push(chunk);
+        });
         response.on("error", reject);
-        response.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+        response.on("end", () => resolve(Buffer.concat(chunks)));
       });
       sent.on("error", reject);
       sent.end(body);
     });
+    const text = open(key, responseContext(body), sealed);
+    if (text === null) return null;
     const answer: unknown = JSON.parse(text);
     if (!isRecord(answer) || Object.keys(answer).length !== 1) return null;
     if (isRecord(answer.updatedInput)) return { updatedInput: answer.updatedInput };
@@ -90,13 +104,13 @@ export async function runToolRestoreHook(stdin: string, options: HookOptions): P
     const event: unknown = JSON.parse(stdin);
     if (!isRecord(event) || event.hook_event_name !== "PreToolUse") return failed();
     const { session_id, tool_name, tool_input } = event;
-    if (typeof session_id !== "string" || typeof tool_name !== "string" || tool_input === undefined) return failed();
+    if (typeof session_id !== "string" || !SESSION_ID_SHAPE.test(session_id) || typeof tool_name !== "string" || !isRecord(tool_input)) return failed();
     // Serialized again rather than searched as sent: JSON escapes could hide the prefix.
     const before = JSON.stringify(tool_input);
     if (!MAY_HOLD_PLACEHOLDER.test(before)) return { exitCode: 0, stdout: "", stderr: "" };
 
-    const token = readToken(tokenFilePath(options.tokenDir, options.port));
-    const answer = token === null ? null : await askProxy(JSON.stringify({ session_id, tool_name, tool_input }), token, options);
+    const key = readKey(keyFilePath(options.keyDir, options.port));
+    const answer = key === null ? null : await askProxy(JSON.stringify({ session_id, tool_name, tool_input }), key, options);
     if (answer === null) return output({ permissionDecision: "deny", permissionDecisionReason: unreachable(options.port) });
     if ("refusal" in answer) return output({ permissionDecision: "deny", permissionDecisionReason: answer.refusal });
     if (JSON.stringify(answer.updatedInput) === before) return { exitCode: 0, stdout: "", stderr: "" };
@@ -106,20 +120,24 @@ export async function runToolRestoreHook(stdin: string, options: HookOptions): P
   }
 }
 
+/** Null unless the arguments are the hook flag alone or with one valid port. */
 function hookPort(args: readonly string[]): number | null {
-  const index = args.indexOf("--port");
-  if (index === -1) return DEFAULT_PROXY_PORT;
-  const port = Number(args[index + 1]);
-  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+  const rest = args.filter((arg) => arg !== HOOK_FLAG);
+  if (args.length - rest.length !== 1) return null;
+  if (rest.length === 0) return DEFAULT_PROXY_PORT;
+  if (rest.length !== 2 || rest[0] !== "--port" || !/^\d{1,5}$/.test(rest[1])) return null;
+  const port = Number(rest[1]);
+  return port >= 1 && port <= 65535 ? port : null;
 }
 
+/** Takes the arguments after the program name. */
 export async function runClaudeCodeHook(args: readonly string[]): Promise<void> {
   // Until the whole answer is written, every way out must block the tool.
   process.exitCode = 2;
   process.stdout.on("error", () => { process.exitCode = 2; });
   const port = hookPort(args);
   if (port === null) {
-    process.stderr.write("LeakShield blocked this tool call: the hook's --port must be an integer from 1 to 65535. Tell the user.\n");
+    process.stderr.write("LeakShield blocked this tool call: the hook command must be exactly `leakshield --claude-code-hook`, optionally with `--port <1-65535>`. Tell the user.\n");
     return;
   }
   const chunks: Buffer[] = [];
@@ -129,7 +147,7 @@ export async function runClaudeCodeHook(args: readonly string[]): Promise<void> 
     process.stderr.write(`${HOOK_FAILED}\n`);
     return;
   }
-  const result = await runToolRestoreHook(Buffer.concat(chunks).toString("utf8"), { port, tokenDir: defaultTokenDir() });
+  const result = await runToolRestoreHook(Buffer.concat(chunks).toString("utf8"), { port, keyDir: defaultKeyDir() });
   if (result.stderr !== "") process.stderr.write(result.stderr);
   if (result.exitCode !== 0) return;
   await new Promise<void>((resolve) => {

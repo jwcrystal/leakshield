@@ -71,17 +71,19 @@ Claude Code started by another app (the Claude desktop app, an Agent SDK host, o
 
 ## Tool calls
 
-The model writes placeholders into tool arguments. With the hook from step 4, Claude Code asks the proxy before each tool runs ([ADR-0005](adr/0005-claude-code-tool-restore-via-pretooluse.md)):
+The model writes placeholders into tool arguments. With the hook from step 4, Claude Code runs the hook before each tool, and the hook asks the proxy about every call that may hold a placeholder ([ADR-0005](adr/0005-claude-code-tool-restore-via-pretooluse.md)):
 
 - **Restored:** the path, content and command fields of `Read`, `Write`, `Edit`, `NotebookEdit`, `Bash` and `Monitor`. Shell commands are restored only where the value stays one plain argument.
-- **Placeholder kept:** `Agent.prompt`, `Agent.description`, `Skill.args` and `WebFetch.prompt`, because they become another model request.
+- **Placeholder kept:** `Agent.prompt`, `Agent.description`, `Skill.args` and `WebFetch.prompt`. All but the description, which is only shown, become another model request.
 - **Refused:** a placeholder anywhere else, including `WebFetch.url`, `WebSearch`, every MCP tool and any tool LeakShield does not list. The tool does not run and the model gets the reason. Calls without a placeholder are not affected.
 
 The hook never approves a call: Claude Code applies your permission rules to the restored input and still asks where it would ask. Another hook that returns `"allow"`, or that rewrites the same call, can undo this.
 
-If the proxy cannot answer (not running, another port, restarted since the placeholder was made), a call that may hold a placeholder is denied. The check for "may hold" is broad: any argument with the text `SGP1` or `SGP2` counts.
+If the proxy gives no usable answer (not running, another port, another program on its port), a call that may hold a placeholder is denied. The check for "may hold" is broad: any argument with the text `SGP1` or `SGP2` counts.
 
-The proxy writes a new random token to `~/.leakshield/claude-code-proxy-<port>.token` (mode `0600`) on every start, and the hook uses it to authenticate. It keeps other users and web pages out, not programs running as you. On Windows the file has the permissions of your home directory instead.
+If the proxy was restarted since the placeholder was made, it answers but no longer knows the value. `Write`, `Edit`, `NotebookEdit`, `Bash` and `Monitor` calls are then denied. Two kinds of call still run with the old placeholder in them: the fields listed above where it is kept anyway, and `Read`, where the path matches no file.
+
+The proxy writes a new random key to `~/.leakshield/claude-code-proxy-<port>.key` (mode `0600`) on every start. The hook and the proxy encrypt and authenticate what they send each other with it (AES-256-GCM) and never send the key, so another program that takes the port after a crash learns nothing from the hook and cannot answer for the proxy. The key keeps other users and web pages out, not programs running as you. On Windows the file has the permissions of your home directory instead.
 
 `Edit` cannot use a placeholder in `old_string` when the file holds the original: Claude Code looks for the text before it runs the hook. Restored values are stored in Claude Code's local transcripts.
 

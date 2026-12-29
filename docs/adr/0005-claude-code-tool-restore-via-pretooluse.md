@@ -5,6 +5,8 @@ date: 2026-11-22
 
 # Claude Code 工具還原：PreToolUse hook 只當通道，還原在 proxy 裡做；會離開本機的欄位一律拒絕
 
+> 2026-12-29 修訂（實作第 2 個 PR 時）：hook 與 proxy 之間由 bearer token 改為金鑰加密，兩端互相驗證。
+>
 > 2026-12-29 修訂（依 [2.1.358 重測](../evidence/2026-12-29-claude-code-pretooluse-2.1.358.md)）：hook 只回傳 `updatedInput`，不再回傳 `permissionDecision: "allow"`；MCP 與未列出的工具由「直接還原」改為「預設拒絕」。
 
 Claude Code 的工具呼叫在執行前，由 `PreToolUse` command hook 把 placeholder 還原成原值（#91）。hook 本身不做判斷，只把 `session_id`、`tool_name`、`tool_input` 交給本機 proxy；proxy 用同一份 session 對照表與 Claude Code 專屬的 `HostToolPolicy` 套用 ADR-0001～0004 的欄位規則，回傳改寫後的輸入或拒絕。依據是 [2026-11-22 的實測](../evidence/2026-11-22-claude-code-tool-shapes-pretooluse.md)（Claude Code 2.1.330）：
@@ -55,7 +57,8 @@ MCP 工具（`mcp__<server>__<tool>`）與本 ADR 沒有列為可還原的工具
 ## hook 與 proxy 之間的通道
 
 - proxy 多一個路由 `POST /__leakshield/tool-restore`，只在 loopback 上，body 是 hook 收到的 `session_id`、`tool_name`、`tool_input`。
-- proxy 每次啟動時產生隨機 token，寫進 `~/.leakshield/claude-code-proxy-<port>.token`（權限 `0600`，每個連接埠一個檔案，正常結束時刪除）；hook 讀檔後帶 `Authorization: Bearer …`。token 錯誤或缺少一律拒絕，不回任何對照資訊。
+- proxy 每次啟動時產生隨機金鑰，寫進 `~/.leakshield/claude-code-proxy-<port>.key`（權限 `0600`，每個連接埠一個檔案，正常結束時刪除）。金鑰**從不傳送**：hook 以 AES-256-GCM 加密請求，proxy 用同一把金鑰加密回應，並把回應綁定到那一個請求。請求無法以目前的金鑰解開就回 401，不帶任何對照資訊；hook 解不開回應就 `deny`。
+- 原本的設計是 hook 帶 `Authorization: Bearer <token>`，實作時改掉：proxy 異常結束會留下 token 檔，之後占用同一個埠的程式（可能屬於其他使用者）會直接收到 token 與工具參數，還能偽造改寫結果。Bearer token 只向 proxy 證明 hook 的身分，沒有反過來證明。
 - 回應是 `{updatedInput}` 或 `{refusal}`。hook 把前者轉成只含 `updatedInput` 的輸出，**不帶 `permissionDecision`**；兩者相同時（保留 placeholder）不輸出任何內容；`refusal` 轉成 `permissionDecision: "deny"` ＋ 與 OpenCode 相同的拒絕訊息。實測 `deny` 的訊息不帶 hook 路徑，比 exit 2 乾淨。
 - 不回傳 `"allow"`，因為實測它會跳過使用者的權限確認。省略後，LeakShield 本身不授予任何權限，Claude Code 依還原後的輸入套用權限規則；只要沒有其他 hook 回傳 `"allow"`，該確認的仍會確認。也不回傳 `"ask"`，以免使用者已允許的指令每次都要再確認。
 - hook 的 matcher 用 `*`。只寫 `Bash` 時，`Monitor` 的改寫實測無效。
@@ -64,8 +67,8 @@ MCP 工具（`mcp__<server>__<tool>`）與本 ADR 沒有列為可還原的工具
 ## fail closed
 
 - hook 設定**必須**帶 `onFailure: "block"` 與 `timeout`。實測不設時，hook 當掉或逾時，工具會帶著 placeholder 照樣執行；設了之後兩者都會擋下。`onFailure` 需要 Claude Code 2.1.295 以上。
-- `onFailure: "block"` **擋不住 exit 0 但輸出不是有效 JSON 的情況**（實測工具照樣執行，收到未還原的輸入）。hook 遇到任何內部錯誤都必須以 exit 2 結束，並且只在完整組好 JSON 後才輸出。
-- proxy 沒有在跑、token 檔讀不到、回應格式不對：輸入帶 placeholder 就 `deny`。
+- `onFailure: "block"` **擋不住 exit 0 但輸出不是有效 JSON 的情況**（實測工具照樣執行，收到未還原的輸入）。hook 遇到任何內部錯誤都必須以 exit 2 結束，並且只在完整組好 JSON 後才輸出。同理，hook 指令不接受其他參數：`--help` 之類的一般輸出加上 exit 0，會讓工具照樣執行。
+- proxy 沒有在跑、金鑰檔讀不到、回應解不開或格式不對：輸入帶 placeholder 就 `deny`。
 - `leakshield --doctor` 檢查 hook 是否已註冊、是否帶 `onFailure: "block"`，以及 `disableAllHooks`、`allowManagedHooksOnly` 是否會讓它失效。任一項不符，就回報「工具還原與拒絕未啟用」，不能只列為一般的部分保護。
 - **本 ADR 的拒絕規則只在 hook 實際執行時成立。** hook 沒註冊或被停用時，工具會帶著 placeholder 照樣執行；原值不會因此還原，但也不會有拒絕訊息。設定檢查不能證明 hook 真的會執行，所以實作須包含實際觸發一次的自我檢查，通過前不得宣稱這項保護已啟用。
 
@@ -73,7 +76,7 @@ MCP 工具（`mcp__<server>__<tool>`）與本 ADR 沒有列為可還原的工具
 
 - **在 proxy 裡直接還原 `tool_use` input**：被否決（#91 已排除）。這會繞過欄位規則，把原值直接放進 shell 指令或程式碼，而且還原後的值會回到 Claude Code 的歷史。
 - **對照表寫到磁碟，hook 自己還原**：被否決。原值會以檔案形式長期留在磁碟上，而且 hook 與 proxy 會各有一份規則實作。
-- **Unix domain socket（`0600`）取代 loopback HTTP**：權限模型較清楚，但 Windows 不支援；proxy 已經有 loopback HTTP 伺服器。先用 token，之後可以再加。
+- **Unix domain socket（`0600`）取代 loopback HTTP**：權限模型較清楚，但 Windows 不支援；proxy 已經有 loopback HTTP 伺服器。改用金鑰加密後，兩端已能互相驗證，不需要另一種傳輸。
 - **回傳 `permissionDecision: "allow"`**：原本的決定，2026-12-29 改掉。它會讓所有帶 placeholder 的呼叫跳過使用者確認，等於 LeakShield 替使用者放寬權限。
 - **MCP 與未列出的工具沿用 ADR-0001 直接還原**：原本的決定，2026-12-29 改掉。理由見上方「MCP 與其他未列出的工具」。
 - **改用 HTTP hook 直接呼叫 proxy**：不採用。它少一個行程，遇到非 JSON 回應也會擋下；但官方文件只說明設定檔或外掛中的 **command** hook，可在部分自動模式對話中改寫 `Bash`、`Edit`、`Write` 等呼叫而不因此被拒絕。
@@ -81,7 +84,7 @@ MCP 工具（`mcp__<server>__<tool>`）與本 ADR 沒有列為可還原的工具
 
 ## Consequences
 
-- **token 擋得住其他使用者與瀏覽器網頁打 localhost，擋不住以同一使用者身分執行的程式。** 模型透過 `Bash` 執行的指令也是同一使用者，理論上可以讀 token 檔再呼叫這個路由。這不比現況更糟：依 ADR-0004，模型本來就能讓原值經 `curl` 送到任何地方；而路由回傳的原值若印到 `tool_result`，proxy 會重新遮罩。但這條路由不能被當成存取控制。
+- **金鑰擋得住其他使用者與瀏覽器網頁打 localhost，擋不住以同一使用者身分執行的程式。** 模型透過 `Bash` 執行的指令也是同一使用者，理論上可以讀金鑰檔再呼叫這個路由。這不比現況更糟：依 ADR-0004，模型本來就能讓原值經 `curl` 送到任何地方；而路由回傳的原值若印到 `tool_result`，proxy 會重新遮罩。但這條路由不能被當成存取控制。
 - 每次工具呼叫多啟動一個 Node 行程。沒有 placeholder 時 hook 直接結束，成本只有行程啟動時間。
 - 其他會改寫輸入的 `PreToolUse` hook（例如 rtk 會把 `curl` 改成 `rtk curl`）與這個 hook 同時執行時，實測像是最後完成的生效，但文件沒有寫明，不能依賴。被蓋掉時，工具會收到 placeholder 而不是原值。其他 hook 若回傳 `"allow"`，還原後的呼叫仍會跳過確認。
 - 工具清單依 2.1.330 的 23 個工具整理，2.1.358 重測時送出其中 21 個。Claude Code 新增工具時，含 placeholder 的呼叫會先被拒絕，確認欄位語意後才加入可還原的名單。

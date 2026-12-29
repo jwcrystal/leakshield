@@ -55,7 +55,12 @@ const valueOf = (flag: string): string | undefined => {
   return index !== -1 && index + 1 < args.length ? args[index + 1] : undefined;
 };
 
-if (isPiMode) {
+if (args.some((arg) => arg.startsWith("--claude-code-hook"))) {
+  // First and alone: Claude Code runs the tool when a hook exits 0 with other
+  // output, so no other mode may answer in the hook's place.
+  const { runClaudeCodeHook } = await import("./adapters/claude-code/hook.js");
+  await runClaudeCodeHook(args.slice(2));
+} else if (isPiMode) {
   console.error("leakshield: `leakshield pi` was removed. pi now runs directly with the LeakShield extension loaded in-process.");
   console.error("leakshield: add node_modules/leakshield/dist/adapters/pi/extension.js as the first entry of pi settings.extensions, or start pi with -e <path>.");
   console.error("leakshield: check the setup with `leakshield --doctor pi`.");
@@ -73,9 +78,6 @@ if (isPiMode) {
     session: valueOf("--session"),
     storePath: valueOf("--path") ?? defaultStorePath(),
   });
-} else if (args.includes("--claude-code-hook")) {
-  const { runClaudeCodeHook } = await import("./adapters/claude-code/hook.js");
-  await runClaudeCodeHook(args);
 } else if (args.includes("--claude-code-proxy")) {
   const { runClaudeCodeProxy } = await import("./adapters/claude-code/cli.js");
   process.exitCode = await runClaudeCodeProxy(args);

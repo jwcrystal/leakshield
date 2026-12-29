@@ -71,17 +71,19 @@ LeakShield 透過本機 proxy 保護 Claude Code。Claude Code 把模型請求�
 
 ## 工具呼叫
 
-模型會把 placeholder 寫進工具參數。加上步驟 4 的 hook 後，Claude Code 在每個工具執行前先詢問 proxy（[ADR-0005](adr/0005-claude-code-tool-restore-via-pretooluse.md)）：
+模型會把 placeholder 寫進工具參數。加上步驟 4 的 hook 後，Claude Code 在每個工具執行前先執行 hook；呼叫可能含 placeholder 時，hook 會詢問 proxy（[ADR-0005](adr/0005-claude-code-tool-restore-via-pretooluse.md)）：
 
 - **還原：** `Read`、`Write`、`Edit`、`NotebookEdit`、`Bash` 與 `Monitor` 的路徑、內容與指令欄位。Shell 指令只在還原後仍是單一普通參數的位置還原。
-- **保留 placeholder：** `Agent.prompt`、`Agent.description`、`Skill.args` 與 `WebFetch.prompt`，因為它們會變成另一個模型請求。
+- **保留 placeholder：** `Agent.prompt`、`Agent.description`、`Skill.args` 與 `WebFetch.prompt`。除了只供顯示的 description，其他都會變成另一個模型請求。
 - **拒絕：** 出現在其他任何地方的 placeholder，包括 `WebFetch.url`、`WebSearch`、所有 MCP 工具，以及 LeakShield 沒有列出的工具。工具不會執行，模型會收到原因。不含 placeholder 的呼叫不受影響。
 
 Hook 從不核准呼叫：Claude Code 依還原後的輸入套用你的權限規則，該詢問的仍會詢問。其他 hook 若回傳 `"allow"`，或改寫同一個呼叫，可能抵銷這一點。
 
-Proxy 無法回答時（沒有執行、埠不同、建立 placeholder 後重啟過），可能含 placeholder 的呼叫會被拒絕。「可能含」的判斷很寬：參數裡有 `SGP1` 或 `SGP2` 字樣就算。
+Proxy 沒有給出可用的回答時（沒有執行、埠不同、埠被其他程式占用），可能含 placeholder 的呼叫會被拒絕。「可能含」的判斷很寬：參數裡有 `SGP1` 或 `SGP2` 字樣就算。
 
-Proxy 每次啟動都把新的隨機 token 寫進 `~/.leakshield/claude-code-proxy-<port>.token`（權限 `0600`），hook 用它驗證身分。它擋得住其他使用者與網頁，擋不住以你的身分執行的程式。在 Windows 上，檔案沿用家目錄的權限。
+建立 placeholder 之後 proxy 重啟過，它會回答，但已經不知道原值。這時 `Write`、`Edit`、`NotebookEdit`、`Bash` 與 `Monitor` 的呼叫會被拒絕。有兩種呼叫仍會帶著舊的 placeholder 執行：上面列出的、本來就保留 placeholder 的欄位，以及 `Read`（該路徑找不到檔案）。
+
+Proxy 每次啟動都把新的隨機金鑰寫進 `~/.leakshield/claude-code-proxy-<port>.key`（權限 `0600`）。Hook 與 proxy 用它加密並驗證彼此傳送的內容（AES-256-GCM），金鑰本身從不傳送；所以 proxy 當掉後占用該埠的程式，既不能從 hook 得到任何內容，也不能冒充 proxy 回答。金鑰擋得住其他使用者與網頁，擋不住以你的身分執行的程式。在 Windows 上，檔案沿用家目錄的權限。
 
 檔案存的是原值時，`Edit` 的 `old_string` 不能用 placeholder：Claude Code 在執行 hook 前就先尋找該段文字。還原後的值會存進 Claude Code 的本機對話紀錄。
 

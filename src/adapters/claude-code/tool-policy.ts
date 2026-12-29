@@ -9,6 +9,7 @@
  * Not wired to the proxy yet: a running session does not use this policy until
  * the PreToolUse hook exists (#91).
  */
+import { types } from "node:util";
 import type { HostToolPolicy, RecordLike } from "../../core/session-guard.js";
 import { isShellTool, keyPolicy } from "../../core/tool-restore-policy.js";
 
@@ -19,7 +20,7 @@ const RESTORED_FIELDS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["Edit", new Set(["file_path", "old_string", "new_string"])],
   ["NotebookEdit", new Set(["notebook_path", "new_source"])],
   ["Bash", new Set(["command", "description"])],
-  ["Monitor", new Set(["command", "description"])],
+  ["Monitor", new Set(["command"])],
 ]);
 
 /** Input that becomes another model request: the placeholder stays as it is. */
@@ -40,6 +41,23 @@ function refusal(reason: string): Error {
   );
 }
 
+/**
+ * Top-level fields that carry a placeholder, or null when the input is not a
+ * plain record of data properties. Reads descriptors only, so no accessor or
+ * proxy trap runs.
+ */
+function carryingFields(input: unknown, carriesPlaceholder: (value: unknown) => boolean): string[] | null {
+  if (input === null || typeof input !== "object" || types.isProxy(input)) return null;
+  if (Array.isArray(input) || Object.getOwnPropertySymbols(input).length > 0) return null;
+  const fields: string[] = [];
+  for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(input))) {
+    if (!("value" in descriptor)) return null;
+    if (!carriesPlaceholder(key) && !carriesPlaceholder(descriptor.value)) continue;
+    fields.push(key);
+  }
+  return fields;
+}
+
 export const claudeCodeToolPolicy: HostToolPolicy = {
   // Claude Code has no tool that re-fires the hook for inner calls (ADR-0003).
   isCodeModeCall: () => false,
@@ -52,18 +70,23 @@ export const claudeCodeToolPolicy: HostToolPolicy = {
     if (OTHER_SESSION_TOOLS.has(tool)) {
       throw refusal(`\`${tool}\` input is read by another session, where this session's placeholders mean nothing.`);
     }
-    const input = event.input as RecordLike;
-    const carrying = Object.keys(input).filter((key) => carriesPlaceholder(key) || carriesPlaceholder(input[key]));
+    const carrying = carryingFields(event.input, carriesPlaceholder);
     const kept = KEPT_FIELDS.get(tool);
     const allowed = kept ?? RESTORED_FIELDS.get(tool);
-    const listed = allowed !== undefined && carrying.length > 0 && carrying.every((key) => allowed.has(key));
+    // Every listed field is a string in Claude Code's schemas; a nested value is not.
+    const listed =
+      allowed !== undefined &&
+      carrying !== null &&
+      carrying.length > 0 &&
+      carrying.every((key) => allowed.has(key) && typeof (event.input as RecordLike)[key] === "string");
     if (listed) return kept === undefined ? "restore" : "keep";
-    if (EGRESS_TOOLS.has(tool) || (tool === "Monitor" && carrying.includes("ws"))) {
+    if (EGRESS_TOOLS.has(tool) || (tool === "Monitor" && carrying?.includes("ws"))) {
       throw refusal(`\`${tool}\` input leaves this machine, so it cannot hold a protected value.`);
     }
     if (allowed !== undefined) {
       throw refusal(`a placeholder is outside the arguments of \`${tool}\` that may hold one (${[...allowed].join(", ")}).`);
     }
-    throw refusal(`\`${tool}\` is not a tool LeakShield can pass protected values to, and its arguments contain a placeholder.`);
+    // The name of an unlisted tool is not repeated: it can hold sensitive text.
+    throw refusal("this tool is not one LeakShield can pass protected values to, and its arguments contain a placeholder.");
   },
 };

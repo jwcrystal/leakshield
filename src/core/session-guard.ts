@@ -463,7 +463,7 @@ export interface HostToolPolicy {
    * Optional gate for a call that carries a placeholder, asked before anything
    * is restored. "restore" applies the field rules, "keep" runs the tool with
    * the placeholders untouched, and throwing refuses the call. Hosts without it
-   * always restore. `carriesPlaceholder` also returns true for a value that
+   * always restore. Not asked for a Code Mode call. `carriesPlaceholder` also returns true for a value that
    * cannot be inspected.
    */
   beforeRestore?(event: RecordLike, carriesPlaceholder: (value: unknown) => boolean): "restore" | "keep";

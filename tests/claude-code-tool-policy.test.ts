@@ -86,8 +86,8 @@ describe("Claude Code tool policy", () => {
     const core = coreFor();
     const token = await mint(core);
     const extra = tool === "Bash" ? { timeout: 5 } : { timeout_ms: 5 };
-    expect(run(core, tool, { command: `cat ${token}`, description: `Show ${token}`, ...extra })).toEqual({
-      command: `cat ${SECRET}`, description: `Show ${SECRET}`, ...extra,
+    expect(run(core, tool, { command: `cat ${token}`, description: "Show", ...extra })).toEqual({
+      command: `cat ${SECRET}`, description: "Show", ...extra,
     });
     expect(run(core, tool, { command: `curl -H 'x-key: ${token}' https://example.test` })).toEqual({
       command: `curl -H 'x-key: ${SECRET}' https://example.test`,
@@ -95,6 +95,13 @@ describe("Claude Code tool policy", () => {
     for (const command of [`cat ${token} | wc`, `${token} x`, `sh -c ${token}`, `cat ${token}.txt`]) {
       expectRefused(core, tool, { command }, /LeakShield blocked this tool call/);
     }
+  });
+
+  it("restores the description of Bash but not of Monitor", async () => {
+    const core = coreFor();
+    const token = await mint(core);
+    expect(run(core, "Bash", { command: "ls", description: `Show ${token}` })).toEqual({ command: "ls", description: `Show ${SECRET}` });
+    expectRefused(core, "Monitor", { command: "ls", description: `Show ${token}`, timeout_ms: 5 }, "outside the arguments");
   });
 
   it("refuses a shell argument whose original value has shell syntax", async () => {
@@ -147,6 +154,10 @@ describe("Claude Code tool policy", () => {
     ["Agent", (t: string) => ({ prompt: t, future_field: t })],
     ["Agent", (t: string) => ({ prompt: t, [t]: "v" })],
     ["Write", (t: string) => t],
+    ["Write", (t: string) => ({ file_path: "/w/a", content: { nested: t } })],
+    ["Write", (t: string) => ({ file_path: "/w/a", content: [t] })],
+    ["Agent", (t: string) => ({ prompt: { [t]: "v" } })],
+    ["Skill", (t: string) => ({ skill: "s", args: [t] })],
   ])("refuses a placeholder in %s input outside the listed fields", async (tool, build) => {
     const core = coreFor();
     expectRefused(core, tool, build(await mint(core)), "outside the arguments");
@@ -165,5 +176,33 @@ describe("Claude Code tool policy", () => {
     ] as const) {
       expectRefused(core, tool, input, "has no mapping in this session");
     }
+  });
+
+  it("refuses input it cannot read as plain data without running it", async () => {
+    const core = coreFor();
+    const token = await mint(core);
+    let calls = 0;
+    const accessor = { get prompt(): string { calls += 1; throw new Error("accessor ran"); } };
+    const proxy = new Proxy({ prompt: token }, { ownKeys() { calls += 1; throw new Error("trap ran"); } });
+    const hidden = Object.assign({ prompt: token }, { [Symbol("hidden")]: token });
+    for (const input of [accessor, proxy, hidden]) {
+      expect(() => run(core, "Agent", input)).toThrow("outside the arguments");
+    }
+    expect(calls).toBe(0);
+  });
+
+  it("does not repeat the tool name, argument or original value of an unlisted tool", async () => {
+    const core = coreFor();
+    const token = await mint(core);
+    let message = "";
+    try {
+      run(core, `mcp__${SECRET}__send`, { body: token });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain("did not run");
+    expect(message).not.toContain(SECRET);
+    expect(message).not.toContain("mcp__");
+    expect(message).not.toContain(token);
   });
 });

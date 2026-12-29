@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Pack/install the built npm artifact, then exercise real pi package discovery.
- * Usage: npm run build && node scripts/e2e/run-pi-package.mjs /absolute/path/to/pi
- * Requires pi 1.6.0; synthetic loopback requests only. No publishing occurs.
+ * Usage: npm run build && node scripts/e2e/run-pi-package.mjs /absolute/path/to/pi [--pi-version <version>]
+ * The binary must match `--pi-version` (default 1.6.0); synthetic loopback requests only. No publishing occurs.
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -12,8 +12,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const pi = process.argv[2];
-if (!pi || !path.isAbsolute(pi)) throw new Error("Pass an absolute path to pi 1.6.0");
-assert.equal(spawnSync(pi, ["--version"], { encoding: "utf8", timeout: 10000 }).stdout.trim(), "1.6.0");
+if (!pi || !path.isAbsolute(pi)) throw new Error("Pass an absolute path to pi");
+const versionFlag = process.argv.indexOf("--pi-version");
+const piVersion = versionFlag === -1 ? "1.6.0" : process.argv[versionFlag + 1];
+if (!piVersion || piVersion.startsWith("--")) throw new Error("--pi-version needs a version");
+assert.equal(spawnSync(pi, ["--version"], { encoding: "utf8", timeout: 10000 }).stdout.trim(), piVersion);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "leakshield-pi-package-"));
 // Node >=20.12 refuses to spawn npm.cmd without a shell, and a shell would split
 // temp paths that contain spaces, so on Windows run npm's JS entry with node.

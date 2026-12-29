@@ -8,7 +8,7 @@
 import { initWindowsEncoding } from "./utils/win-encoding.js";
 import { runCli } from "./transports/cli.js";
 import { runWeb } from "./transports/web.js";
-import { HELP_TEXT, isHelpRequest, isVersionRequest } from "./help.js";
+import { HELP_TEXT, isClaudeCodeHookRequest, isHelpRequest, isVersionRequest } from "./help.js";
 import { packageVersion } from "./version.js";
 
 // Re-export for tests and external consumers
@@ -55,7 +55,7 @@ const valueOf = (flag: string): string | undefined => {
   return index !== -1 && index + 1 < args.length ? args[index + 1] : undefined;
 };
 
-if (args.some((arg) => arg.startsWith("--claude-code-hook"))) {
+if (isClaudeCodeHookRequest(args)) {
   // First and alone: Claude Code runs the tool when a hook exits 0 with other
   // output, so no other mode may answer in the hook's place.
   const { runClaudeCodeHook } = await import("./adapters/claude-code/hook.js");

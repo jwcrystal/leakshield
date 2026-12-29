@@ -466,6 +466,7 @@ describe("--claude-code-hook command", () => {
     ["port 0", [HOOK, "--port", "0"], ls],
     ["a port not in decimal", [HOOK, "--port", "0x2253"], ls],
     ["a port flag without a value", [HOOK, "--port"], ls],
+    ["a port flag that swallows the hook flag", ["--port", HOOK], ls],
     ["a repeated hook flag", [HOOK, HOOK], ls],
     ["a repeated port", [HOOK, "--port", "8787", "--port", "8788"], ls],
     ["a help flag", [HOOK, "--help"], ls],
@@ -480,5 +481,12 @@ describe("--claude-code-hook command", () => {
     expect(result.code).toBe(2);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("LeakShield");
+  }, 20_000);
+
+  it.each([HOOK, `${HOOK} sample`, `${HOOK}=8787`])("leaves %j to the scan when it is the text to scan", async (text) => {
+    const home = tempDir();
+    const result = await command(["--cli", "--redact", "--text", text], "", { HOME: home, USERPROFILE: home });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain(text);
   }, 20_000);
 });

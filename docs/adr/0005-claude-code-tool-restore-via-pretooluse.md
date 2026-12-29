@@ -50,14 +50,14 @@ MCP 工具（`mcp__<server>__<tool>`）與本 ADR 沒有列為可還原的工具
 - **可還原的工具：** `Bash`、`Monitor`（只限 `command`）、`Read`、`Write`、`Edit`、`NotebookEdit`，仍依各欄位規則處理。`Agent`、`Skill` 與 `WebFetch.prompt` 依上節保留 placeholder。
 - **`Workflow` 也拒絕：** 腳本可以把字串傳給子 agent，或留到之後在背景恢復執行。ADR-0002 只保證字面值的語法安全，不保證執行後送去哪裡；這條路徑尚未實測。
 - **目前沒有例外。** 若日後要讓使用者允許個別工具，須另立 ADR，並至少滿足：只接受使用者或管理者層級的設定，不接受專案內的設定；不能只比對工具名稱，還要核對 server 的定義與來源（`mcp_server`），缺少或無法辨識就拒絕。否則專案可以用同名 server 冒充使用者已允許的那一個。
-- **診斷：** `leakshield --doctor` 列出已設定的 MCP server，並說明含 placeholder 的呼叫會被拒絕。
+- **診斷：** `leakshield --doctor` 列出已設定的 MCP server，並在確認 hook 已啟用時（見「fail closed」）說明含 placeholder 的呼叫會被拒絕。
 
 ## hook 與 proxy 之間的通道
 
 - proxy 多一個路由 `POST /__leakshield/tool-restore`，只在 loopback 上，body 是 hook 收到的 `session_id`、`tool_name`、`tool_input`。
 - proxy 每次啟動時產生隨機 token，寫進使用者設定目錄下權限 `0600` 的檔案；hook 讀檔後帶 `Authorization: Bearer …`。token 錯誤或缺少一律拒絕，不回任何對照資訊。
 - 回應是 `{updatedInput}` 或 `{refusal}`。hook 把前者轉成只含 `updatedInput` 的輸出，**不帶 `permissionDecision`**；後者轉成 `permissionDecision: "deny"` ＋ 與 OpenCode 相同的拒絕訊息。實測 `deny` 的訊息不帶 hook 路徑，比 exit 2 乾淨。
-- 不回傳 `"allow"`，因為實測它會跳過使用者的權限確認。省略後，Claude Code 依還原後的輸入套用權限規則，該確認的仍會確認。也不回傳 `"ask"`，以免使用者已允許的指令每次都要再確認。
+- 不回傳 `"allow"`，因為實測它會跳過使用者的權限確認。省略後，LeakShield 本身不授予任何權限，Claude Code 依還原後的輸入套用權限規則；只要沒有其他 hook 回傳 `"allow"`，該確認的仍會確認。也不回傳 `"ask"`，以免使用者已允許的指令每次都要再確認。
 - hook 的 matcher 用 `*`。只寫 `Bash` 時，`Monitor` 的改寫實測無效。
 - `tool_input` 裡沒有 SGP2 前綴、也沒有 near-miss 時，hook 不呼叫 proxy，直接結束、不輸出任何內容，工具照常執行。
 
@@ -86,7 +86,7 @@ MCP 工具（`mcp__<server>__<tool>`）與本 ADR 沒有列為可還原的工具
 - 其他會改寫輸入的 `PreToolUse` hook（例如 rtk 會把 `curl` 改成 `rtk curl`）與這個 hook 同時執行時，實測像是最後完成的生效，但文件沒有寫明，不能依賴。被蓋掉時，工具會收到 placeholder 而不是原值。其他 hook 若回傳 `"allow"`，還原後的呼叫仍會跳過確認。
 - 工具清單依 2.1.330 的 23 個工具整理，2.1.358 重測時送出其中 21 個。Claude Code 新增工具時，含 placeholder 的呼叫會先被拒絕，確認欄位語意後才加入可還原的名單。
 - 需要受保護值的 MCP 工具（例如把密鑰當參數）目前無法經 placeholder 使用，需改由 server 自己的環境變數或設定提供。
-- **`Edit.old_string` 無法還原。** Claude Code 在 hook 之前就檢查字串是否存在，所以含 placeholder 時 `Edit` 會先失敗，也不會出現 LeakShield 的拒絕訊息。模型需改用不含 placeholder 的片段，或用 `Write` 重寫檔案。
+- **`Edit.old_string` 無法還原。** Claude Code 在 hook 之前就檢查字串是否存在，所以檔案裡沒有該 placeholder 字串時（檔案存的是原值，通常如此），`Edit` 會先失敗，也不會出現 LeakShield 的拒絕訊息。模型需改用不含 placeholder 的片段，或用 `Write` 重寫檔案。
 - 還原值會寫進 Claude Code 的本機對話紀錄（hook 的 stdout、`Edit` 的結果），開啟除錯記錄時也會寫入；其他 `PostToolUse` hook 也看得到。
 - 權限規則的拒絕訊息可能含還原值並進入 `tool_result`，由 proxy 在下一個請求重新遮罩。
 - 在自動模式下，Claude Code 可能拒絕沒有 `permissionDecision` 的改寫（官方文件）。這時工具不執行；實際頻率尚未驗證。

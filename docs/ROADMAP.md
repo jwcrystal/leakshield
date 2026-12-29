@@ -36,7 +36,7 @@
 |---|---|---|
 | [OpenCode](opencode.md) | transparent＋wire protection 涵蓋支援的 HTTP 與 Responses WS；hook-only 為 PARTIAL，非 fetch transport 仍 unknown | [#110](https://github.com/jwcrystal/leakshield/issues/110) 的 Bedrock／Vertex／SDK transport 探測；[#26](https://github.com/jwcrystal/leakshield/issues/26) 的剩餘真實環境驗證 |
 | [pi](pi.md) | fetch 邊界、指定本機工具及 Code Mode 內層還原已實作；拒絕不支援的 transport／未知工具，套件載入順序仍有限制 | 沿用已發版能力，持續 session、compaction、安裝與效能回歸；不將未知工具政策改成 OpenCode 的行為 |
-| [Claude Code](claude-code.md) | 實驗性 local proxy 已遮罩支援的模型請求並還原 assistant text；工具參數尚未還原，背景請求與 WS 尚未證實覆蓋 | [#91](https://github.com/jwcrystal/leakshield/issues/91)、[#111](https://github.com/jwcrystal/leakshield/issues/111)、[#113](https://github.com/jwcrystal/leakshield/issues/113) |
+| [Claude Code](claude-code.md) | 實驗性 local proxy 已遮罩支援的模型請求並還原 assistant text；工具參數尚未還原；背景請求已驗證 compaction、輔助請求與 subagent，需訂閱登入的情境與 WS 尚未證實覆蓋 | [#91](https://github.com/jwcrystal/leakshield/issues/91)、[#111](https://github.com/jwcrystal/leakshield/issues/111)、[#113](https://github.com/jwcrystal/leakshield/issues/113) |
 
 Claude Code 工具還原沿用 #91／[PR #101](https://github.com/jwcrystal/leakshield/pull/101) 的工作脈絡；此基底尚未包含該 PR 的 ADR-0005，不當成已交付。工具只在已驗證的執行邊界依欄位還原，不在 proxy 直接把 `tool_use` input 換回原值。
 
@@ -103,7 +103,7 @@ Agent task-level blocking 沿用 [#21](https://github.com/jwcrystal/leakshield/i
 | Issue | 範圍 | 對應階段與排序 |
 |---|---|---|
 | [#91](https://github.com/jwcrystal/leakshield/issues/91) | Claude Code 工具執行時還原 | 1：近期優先 |
-| [#111](https://github.com/jwcrystal/leakshield/issues/111) | Claude Code 背景請求探測 | 1、2：近期優先 |
+| [#111](https://github.com/jwcrystal/leakshield/issues/111) | Claude Code 背景請求探測（[API key 情境已完成](evidence/2026-12-29-claude-code-background-requests.md)，待訂閱登入情境） | 1、2：近期優先 |
 | [#113](https://github.com/jwcrystal/leakshield/issues/113) | Claude Code WebSocket 探測 | 1、2：近期優先 |
 | [#110](https://github.com/jwcrystal/leakshield/issues/110) | OpenCode 非 fetch transport 探測 | 1、2：近期優先 |
 | [#26](https://github.com/jwcrystal/leakshield/issues/26) | OpenCode 真實 provider、keychain、長期測試的剩餘缺口 | 2：近期優先，部分需 owner 環境 |

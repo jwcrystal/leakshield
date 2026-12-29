@@ -86,7 +86,7 @@ This is what `leakshield --doctor` prints, generated from the adapter constants 
 
 ² OpenCode's WebSocket coverage is Responses-family only and experimental; see [Native WebSocket](plugin/websocket.md).
 
-³ Claude Code compacts and summarizes on `/v1/messages`, the same route the proxy masks, so the masker sees those bodies. No separate background probe has been run ([#111](https://github.com/jwcrystal/leakshield/issues/111)), so the row stays `unknown` rather than claiming a coverage the evidence does not carry.
+³ Claude Code compacts and summarizes on `/v1/messages`, the same route the proxy masks, so the masker sees those bodies. A [probe on Claude Code 2.1.358](evidence/2026-12-29-claude-code-background-requests.md) observed manual, automatic and reactive compaction, `/rename`, `/recap` and subagent requests, all masked. It ran with an API key: precomputed compaction needs a subscription login, and idle compaction, automatic titles and prompt suggestions did not fire ([#111](https://github.com/jwcrystal/leakshield/issues/111)), so the row stays `unknown`.
 
 ⁴ `separated` means the proxy holds no credential of its own: it forwards the host's headers, including the credential, unchanged and stores nothing. It does not mean LeakShield cannot see the credential, and the proxy runs as a separate process from the host.
 
@@ -101,7 +101,7 @@ Each one caps its host at `PARTIAL` and names the issue that would close it:
 - OpenCode `transports.nonFetch`: Bedrock, Vertex and SDK-internal transports are unaudited ([#110](https://github.com/jwcrystal/leakshield/issues/110)).
 - Claude Code `transports.websocket`: no WS traffic has been observed, but no transport-level probe has looked for it ([#113](https://github.com/jwcrystal/leakshield/issues/113)).
 - Claude Code `surfaces.toolArgs`: placeholders are not restored at tool execution ([#91](https://github.com/jwcrystal/leakshield/issues/91)).
-- Claude Code `surfaces.background`: compaction and summaries have no separate probe ([#111](https://github.com/jwcrystal/leakshield/issues/111)).
+- Claude Code `surfaces.background`: compaction, `/rename`, `/recap` and subagents are probed; precomputed and idle compaction, automatic titles and prompt suggestions are not ([#111](https://github.com/jwcrystal/leakshield/issues/111)).
 
 What the table makes visible is the real disagreement: it is not that the adapters work differently, but that **OpenCode's non-fetch egress and Claude Code's tool arguments are currently undeclared**. Those are the rows that will keep recurring when the next adapter is added.
 

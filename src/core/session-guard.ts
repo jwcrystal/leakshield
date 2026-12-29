@@ -459,6 +459,14 @@ export interface HostToolPolicy {
   classifyField(key: string, inherited: ToolLeafPolicy): ToolLeafPolicy;
   /** `rawTool` is the tool name as the host sent it, not lowercased. */
   allowsDegradedRestore(rawTool: string, input: unknown): boolean;
+  /**
+   * Optional gate for a call that carries a placeholder, asked before anything
+   * is restored. "restore" applies the field rules, "keep" runs the tool with
+   * the placeholders untouched, and throwing refuses the call. Hosts without it
+   * always restore. `carriesPlaceholder` also returns true for a value that
+   * cannot be inspected.
+   */
+  beforeRestore?(event: RecordLike, carriesPlaceholder: (value: unknown) => boolean): "restore" | "keep";
 }
 
 export interface GuardCore {
@@ -1440,6 +1448,7 @@ export function createGuardCore(
     if (codeMode) {
       return;
     }
+    if (hostToolPolicy.beforeRestore?.(event, (value) => inputCarriesToken(value, new WeakSet())) === "keep") return;
     // Field-level model: the root policy is "shell" for shell tools and
     // "verbatim" otherwise; each key may then switch the policy for its value
     // (shell/command-like keys -> "shell", code/script keys -> "inert",

@@ -3,6 +3,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { DoctorCheck } from "../../doctor-report.js";
+import {
+  encodingDepthSummary,
+  findConfigPath,
+  loadConfig,
+  type EncodingDepthSummary,
+} from "../../config/loader.js";
 import { DEFAULT_PROXY_HOST, DEFAULT_PROXY_PORT, HEALTH_PATH, HEALTH_SERVICE } from "./proxy.js";
 
 export type ProxyProbe = { ok: true; upstream: string | null } | { ok: false; reason: "unreachable" | "not-leakshield" };
@@ -14,10 +20,26 @@ export interface ClaudeCodeDoctorDeps {
   env: Readonly<Record<string, string | undefined>>;
   cwd: string;
   home: string;
+  /** Effective encoding depth and deprecated-key use, when the config loads. */
+  encodingDepth?(): EncodingDepthSummary | null;
 }
 
 const PROXY_URL = `http://${DEFAULT_PROXY_HOST}:${DEFAULT_PROXY_PORT}`;
 const ALTERNATE_PROVIDERS = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
+
+/**
+ * Depth of the config the proxy uses when it is started without --config.
+ * The proxy never reads LEAKSHIELD_CONFIG, and doctor cannot see a running
+ * proxy's flag, so this function deliberately ignores the env override.
+ */
+export function claudeCodeEncodingDepth(cwd: string): EncodingDepthSummary | null {
+  try {
+    const config = loadConfig(undefined, cwd);
+    return encodingDepthSummary(config, findConfigPath(undefined, cwd));
+  } catch {
+    return null;
+  }
+}
 
 export function createClaudeCodeDoctorDeps(): ClaudeCodeDoctorDeps {
   return {
@@ -53,6 +75,12 @@ export function createClaudeCodeDoctorDeps(): ClaudeCodeDoctorDeps {
     env: process.env,
     cwd: process.cwd(),
     home: os.homedir(),
+    encodingDepth() {
+      // The Claude Code proxy only reads its --config flag (or the default
+      // discovery); it does not read LEAKSHIELD_CONFIG. Doctor cannot see the
+      // running proxy's flag, so report the default config and say so.
+      return claudeCodeEncodingDepth(process.cwd());
+    },
   };
 }
 
@@ -118,6 +146,19 @@ export async function runClaudeCodeDoctor(deps: ClaudeCodeDoctorDeps): Promise<D
     return checks;
   }
   checks.push({ id: "claude-code", state: "ok", detail: version });
+
+  const encoding = deps.encodingDepth?.() ?? null;
+  if (encoding !== null) {
+    const layer = encoding.depth === 2 ? "nested (two layers)" : "one layer";
+    checks.push({
+      id: "claude-code-encoding-depth",
+      state: encoding.deprecated ? "warn" : "ok",
+      detail: `Encoding depth ${encoding.depth} (${layer}) for the Claude Code proxy's default guard config; this host forces at least one layer. A --config override passed to --claude-code-proxy is not visible to doctor.${encoding.deprecated ? " The guard config still sets settings.encoding_detection, which is deprecated." : ""}`,
+      ...(encoding.deprecated
+        ? { fix: "Rename settings.encoding_detection to settings.encoding_depth (true -> 1, false -> 0)." }
+        : {}),
+    });
+  }
 
   const { sources, broken } = envSources(deps);
   for (const file of broken) {

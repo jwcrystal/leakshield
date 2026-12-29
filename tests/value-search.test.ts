@@ -119,6 +119,19 @@ describe.each(STRATEGIES)("value search (%s)", (strategy) => {
     expect(covered(["ab"], "ab", [{ start: 0, end: 1 }, { start: 1, end: 2 }])).toBe(false);
   });
 
+  it("covers an occurrence with the contiguous union of spans, never a gap", () => {
+    const covered = (text: string, spans: Array<{ start: number; end: number }>) =>
+      searchOver(["ab", "abc"], strategy).everyOccurrenceCoveredByUnion(text, spans);
+
+    expect(covered("ab", [])).toBe(false);
+    expect(covered("ab", [{ start: 0, end: 2 }])).toBe(true);
+    expect(covered("ab", [{ start: 0, end: 1 }, { start: 1, end: 2 }])).toBe(true);
+    expect(covered("ab", [{ start: 0, end: 1 }, { start: 2, end: 3 }])).toBe(false);
+    expect(covered("abc", [{ start: 0, end: 1 }, { start: 1, end: 3 }])).toBe(true);
+    expect(covered("abc", [{ start: 0, end: 1 }, { start: 2, end: 3 }])).toBe(false);
+    expect(covered("abc", [{ start: 0, end: 2 }, { start: 1, end: 3 }])).toBe(true);
+  });
+
   it("checks overlapping occurrences, not only the first of a run", () => {
     const search = searchOver(["aa"], strategy);
     expect(search.everyOccurrenceCovered("aaa", [{ start: 0, end: 2 }])).toBe(false);

@@ -193,7 +193,7 @@ describe("pure hook-only transparent mode", () => {
 
   it("reports aggregate operation exhaustion without partially publishing a large history", async () => {
     const { hooks, route } = await arm();
-    const event = { ...route, system: [], options: {}, messages: Array.from({ length: 512 }, () => ({
+    const event = { ...route, system: [], options: {}, messages: Array.from({ length: 1024 }, () => ({
       role: "user", content: [{ type: "text", text: "ordinary prose. ".repeat(640) }],
     })) };
     const before = JSON.stringify(event);
@@ -206,7 +206,7 @@ describe("pure hook-only transparent mode", () => {
       "LeakShield blocked a model request because it could not be masked safely. [stage=prepare.mask reason=operation_limit]",
     );
     expect(JSON.stringify(event)).toBe(before);
-  });
+  }, 15000);
 
   it("still arms the full outbound protection in true mode", async () => {
     const { hooks } = await arm(true);

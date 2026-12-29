@@ -27,10 +27,11 @@
  *   succeeds. Failed restores never mutate anything; inputs are never mutated.
  * - Issued tokens are validated FIRST, as a unit: their spans are exempt
  *   (interior findings included, before overlap checks) on input and output,
- *   crossing matches still fail, and token epochs are never decoded as user
- *   content — decoding runs only over separate non-token segments, while
- *   the decoder's URL-context windows crossing a token retain that token's
- *   fragment verbatim and decode only the surrounding pieces.
+ *   and a crossing match is split at the token boundary — the token stays
+ *   whole and the fragments around it are masked. Token epochs are never
+ *   decoded as user content — decoding runs only over separate non-token
+ *   segments, while the URL-context view crossing a token retains
+ *   that token's fragment verbatim and decodes only the surrounding pieces.
  * - Failures carry ONLY a static reason string: no originals, findings,
  *   previews, exception messages, partial output, or blocked-content notices.
  *
@@ -42,11 +43,24 @@
 
 import { randomBytes } from "node:crypto";
 import { types } from "node:util";
-import { decodedFindingsAttributable, locateEncodedRuns, scanTextWithDecoding } from "../scanner/encoding.js";
+import { decodeSegments, scanTextWithDecoding, type DecodedSegments, type EncodedRun } from "../scanner/encoding.js";
 import { scanTextInternal, type ScanOptions } from "../scanner/engine.js";
 import type { Finding, FindingType, GuardConfig, ScanResult } from "../types.js";
 import { FINDING_TYPES } from "../types.js";
-import { createValueSearch, type ValueSearch } from "./value-search.js";
+import { coveredByUnion, createValueSearch, type ValueSearch } from "./value-search.js";
+import {
+  PSEUDONYM_TOKEN_PREFIX,
+  PSEUDONYM_TOKEN_PREFIX_V2,
+  PSEUDONYM_TOKEN_PREFIXES,
+  TOKEN_SHAPE_V1,
+  TOKEN_SHAPE_V2,
+  TOKEN_EPOCH_HEX_CHARS,
+  TOKEN_PAYLOAD_SEGMENT_CHARS,
+  TOKEN_PAYLOAD_SEGMENTS,
+  canonicalSgp2,
+  CATEGORY_LABEL_SHAPE,
+  EPOCH_HEX_SHAPE,
+} from "../core/placeholder-grammar.js";
 
 // ─── Public result types ─────────────────────────────────────────────────────
 
@@ -61,6 +75,8 @@ export type PseudonymFailureReason =
   | "operation_limit"
   | "truncated_content"
   | "encoded_content"
+  /** Decoding stopped after exceeding 2 x max_chars of decoded payload. */
+  | "decode_budget"
   /** Zero-width characters hide a value the scanner would otherwise detect. */
   | "unicode_evasion"
   | "invalid_finding_span"
@@ -75,9 +91,17 @@ export type PseudonymFailureReason =
   | "scanner_failure"
   | "internal_failure";
 
+/** Which per-operation counter tripped, and its value at the refusal. */
+export interface OperationLimitDetail {
+  readonly kind: "units" | "nodes" | "depth";
+  readonly value: number;
+}
+
 export interface PseudonymFailure {
   ok: false;
   reason: PseudonymFailureReason;
+  /** Present only with operation_limit; counts carry no content. */
+  limit?: OperationLimitDetail;
 }
 
 export type PseudonymTextResult = { ok: true; text: string } | PseudonymFailure;
@@ -122,7 +146,8 @@ export interface SessionSeed {
 }
 
 export interface PseudonymizerService {
-  isTextSafe(text: string): boolean;
+  /** Transport scope excludes only the opt-in URL rule, retaining all other detectors. */
+  isTextSafe(text: string, scope?: "transport"): boolean;
   /**
    * Session-aware safety check for structural positions (identifiers,
    * transport metadata). Marker-shaped content is never unsafe per se:
@@ -130,7 +155,7 @@ export interface PseudonymizerService {
    * payloads scan as ordinary text. Unsafe only on a scanner finding (the
    * position cannot be masked or renamed) or a scanning failure.
    */
-  isStructuralIdentifierSafe(sessionId: string, text: string): boolean;
+  isStructuralIdentifierSafe(sessionId: string, text: string, scope?: "transport"): boolean;
   /**
    * Rebuilds a session from persisted mappings (W2/B3, decision
    * 2026-10-07-db-over-t2). All-or-nothing: on any failure the registry is
@@ -185,30 +210,22 @@ export type CreatePseudonymizerResult =
  * validated strictly against its version's shape; unknown shapes fail the
  * operation.
  */
-export const PSEUDONYM_TOKEN_PREFIX = "[SGP1:";
-export const PSEUDONYM_TOKEN_PREFIX_V2 = "[SGP2:";
-
-/** All reserved token prefixes, both versions. */
-export const PSEUDONYM_TOKEN_PREFIXES: readonly string[] = [
-  PSEUDONYM_TOKEN_PREFIX,
-  PSEUDONYM_TOKEN_PREFIX_V2,
-];
+/*
+ * The issued-token grammar (prefixes and shapes) lives in
+ * `src/core/placeholder-grammar.ts`; it is re-exported here because callers of
+ * the decision core have always imported the prefixes from this module.
+ */
+export { PSEUDONYM_TOKEN_PREFIX, PSEUDONYM_TOKEN_PREFIX_V2, PSEUDONYM_TOKEN_PREFIXES };
 
 /** True when `text` contains any reserved token prefix (either version). */
 export function containsTokenPrefix(text: string): boolean {
   return PSEUDONYM_TOKEN_PREFIXES.some((prefix) => text.includes(prefix));
 }
 
-const TOKEN_SHAPE = /\[SGP1:[0-9a-f]{32}-\d{8,12}\]/y;
-const TOKEN_SHAPE_V2 = /\[SGP2:[A-Z][A-Z_]{0,31}-[a-z]{4}-[a-z]{4}-[a-z]{4}\]/y;
-
 /** R-round (F1.2): seed intake accepts only real FindingType categories — a
  * tampered store must not hydrate arbitrary-category tokens into the
  * registry. Mint paths derive the label from live findings and cannot lie. */
 const KNOWN_SGP2_CATEGORIES: ReadonlySet<string> = new Set<string>(FINDING_TYPES);
-const EPOCH_HEX_CHARS = 32; // 128-bit random session epoch
-const PAYLOAD_SEGMENT_CHARS = 4;
-const PAYLOAD_SEGMENTS = 3;
 const PAYLOAD_ALPHABET = "abcdefghijklmnopqrstuvwxyz";
 // 26 * 9 = 234: bytes below this threshold are uniform modulo 26.
 const PAYLOAD_BYTE_CEILING = 234;
@@ -232,8 +249,8 @@ const DEFAULT_LIMITS: PseudonymLimits = {
 
 // ─── Small helpers ───────────────────────────────────────────────────────────
 
-function fail(reason: PseudonymFailureReason): PseudonymFailure {
-  return { ok: false, reason };
+function fail(reason: PseudonymFailureReason, limit?: OperationLimitDetail): PseudonymFailure {
+  return limit === undefined ? { ok: false, reason } : { ok: false, reason, limit };
 }
 
 function isValidSessionId(value: unknown): value is string {
@@ -350,6 +367,25 @@ interface Transaction {
   valuesSearch?: ValueSearch;
   originalsSearch?: ValueSearch;
   outputStrings: string[];
+  /**
+   * A finding crossed an owned token in this pass. A JSON walk that meets
+   * such a value after the string that detected it can leave an unmasked tail;
+   * one retry seeded with `detectedValues` lets every string see it.
+   */
+  crossTokenDetected: boolean;
+  /**
+   * A rescan discovered a value that the input scan did not. An earlier JSON
+   * string may hold an occurrence whose spelling its own substitutions broke,
+   * so the walk retries with the value seeded, exactly like a crossing token.
+   */
+  remaskDetected: boolean;
+  /**
+   * Values first discovered by an output rescan that also occur in the source
+   * text. Only those need to reach strings built earlier in a JSON walk; a
+   * substitution-only value is handled inside its own string, and its text
+   * contains minted tokens whose identity differs between passes.
+   */
+  remaskValues: Set<string>;
 }
 
 // ─── Token occurrence scanning ───────────────────────────────────────────────
@@ -385,7 +421,7 @@ function tokenPrefixFinder(
 
 /** Strictly matches the versioned token shape at `at`; undefined otherwise. */
 function matchTokenShape(text: string, at: number, prefix: string): string | undefined {
-  const shape = prefix === PSEUDONYM_TOKEN_PREFIX_V2 ? TOKEN_SHAPE_V2 : TOKEN_SHAPE;
+  const shape = prefix === PSEUDONYM_TOKEN_PREFIX_V2 ? TOKEN_SHAPE_V2 : TOKEN_SHAPE_V1;
   shape.lastIndex = at;
   const match = shape.exec(text);
   return match === null ? undefined : match[0];
@@ -430,11 +466,26 @@ function scanOwnedTokenSpans(
 /** The model boundary never honors in-text ignore directives. */
 const MODEL_BOUNDARY_SCAN: ScanOptions = { honorIgnoreDirectives: false };
 
-type RawScanOutcome = { ok: true; original: ScanResult } | PseudonymFailure;
+/**
+ * Upper bound on re-mask rounds after substitution. Each round must remove
+ * every uncovered finding; a rule that keeps matching newly created output is
+ * refused rather than looped. Three covers chained substitutions; more would be
+ * a pathological rule, and refusing is the safe answer.
+ */
+const MAX_REMASK_ROUNDS = 3;
 
-function rawScan(text: string, config: GuardConfig): RawScanOutcome {
+type RawScanOutcome = { ok: true; original: ScanResult; runs?: EncodedRun[] } | PseudonymFailure;
+
+function rawScan(text: string, config: GuardConfig, tokenSpans: readonly Span[] = []): RawScanOutcome {
   try {
-    return { ok: true, original: scanTextInternal(text, config, MODEL_BOUNDARY_SCAN) };
+    return {
+      ok: true,
+      original: scanTextInternal(
+        text,
+        config,
+        tokenSpans.length === 0 ? MODEL_BOUNDARY_SCAN : { ...MODEL_BOUNDARY_SCAN, tokenSpans },
+      ),
+    };
   } catch {
     return fail("scanner_failure");
   }
@@ -445,29 +496,49 @@ function rawScan(text: string, config: GuardConfig): RawScanOutcome {
  * Any truncated scanned representation or any decoded sensitive finding
  * fails closed with a static reason.
  */
+interface SegmentScanOutcome {
+  failure: PseudonymFailure | null;
+  /** Encoded runs of this segment, at segment-relative offsets. */
+  runs: EncodedRun[];
+}
+
+/**
+ * Decoding hazards of ONE non-token segment, scanned strictly in isolation.
+ * Any truncated scanned representation or any decoded sensitive finding
+ * fails closed with a static reason. On success the scan's located runs are
+ * returned so the caller can mask them without locating them a second time.
+ */
 function segmentDecodingHazard(
   segment: string,
   config: GuardConfig,
   encodedMaskable: boolean,
-): PseudonymFailure | null {
-  if (segment.length === 0) return null;
+  verifiedDirectSpans: readonly Span[] = [],
+  segmentOffset = 0,
+): SegmentScanOutcome {
+  if (segment.length === 0) return { failure: null, runs: [] };
   try {
-    const scan = scanTextWithDecoding(segment, config, MODEL_BOUNDARY_SCAN);
-    if (scan.original.was_truncated) return fail("truncated_content");
+    // Only a direct finding that the full-string scan also reports can cover
+    // a decoded finding. A segment-local match of a context-sensitive rule
+    // (for example `^`) is not a mask candidate in the full text.
+    const localSpans = verifiedDirectSpans.flatMap((span) => {
+      const start = span.start - segmentOffset;
+      const end = span.end - segmentOffset;
+      return start >= 0 && end <= segment.length && start < end ? [{ start, end }] : [];
+    });
+    const scan = scanTextWithDecoding(segment, config, MODEL_BOUNDARY_SCAN, localSpans);
+    if (scan.budget_exceeded) return { failure: fail("decode_budget"), runs: [] };
+    if (scan.original.was_truncated) return { failure: fail("truncated_content"), runs: [] };
     for (const decoded of scan.decoded) {
-      if (decoded.was_truncated) return fail("truncated_content");
+      if (decoded.was_truncated) return { failure: fail("truncated_content"), runs: [] };
     }
     // `decoded` results only exist when a decoded representation was unsafe,
     // i.e. encoded sensitive content was detected in this segment. The input
-    // scan of protectStringTx tolerates it (encodedMaskable) only when every
-    // decoded finding is known to be covered by a located run (see
-    // decodedFindingsAttributable); partial masking could otherwise erase the
-    // evidence the strict output rescan needs.
+    // scan of protectStringTx tolerates it (encodedMaskable) only when the
+    // scan's attributable check says every decoded finding is covered by a
+    // located run. Runs decoded from the stripped/folded source are mapped
+    // back to raw spans, so masking them covers the decoded evidence.
     if (scan.decoded.length > 0) {
-      if (!encodedMaskable) return fail("encoded_content");
-      const decodedMatches = scan.decoded.flatMap((result) =>
-        result.findings.flatMap((f) => (typeof f.match_text === "string" ? [f.match_text] : [])),
-      );
+      if (!encodedMaskable) return { failure: fail("encoded_content"), runs: [] };
       // A decoded Unicode evasion hides a finding with no source span, so it
       // always refuses, even if another occurrence decodes to the same text.
       const hasUnreadable = scan.decoded.some((result) =>
@@ -476,157 +547,128 @@ function segmentDecodingHazard(
           (f as { unicode_detected?: unknown }).unicode_detected !== undefined,
         ),
       );
-      const directMatches = scan.original.findings.flatMap((f) =>
-        typeof f.match_text === "string" ? [f.match_text] : [],
-      );
-      if (hasUnreadable || !decodedFindingsAttributable(segment, config, MODEL_BOUNDARY_SCAN, decodedMatches, directMatches)) {
-        return fail("encoded_content");
+      if (hasUnreadable || !scan.attributable) {
+        return { failure: fail("encoded_content"), runs: [] };
       }
     }
-    return null;
+    return { failure: null, runs: scan.runs };
   } catch {
-    return fail("scanner_failure");
+    return { failure: fail("scanner_failure"), runs: [] };
   }
 }
 
-// Percent-run detector identical to the generic decoder's URL detection
-// (src/scanner/encoding.ts detectUrlEncoding), evaluated over the FULL text
-// so candidate discovery matches exactly; only decoding differs below.
-const URL_PERCENT_RUN = /(?:%[0-9A-Fa-f]{2}){1,}/g;
-const URL_CONTEXT_UNITS = 50;
-
 /**
  * URL-decoded context hazard across validated owned tokens — the seam
- * per-segment decoding cannot cover. The generic decoder URL-decodes a
- * window of up to 50 units before and after every percent run of the WHOLE
- * text; that is exactly how a percent-encoded marker plus text inside an
- * issued token forms a sensitive match ACROSS the token. This private check
- * re-evaluates those windows without ever decoding token interiors:
+ * per-segment decoding cannot cover. The decoder and the hazard share
+ * decodeSegments: it decodes every percent run and "+" of the whole text and
+ * re-inserts each issued token VERBATIM (a fragment's ownership derives from
+ * the full validated token in the source, never from a grammar lookalike).
+ * Token grammar contains no "%" or "+", so no percent run can cross a token
+ * and decoding the surrounding pieces separately equals decoding the
+ * user-authored parts of the whole text.
  *
- * - Only windows intersecting a validated owned-token span are examined. A
- *   window intersecting no token lies wholly inside one non-token segment,
- *   where segmentDecodingHazard already decodes it with identical bounds.
- * - The window is split at token boundaries. Owned-token fragments are
- *   retained VERBATIM (a clipped fragment's ownership derives from the full
- *   validated token in the source, never from a grammar lookalike) and only
- *   the separate non-token pieces are decoded with the exact tryDecodeUrl
- *   transform, decodeURIComponent(piece.replace(/\+/g, " ")). Token grammar
- *   contains no "%" or "+", so no percent run can cross a fragment and the
- *   separately decoded pieces equal whole-window decoding of the
- *   user-authored parts without decoding the token as content. Token-free
- *   gaps are never concatenated with each other.
- * - The reassembled changed representation is scanned ONCE with the raw
- *   direct scanner (no recursive decoding) and truncation is enforced.
- *   Each retained fragment's decoded-coordinate range is tracked; findings
- *   wholly inside a fragment are that token's own interior and are exempt
- *   BEFORE any overlap consideration, exactly like the full-text seam.
- *   Every other finding — crossing matches and suspicious-Unicode
- *   synthetics included — fails encoded_content (unless the scan is
- *   encodedMaskable, see scanForModelBoundary); malformed ordinary spans
- *   fail statically. This function never maps decoded offsets back to the
- *   source; that mapping lives only in locateEncodedRuns.
- * - URIError in any piece skips the whole candidate, matching the existing
- *   decoder's null return; unexpected exceptions fail scanner_failure.
+ * The reassembled representation is scanned ONCE with the raw direct scanner
+ * (no recursive decoding) and truncation is enforced. Each retained fragment's
+ * decoded-coordinate range is tracked; a finding wholly inside a fragment is
+ * that token's own interior and is exempt BEFORE any overlap consideration.
+ * Every other finding — crossing matches and suspicious-Unicode synthetics
+ * included — fails encoded_content (unless the scan is encodedMaskable, see
+ * scanForModelBoundary); malformed ordinary spans fail statically. No decoded
+ * offset is mapped back to the source here; that mapping lives in the scanner.
  *
- * Bounds: candidates come from the source text itself (URI decoding never
- * expands UTF-16 length beyond its piece), windows are processed
- * sequentially with a monotonically advanced token cursor (window starts
- * never move backwards), and each reassembled scan covers at most the
- * percent run plus 100 units.
+ * The old implementation decoded a +/-50 window around each percent run and
+ * skipped windows that touched no token. The whole text is decoded instead, so
+ * a crossing more than one window away is no longer missed, and a malformed
+ * escape only leaves its own run literal instead of suppressing the rest.
+ * Bounds: URI decoding never expands UTF-16 length, so the reassembled scan is
+ * never longer than the already truncation-checked input.
  */
 function urlContextHazard(
   text: string,
   config: GuardConfig,
   tokenSpans: readonly Span[],
   encodedMaskable: boolean,
+  directFindings: readonly Finding[],
 ): PseudonymFailure | null {
   if (tokenSpans.length === 0) return null;
-  URL_PERCENT_RUN.lastIndex = 0;
-  let tokenCursor = 0;
-  for (
-    let run = URL_PERCENT_RUN.exec(text);
-    run !== null;
-    run = URL_PERCENT_RUN.exec(text)
-  ) {
-    const winStart = Math.max(0, run.index - URL_CONTEXT_UNITS);
-    const winEnd = Math.min(text.length, run.index + run[0].length + URL_CONTEXT_UNITS);
-    // Window starts are non-decreasing, so spans ending at or before this
-    // window's start can never intersect a later window: advance past them.
-    while (tokenCursor < tokenSpans.length && tokenSpans[tokenCursor].end <= winStart) {
-      tokenCursor += 1;
+  // Cheap pre-filter: no escape and no "+" means decodeSegments has nothing to
+  // decode, and its per-unit map is not worth building on every request.
+  if (!text.includes("%") && !text.includes("+")) return null;
+  let segments: DecodedSegments;
+  try {
+    segments = decodeSegments(text, { plusAsSpace: true, retain: tokenSpans });
+  } catch {
+    return fail("scanner_failure");
+  }
+  if (!segments.changed) return null;
+  const reassembled = segments.decoded;
+  const ownedRanges = segments.retained;
+  let scan: ScanResult;
+  try {
+    // The retained-token ranges are this view's own coordinates, so they are the
+    // only ownership that may be handed to the scan. A raw-text token offset
+    // would point at unrelated bytes after decoding.
+    scan = scanTextInternal(reassembled, config, { ...MODEL_BOUNDARY_SCAN, tokenSpans: ownedRanges });
+  } catch {
+    return fail("scanner_failure");
+  }
+  if (scan.was_truncated) return fail("truncated_content");
+  for (const finding of scan.findings) {
+    if ((finding as { unicode_detected?: unknown }).unicode_detected !== undefined) {
+      return fail("unicode_evasion");
     }
-    // Fragment of every validated token intersecting the window.
-    const fragments: Span[] = [];
-    for (let i = tokenCursor; i < tokenSpans.length && tokenSpans[i].start < winEnd; i += 1) {
-      const span = tokenSpans[i];
-      if (span.end > winStart) {
-        fragments.push({ start: Math.max(span.start, winStart), end: Math.min(span.end, winEnd) });
-      }
+    const start = finding.match_start;
+    const end = finding.match_end;
+    const matched = finding.match_text;
+    if (
+      typeof start !== "number" || typeof end !== "number" || typeof matched !== "string" ||
+      !Number.isInteger(start) || !Number.isInteger(end) ||
+      start < 0 || start >= end || end > reassembled.length ||
+      reassembled.slice(start, end) !== matched
+    ) {
+      return fail("invalid_finding_span");
     }
-    if (fragments.length === 0) continue; // covered by segment decoding
-
-    const ownedRanges: Array<Span> = []; // decoded-coordinate fragment ranges
-    let reassembled: string;
-    try {
-      const pieces: string[] = [];
-      let decodedUnits = 0;
-      let pos = winStart;
-      for (const fragment of fragments) {
-        if (fragment.start > pos) {
-          const decoded = decodeURIComponent(
-            text.slice(pos, fragment.start).replace(/\+/g, " "),
-          );
-          pieces.push(decoded);
-          decodedUnits += decoded.length;
-        }
-        pieces.push(text.slice(fragment.start, fragment.end));
-        ownedRanges.push({ start: decodedUnits, end: decodedUnits + (fragment.end - fragment.start) });
-        decodedUnits += fragment.end - fragment.start;
-        pos = fragment.end;
-      }
-      if (pos < winEnd) {
-        const decoded = decodeURIComponent(text.slice(pos, winEnd).replace(/\+/g, " "));
-        pieces.push(decoded);
-        decodedUnits += decoded.length;
-      }
-      reassembled = pieces.join("");
-    } catch (error) {
-      if (error instanceof URIError) continue; // skip whole candidate, like tryDecodeUrl
-      return fail("scanner_failure");
+    // Token interior in the changed representation: exempt before overlap.
+    if (containedInAnySpan({ start, end }, ownedRanges)) continue;
+    // Only a decoded unit can form a crossing the direct scan cannot see. A
+    // finding with no hot unit is byte-identical to the source, or differs only
+    // at a decoded boundary, so the direct scan reports it at the same span or
+    // a containing span and splitAroundOwnedTokens masks it; an unrelated
+    // distant escape must not turn it into a decoded crossing. The direct
+    // finding is required because a lookaround outside the span can still be
+    // enabled by a neighbouring decoded unit: without it, keep the fail-closed
+    // rejection.
+    let decoded = false;
+    for (let index = start; index < end && !decoded; index += 1) {
+      decoded = segments.map.hot[index];
     }
-
-    let scan: ScanResult;
-    try {
-      scan = scanTextInternal(reassembled, config, MODEL_BOUNDARY_SCAN);
-    } catch {
-      return fail("scanner_failure");
+    if (!decoded) {
+      // The direct scan must also cover findings whose span grew or shrank at a
+      // decoded boundary (for example a "+" terminating a URL match). Requiring
+      // the exact same span/text rejected a direct finding that still contains
+      // the mapped span, which would block a maskable request. If a direct
+      // finding contains this span, splitAroundOwnedTokens masks that raw range.
+      const spanStart = segments.map.start[start];
+      const spanEnd = segments.map.end[end - 1];
+      const coveredByDirect = directFindings.some((finding) => {
+        const directStart = finding.match_start;
+        const directEnd = finding.match_end;
+        return (
+          typeof directStart === "number" &&
+          typeof directEnd === "number" &&
+          directStart <= spanStart &&
+          directEnd >= spanEnd
+        );
+      });
+      if (coveredByDirect) continue;
     }
-    if (scan.was_truncated) return fail("truncated_content");
-    for (const finding of scan.findings) {
-      if ((finding as { unicode_detected?: unknown }).unicode_detected !== undefined) {
-        return fail("unicode_evasion");
-      }
-      const start = finding.match_start;
-      const end = finding.match_end;
-      const matched = finding.match_text;
-      if (
-        typeof start !== "number" || typeof end !== "number" || typeof matched !== "string" ||
-        !Number.isInteger(start) || !Number.isInteger(end) ||
-        start < 0 || start >= end || end > reassembled.length ||
-        reassembled.slice(start, end) !== matched
-      ) {
-        return fail("invalid_finding_span");
-      }
-      // Token interior in the changed representation: exempt before overlap.
-      if (containedInAnySpan({ start, end }, ownedRanges)) continue;
-      // Everything else is decoded sensitive content. A maskable (input)
-      // scan tolerates only findings that touch no retained token fragment
-      // (the locator masks those whole); a match overlapping a fragment
-      // crosses a token and can never be masked, so it refuses here
-      // regardless of encodedMaskable.
-      if (encodedMaskable && !ownedRanges.some((range) => spansOverlap({ start, end }, range))) continue;
-      return fail("encoded_content");
-    }
+    // Everything else is decoded sensitive content. A maskable (input)
+    // scan tolerates only findings that touch no retained token fragment
+    // (the locator masks those whole); a match overlapping a fragment
+    // crosses a token and can never be masked, so it refuses here
+    // regardless of encodedMaskable.
+    if (encodedMaskable && !ownedRanges.some((range) => spansOverlap({ start, end }, range))) continue;
+    return fail("encoded_content");
   }
   return null;
 }
@@ -635,7 +677,7 @@ function urlContextHazard(
  * The model-boundary scan seam. The RAW DIRECT scanner runs over the FULL
  * string — including validated token spans — so findings that CROSS a token
  * boundary keep their full-text offsets. The URL-context hazard re-examines
- * the decoder's percent-run windows that cross validated tokens, retaining
+ * the whole decoded form where it crosses validated tokens, retaining
  * token fragments verbatim while decoding the surrounding pieces. Decoding
  * then runs over each separate non-token segment: an issued token's epoch
  * hex is never decoded as user-encoded content, and no encoding candidate
@@ -650,7 +692,8 @@ function urlContextHazard(
  * urlContextHazard tolerates only findings touching no retained token
  * fragment, and segmentDecodingHazard tolerates a segment only when
  * decodedFindingsAttributable says every decoded finding is covered by a
- * located run and the segment holds no zero-width or look-alike character.
+ * located run. Runs decoded from the stripped/folded source are mapped back
+ * to raw spans before that check, so they are maskable too.
  * Every other reason still fails. Only the INPUT scan of protectStringTx
  * sets it; that caller masks the located runs and re-verifies the substituted
  * text with the strict default as a second line of defense.
@@ -661,26 +704,45 @@ function scanForModelBoundary(
   tokenSpans: readonly Span[],
   encodedMaskable = false,
 ): RawScanOutcome {
-  const direct = rawScan(text, config);
+  const direct = rawScan(text, config, tokenSpans);
   if (!direct.ok) return direct;
   // Full-text truncation is checked on the whole string, independent of any
   // per-segment accounting.
   if (direct.original.was_truncated) return fail("truncated_content");
-  const urlHazard = urlContextHazard(text, config, tokenSpans, encodedMaskable);
+  const directSpans: Span[] = [];
+  for (const finding of direct.original.findings) {
+    const start = finding.match_start;
+    const end = finding.match_end;
+    if (typeof start === "number" && typeof end === "number") directSpans.push({ start, end });
+  }
+  const urlHazard = urlContextHazard(
+    text,
+    config,
+    tokenSpans,
+    encodedMaskable,
+    direct.original.findings,
+  );
   if (urlHazard !== null) return urlHazard;
+  const runs: EncodedRun[] = [];
+  const scanSegment = (from: number, to: number): PseudonymFailure | null => {
+    if (to <= from) return null;
+    const segment = text.slice(from, to);
+    const outcome = segmentDecodingHazard(segment, config, encodedMaskable, directSpans, from);
+    if (outcome.failure !== null) return outcome.failure;
+    for (const run of outcome.runs) {
+      runs.push({ ...run, start: from + run.start, end: from + run.end });
+    }
+    return null;
+  };
   let cursor = 0;
   for (const span of tokenSpans) {
-    if (span.start > cursor) {
-      const hazard = segmentDecodingHazard(text.slice(cursor, span.start), config, encodedMaskable);
-      if (hazard !== null) return hazard;
-    }
+    const hazard = scanSegment(cursor, span.start);
+    if (hazard !== null) return hazard;
     cursor = span.end;
   }
-  if (cursor < text.length) {
-    const hazard = segmentDecodingHazard(text.slice(cursor), config, encodedMaskable);
-    if (hazard !== null) return hazard;
-  }
-  return direct;
+  const tailHazard = scanSegment(cursor, text.length);
+  if (tailHazard !== null) return tailHazard;
+  return { ...direct, runs };
 }
 
 /**
@@ -739,43 +801,186 @@ function validateFindingSpans(
 }
 
 /**
- * Other occurrences of detected values that the rules did not report (#52).
- * Most rules depend on context — `\b` boundaries, validators that look at
- * neighbours — so the same characters can be a finding in one place and not
- * in another (`1318289051000.1` vs `1318289051000n`). The absence check below
- * would then refuse the whole string. Masking those occurrences with the same
- * token masks strictly more, so they are added here instead. An occurrence
- * that overlaps a finding, a validated token or a preserved marker is left
- * alone and still fails the absence check.
+ * Extend a finding to the whole preserved (unregistered) marker it touches.
+ * The marker is masked as one unit, never nested.
+ */
+function extendToPreservedMarkers(span: FindingSpan, markers: readonly Span[], text: string): FindingSpan {
+  let bounds = span;
+  for (const marker of markers) {
+    if (spansOverlap(span, marker)) {
+      bounds = {
+        start: Math.min(bounds.start, marker.start),
+        end: Math.max(bounds.end, marker.end),
+        value: text.slice(Math.min(span.start, marker.start), Math.max(span.end, marker.end)),
+        type: span.type,
+        severity: span.severity,
+      };
+    }
+  }
+  return bounds;
+}
+
+/** Sort and union-merge findings, carrying the higher-severity category forward. */
+function mergeFindingSpans(spans: readonly FindingSpan[], text: string): FindingSpan[] {
+  const sorted = [...spans].sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged: FindingSpan[] = [];
+  for (const bounds of sorted) {
+    const last = merged[merged.length - 1];
+    if (last !== undefined && bounds.start < last.end) {
+      const outranks = SEVERITY_RANK[bounds.severity] > SEVERITY_RANK[last.severity];
+      if (bounds.end > last.end) {
+        merged[merged.length - 1] = {
+          start: last.start,
+          end: bounds.end,
+          value: text.slice(last.start, bounds.end),
+          type: outranks ? bounds.type : last.type,
+          severity: outranks ? bounds.severity : last.severity,
+        };
+      } else if (outranks) {
+        merged[merged.length - 1] = {
+          ...last,
+          type: bounds.type,
+          severity: bounds.severity,
+        };
+      }
+      continue;
+    }
+    merged.push({ ...bounds });
+  }
+  return merged;
+}
+
+/**
+ * Split a finding at owned-token boundaries. The token's interior is already
+ * pseudonymized and stays whole; fragments outside it keep the finding's
+ * category and severity. A token that only partially overlaps the finding is
+ * also kept whole: the part of the finding inside it is not plaintext.
+ */
+function splitAroundOwnedTokens(span: FindingSpan, tokens: readonly Span[], text: string): FindingSpan[] {
+  const fragments: FindingSpan[] = [];
+  let cursor = span.start;
+  for (const token of tokens) {
+    if (token.end <= span.start) continue;
+    if (token.start >= span.end) break;
+    if (token.start > cursor) {
+      const end = Math.min(token.start, span.end);
+      fragments.push({
+        start: cursor,
+        end,
+        value: text.slice(cursor, end),
+        type: span.type,
+        severity: span.severity,
+      });
+    }
+    cursor = Math.max(cursor, token.end);
+    if (cursor >= span.end) break;
+  }
+  if (cursor < span.end) {
+    fragments.push({
+      start: cursor,
+      end: span.end,
+      value: text.slice(cursor, span.end),
+      type: span.type,
+      severity: span.severity,
+    });
+  }
+  return fragments;
+}
+
+/**
+ * Add one occurrence to a sorted, disjoint interval set, coalescing overlaps.
+ * A contained occurrence adds no coverage and is dropped without allocating;
+ * an occurrence that extends or bridges intervals is merged into one span.
+ */
+function coalesceOccurrence(
+  spans: FindingSpan[],
+  start: number,
+  end: number,
+  type: FindingType,
+  severity: Finding["severity"],
+  text: string,
+): void {
+  // First span whose end is after start.
+  let lo = 0;
+  let hi = spans.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (spans[mid].end <= start) lo = mid + 1;
+    else hi = mid;
+  }
+  const first = lo;
+  if (first < spans.length && spans[first].start <= start && spans[first].end >= end) {
+    // Contained: coverage does not change, but the category still competes.
+    const containing = spans[first];
+    if (SEVERITY_RANK[severity] > SEVERITY_RANK[containing.severity]) {
+      containing.type = type;
+      containing.severity = severity;
+    }
+    return;
+  }
+
+  // Last span whose start is before end (exclusive).
+  lo = first;
+  hi = spans.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (spans[mid].start < end) lo = mid + 1;
+    else hi = mid;
+  }
+  const last = lo;
+  if (first === last) {
+    spans.splice(first, 0, { start, end, value: text.slice(start, end), type, severity });
+    return;
+  }
+
+  let mergedStart = start;
+  let mergedEnd = end;
+  let mergedType = type;
+  let mergedSeverity = severity;
+  for (let i = first; i < last; i += 1) {
+    const span = spans[i];
+    mergedStart = Math.min(mergedStart, span.start);
+    mergedEnd = Math.max(mergedEnd, span.end);
+    if (SEVERITY_RANK[span.severity] > SEVERITY_RANK[mergedSeverity]) {
+      mergedType = span.type;
+      mergedSeverity = span.severity;
+    }
+  }
+  spans.splice(first, last - first, {
+    start: mergedStart,
+    end: mergedEnd,
+    value: text.slice(mergedStart, mergedEnd),
+    type: mergedType,
+    severity: mergedSeverity,
+  });
+}
+
+/**
+ * Every occurrence of every detected value that the rules did not report
+ * (#52). Rules depend on context, so the same characters can be a finding in
+ * one place and not another. Every occurrence is offered, including ones that
+ * overlap a finding, an owned token or a preserved marker: the caller
+ * union-merges them with the findings and splits the merged span around owned
+ * tokens. Occurrences are coalesced into disjoint intervals as they arrive, so
+ * a high-multiplicity overlap (many values over the same text) adds coverage
+ * instead of allocating one span per occurrence. Skipping an overlapping
+ * occurrence would let another finding's substitution break the full spelling
+ * and hide an unmasked tail.
  */
 function repeatOccurrences(
   text: string,
   categories: Transaction["detectedValues"],
   search: ValueSearch,
-  blocked: readonly Span[],
 ): FindingSpan[] {
-  // One flag per UTF-16 unit: overlap checks cost the span's length, not the
-  // number of spans already taken.
-  const taken = new Uint8Array(text.length);
-  const mark = (span: Span): void => {
-    taken.fill(1, span.start, span.end);
-  };
-  const free = (span: Span): boolean => {
-    for (let i = span.start; i < span.end; i++) if (taken[i] === 1) return false;
-    return true;
-  };
-  for (const span of blocked) mark(span);
-  const repeats: FindingSpan[] = [];
-  // Longest value first, so a shorter value never splits a longer repeat.
+  const spans: FindingSpan[] = [];
   search.visitOccurrences(text, (start, end, value) => {
-    const span: Span = { start, end };
     const category = categories.get(value);
-    if (category === undefined || !free(span)) return false;
-    repeats.push({ ...span, value, ...category });
-    mark(span);
-    return true;
+    if (category === undefined) return false;
+    coalesceOccurrence(spans, start, end, category.type, category.severity, text);
+    // Visit every occurrence; contained ones are dropped by the coalescer.
+    return false;
   });
-  return repeats;
+  return spans;
 }
 
 /**
@@ -824,40 +1029,28 @@ function protectStringTx(
   // Raw direct scan over the FULL string (cross-boundary findings keep
   // full-text offsets); decoding runs only over each separate non-token
   // segment, so issued-token epochs are never decoded as user content,
-  // while URL-context windows crossing tokens are checked with the token
+  // while the URL-context view where it crosses tokens keeps the token
   // fragments retained verbatim (see scanForModelBoundary).
   // This INPUT scan tolerates encoded_content (#48) only where every decoded
-  // finding is known to be covered by a located run (no token crossing, no
-  // zero-width or look-alike character in the segment); those runs are masked
-  // below. Anything else is refused here, since partial masking could erase
-  // the evidence the strict output rescan relies on.
+  // finding is known to be covered by a located run (no token crossing);
+  // those runs, including stripped/folded runs mapped back to raw spans, are
+  // masked below. Anything else is refused here, since partial masking could
+  // erase the evidence the strict output rescan relies on.
   const scanned = scanForModelBoundary(text, config, owned.spans, true);
   if (!scanned.ok) return scanned;
 
   const collected = validateFindingSpans(text, scanned.original.findings);
   if (!collected.ok) return collected;
 
-  // Locate encoded runs per non-token segment (the same segmentation as
-  // scanForModelBoundary) and offset them back into the full text.
-  const encodedSpans: FindingSpan[] = [];
-  try {
-    let segmentStart = 0;
-    const locateIn = (from: number, to: number): void => {
-      if (to <= from) return;
-      for (const run of locateEncodedRuns(text.slice(from, to), config, MODEL_BOUNDARY_SCAN)) {
-        const start = from + run.start;
-        const end = from + run.end;
-        encodedSpans.push({ start, end, value: text.slice(start, end), type: "ENCODED", severity: run.severity });
-      }
-    };
-    for (const tokenSpan of owned.spans) {
-      locateIn(segmentStart, tokenSpan.start);
-      segmentStart = tokenSpan.end;
-    }
-    locateIn(segmentStart, text.length);
-  } catch {
-    return fail("scanner_failure");
-  }
+  // Mask the runs the input scan already located per non-token segment;
+  // scanForModelBoundary offsets them into the full text.
+  const encodedSpans: FindingSpan[] = (scanned.runs ?? []).map((run): FindingSpan => ({
+    start: run.start,
+    end: run.end,
+    value: text.slice(run.start, run.end),
+    type: "ENCODED",
+    severity: run.severity,
+  }));
 
   // P1 (2026-10-06b): parse uncertainty degrades to best-effort masking.
   // (1) Findings wholly inside a validated owned token are that token's own
@@ -869,8 +1062,11 @@ function protectStringTx(
   //     span, identical spans deduplicate, transitive chains merge through
   //     sort + iteration. Every actionable finding is fully covered instead
   //     of failing the request.
-  // (4) A merged span that still crosses a validated owned token cannot be
-  //     masked without corrupting restoration: safe refusal (token_overlap).
+  // (4) Findings and repeats are union-merged, then split at owned-token
+  //     boundaries: the token stays whole and the fragments around it are
+  //     masked. This replaces the former token_overlap refusal; skipping any
+  //     part of a crossing span would let another substitution hide an
+  //     unmasked tail.
   const candidates: FindingSpan[] = [];
   for (const span of collected.spans) {
     if (containedInAnySpan(span, owned.spans)) continue;
@@ -880,149 +1076,192 @@ function protectStringTx(
   // sort and union-merge path (overlap with a direct finding is resolved by
   // the existing severity rule).
   candidates.push(...encodedSpans);
-  const extended: FindingSpan[] = [];
-  for (const span of candidates) {
-    let bounds: FindingSpan = span;
-    for (const marker of owned.preserved) {
-      if (spansOverlap(span, marker)) {
-        bounds = {
-          start: Math.min(bounds.start, marker.start),
-          end: Math.max(bounds.end, marker.end),
-          value: text.slice(Math.min(span.start, marker.start), Math.max(span.end, marker.end)),
-          type: span.type,
-          severity: span.severity,
-        };
-      }
-    }
-    extended.push(bounds);
-  }
-  extended.sort((a, b) => a.start - b.start || a.end - b.end);
-  const actionable: FindingSpan[] = [];
-  for (const bounds of extended) {
-    const last = actionable[actionable.length - 1];
-    if (last !== undefined && bounds.start < last.end) {
-      // R-round (F1.1): every overlap competes on severity, including spans
-      // fully contained in the union — a LOW span wrapping an earlier HIGH
-      // span must not keep the LOW category.
-      const outranks = SEVERITY_RANK[bounds.severity] > SEVERITY_RANK[last.severity];
-      if (bounds.end > last.end) {
-        // Union merge carries the higher-severity category label forward.
-        actionable[actionable.length - 1] = {
-          start: last.start,
-          end: bounds.end,
-          value: text.slice(last.start, bounds.end),
-          type: outranks ? bounds.type : last.type,
-          severity: outranks ? bounds.severity : last.severity,
-        };
-      } else if (outranks) {
-        actionable[actionable.length - 1] = {
-          ...last,
-          type: bounds.type,
-          severity: bounds.severity,
-        };
-      }
-      continue;
-    }
-    actionable.push({
-      start: bounds.start,
-      end: bounds.end,
-      value: text.slice(bounds.start, bounds.end),
-      type: bounds.type,
-      severity: bounds.severity,
-    });
-  }
-  for (const span of actionable) {
-    if (owned.spans.some((tokenSpan) => spansOverlap(span, tokenSpan))) {
-      return fail("token_overlap");
-    }
-  }
+  const extended = candidates.map((span) => extendToPreservedMarkers(span, owned.preserved, text));
+  const actionable = mergeFindingSpans(extended, text);
   for (const span of [...actionable, ...candidates]) {
     if (!tx.detectedValues.has(span.value)) {
       tx.detectedValues.set(span.value, { type: span.type, severity: span.severity });
     }
   }
   tx.valuesSearch = searchOver(tx.valuesSearch, tx.detectedValues.keys(), tx.detectedValues.size);
-  const repeats = repeatOccurrences(text, tx.detectedValues, tx.valuesSearch, [
-    ...actionable,
-    ...owned.spans,
-    ...owned.preserved,
-  ]);
-  if (repeats.length > 0) {
-    actionable.push(...repeats);
-    actionable.sort((a, b) => a.start - b.start);
-  }
   for (const finding of candidates) tx.detectedOriginals.add(finding.value);
   for (const span of actionable) tx.detectedOriginals.add(span.value);
 
-  // Stage every mapping first (charging all budgets), then substitute.
-  const stagedSpans: Array<Span & { token: string }> = [];
-  for (const span of actionable) {
-    const staged = stageToken(tx, limits, span.value, span.type);
-    if (!staged.ok) return staged;
-    stagedSpans.push({ start: span.start, end: span.end, token: staged.token });
-  }
+  // Source-coordinate spans discovered by an output rescan: a finding that
+  // crosses an intact token has no literal source span, but its non-token
+  // fragments are verbatim source text and map back exactly.
+  const extraSource: FindingSpan[] = [];
 
-  // Pre-allocation operation guard: the exact prospective substituted
-  // output length follows from the validated disjoint spans and the staged
-  // fixed tokens (spans never overlap, so each substitution contributes
-  // token.length - span length). Refuse BEFORE any substituted string is
-  // built or rescanned; a failed transaction below rolls the staged
-  // mappings back completely (no committed capacity, counter or epoch).
-  let prospectiveUnits = text.length;
-  for (const staged of stagedSpans) {
-    prospectiveUnits += staged.token.length - (staged.end - staged.start);
-  }
-  if (chargedUnits + prospectiveUnits > limits.maxUnitsPerOperation) {
-    return fail("operation_limit");
-  }
+  type TokenSegment = { outStart: number; outEnd: number; srcStart: number; srcEnd: number };
+  type BuiltString = { output: string; segments: TokenSegment[] };
 
-  // Assemble the output once from checked pieces instead of repeated
-  // large-slice concatenations.
-  const pieces: string[] = [];
-  let cursor = 0;
-  for (const staged of stagedSpans) {
-    if (cursor < staged.start) pieces.push(text.slice(cursor, staged.start));
-    pieces.push(staged.token);
-    cursor = staged.end;
-  }
-  if (cursor < text.length) pieces.push(text.slice(cursor));
-  const substituted = pieces.join("");
+  /**
+   * Rebuild the substituted string from the ORIGINAL text.
+   *
+   * Rebuilding from source (rather than patching the previous output) is what
+   * makes repeat coverage sound: an earlier substitution can destroy the
+   * spelling of a value that only the output rescan discovers, so searching the
+   * already-substituted string cannot see the duplicate it must mask.
+   */
+  const build = (extra: readonly FindingSpan[]): { ok: true; built: BuiltString } | PseudonymFailure => {
+    const valuesSearch = searchOver(tx.valuesSearch, tx.detectedValues.keys(), tx.detectedValues.size);
+    tx.valuesSearch = valuesSearch;
+    const repeats = repeatOccurrences(text, tx.detectedValues, valuesSearch);
+    const merged = mergeFindingSpans(
+      [
+        ...actionable,
+        ...repeats.map((repeat) => extendToPreservedMarkers(repeat, owned.preserved, text)),
+        ...extra,
+      ],
+      text,
+    );
+
+    // Stage only the fragments outside owned tokens. A span wholly covered by
+    // token interiors yields no fragments; the union coverage checks accept a
+    // finding that lives across adjacent tokens.
+    const stagedSpans: Array<Span & { token: string }> = [];
+    for (const span of merged) {
+      if (owned.spans.some((tokenSpan) => spansOverlap(span, tokenSpan))) tx.crossTokenDetected = true;
+      for (const fragment of splitAroundOwnedTokens(span, owned.spans, text)) {
+        const staged = stageToken(tx, limits, fragment.value, fragment.type);
+        if (!staged.ok) return staged;
+        stagedSpans.push({ start: fragment.start, end: fragment.end, token: staged.token });
+      }
+    }
+
+    // Pre-allocation operation guard: the exact prospective substituted output
+    // length follows from the validated disjoint spans and the staged fixed
+    // tokens. Refuse BEFORE any substituted string is built or rescanned.
+    let prospectiveUnits = text.length;
+    for (const staged of stagedSpans) {
+      prospectiveUnits += staged.token.length - (staged.end - staged.start);
+    }
+    if (chargedUnits + prospectiveUnits > limits.maxUnitsPerOperation) {
+      return fail("operation_limit", { kind: "units", value: chargedUnits + prospectiveUnits });
+    }
+
+    // Assemble once from checked pieces instead of repeated large-slice
+    // concatenations, recording where each token landed so a later round can
+    // map an output range back to source.
+    const pieces: string[] = [];
+    const segments: TokenSegment[] = [];
+    let cursor = 0;
+    let outCursor = 0;
+    for (const staged of stagedSpans) {
+      if (cursor < staged.start) {
+        const chunk = text.slice(cursor, staged.start);
+        pieces.push(chunk);
+        outCursor += chunk.length;
+      }
+      const outStart = outCursor;
+      pieces.push(staged.token);
+      outCursor += staged.token.length;
+      segments.push({ outStart, outEnd: outCursor, srcStart: staged.start, srcEnd: staged.end });
+      cursor = staged.end;
+    }
+    if (cursor < text.length) pieces.push(text.slice(cursor));
+    return { ok: true, built: { output: pieces.join(""), segments } };
+  };
+
+  /** Map an output offset outside every token back to its source offset. */
+  const toSourceOffset = (built: BuiltString, outOffset: number): number => {
+    let delta = 0;
+    for (const segment of built.segments) {
+      if (segment.outEnd > outOffset) break;
+      delta += (segment.outEnd - segment.outStart) - (segment.srcEnd - segment.srcStart);
+    }
+    return outOffset - delta;
+  };
+
+  const isOwnedToken = (token: string): boolean =>
+    tx.live?.reverse.get(token) !== undefined || tx.staged?.reverse.get(token) !== undefined;
+
+  const first = build(extraSource);
+  if (!first.ok) return first;
+  let built = first.built;
+  let rounds = 0;
 
   // Rescan the substituted output (defense in depth against engine collapse).
-  // Current/staged issued tokens are validated FIRST and never decoded as
-  // user content; the shared scanForModelBoundary seam also re-examines
-  // URL-context windows the replacement may have pulled a token into.
-  // Every remaining finding must live fully inside a validated token.
-  // Crossing findings and any residual content are rejected.
-  const outTokens = scanOwnedTokenSpans(
-    substituted,
-    (token) => tx.live?.reverse.get(token) !== undefined || tx.staged?.reverse.get(token) !== undefined,
-    preserveUnknownMarkers,
-  );
-  if (!outTokens.ok) return outTokens;
-  const rescan = scanForModelBoundary(substituted, config, outTokens.spans);
-  if (!rescan.ok) return rescan;
-  const rescanSpans = validateFindingSpans(substituted, rescan.original.findings);
-  if (!rescanSpans.ok) return rescanSpans;
-  for (const span of rescanSpans.spans) {
-    if (!containedInAnySpan(span, outTokens.spans)) return fail("residual_sensitive_content");
-  }
+  // A finding that is not covered by an owned token is either a substitution
+  // artifact (the replacement changed the surrounding syntax) or a value the
+  // input scan missed. Masking is safe for both, so the core runs a bounded
+  // re-mask instead of refusing; the independent absence check still runs on
+  // the final text.
+  for (;;) {
+    const outTokens = scanOwnedTokenSpans(built.output, isOwnedToken, preserveUnknownMarkers);
+    if (!outTokens.ok) return outTokens;
+    const rescan = scanForModelBoundary(built.output, config, outTokens.spans);
+    if (!rescan.ok) return rescan;
+    const rescanSpans = validateFindingSpans(built.output, rescan.original.findings);
+    if (!rescanSpans.ok) return rescanSpans;
 
-  // Independent absence check of every detected original outside validated
-  // owned tokens (covers key/value strings for JSON operations too).
-  tx.originalsSearch = searchOver(tx.originalsSearch, tx.detectedOriginals, tx.detectedOriginals.size);
-  if (!tx.originalsSearch.everyOccurrenceCovered(substituted, outTokens.spans)) {
-    return fail("residual_sensitive_content");
-  }
+    const uncovered = rescanSpans.spans.filter(
+      (span) => !coveredByUnion(span.start, span.end, outTokens.spans),
+    );
+    if (uncovered.length === 0) {
+      // Independent absence check of every detected original outside validated
+      // owned tokens (covers key/value strings for JSON operations too).
+      tx.originalsSearch = searchOver(tx.originalsSearch, tx.detectedOriginals, tx.detectedOriginals.size);
+      if (!tx.originalsSearch.everyOccurrenceCoveredByUnion(built.output, outTokens.spans)) {
+        return fail("residual_sensitive_content");
+      }
+      return { ok: true, text: built.output };
+    }
 
-  return { ok: true, text: substituted };
+    // A finding crossing a preserved (unregistered) marker keeps the strict
+    // behaviour: that marker is not ours, and masking over it would grant it an
+    // ownership it never had.
+    if (uncovered.some((span) => outTokens.preserved.some((marker) => spansOverlap(span, marker)))) {
+      return fail("residual_sensitive_content");
+    }
+    if (rounds >= MAX_REMASK_ROUNDS) return fail("residual_sensitive_content");
+    rounds += 1;
+    tx.remaskDetected = true;
+
+    // Discovering a value means masking every occurrence the source still
+    // holds, not only the one this rescan reported: a duplicate may have lost
+    // its spelling to an earlier substitution.
+    for (const span of uncovered) {
+      if (!tx.detectedValues.has(span.value)) {
+        tx.detectedValues.set(span.value, { type: span.type, severity: span.severity });
+      }
+      tx.detectedOriginals.add(span.value);
+      // Only a value the source still holds needs the earlier strings of a
+      // JSON walk to see it. A substitution-only value (one that contains a
+      // freshly minted token) is fully handled inside this string, and its
+      // token identity changes on the retry.
+      if (text.includes(span.value)) tx.remaskValues.add(span.value);
+    }
+    tx.valuesSearch = searchOver(tx.valuesSearch, tx.detectedValues.keys(), tx.detectedValues.size);
+
+    // Fragments around intact tokens have no literal source value; map their
+    // output range back so the rebuild masks exactly those source bytes.
+    for (const span of uncovered) {
+      for (const fragment of splitAroundOwnedTokens(span, outTokens.spans, built.output)) {
+        const start = toSourceOffset(built, fragment.start);
+        const end = toSourceOffset(built, fragment.end);
+        if (end > start) {
+          extraSource.push({
+            start,
+            end,
+            value: text.slice(start, end),
+            type: fragment.type,
+            severity: fragment.severity,
+          });
+        }
+      }
+    }
+
+    const next = build(extraSource);
+    if (!next.ok) return next;
+    // No progress means the same output would be rescanned forever.
+    if (next.built.output === built.output) return fail("residual_sensitive_content");
+    built = next.built;
+  }
 }
 
 /** Severity rank for category selection when overlapping findings merge. */
 const SEVERITY_RANK: Record<Finding["severity"], number> = { HIGH: 3, MEDIUM: 2, LOW: 1 };
-
-/** Category labels must fit the v2 token grammar (FindingType values do). */
-const CATEGORY_LABEL_SHAPE = /^[A-Z][A-Z_]{0,31}$/;
 
 function categoryLabelOf(category: FindingType): string | undefined {
   return CATEGORY_LABEL_SHAPE.test(category) ? category : undefined;
@@ -1037,17 +1276,17 @@ function categoryLabelOf(category: FindingType): string | undefined {
  */
 function mintSgp2Payload(): string | undefined {
   const segments: string[] = [];
-  for (let segment = 0; segment < PAYLOAD_SEGMENTS; segment += 1) {
+  for (let segment = 0; segment < TOKEN_PAYLOAD_SEGMENTS; segment += 1) {
     let chunk = "";
-    for (let draw = 0; draw < 4 && chunk.length < PAYLOAD_SEGMENT_CHARS; draw += 1) {
-      const bytes = randomBytes(PAYLOAD_SEGMENT_CHARS * 2);
-      for (let i = 0; i < bytes.length && chunk.length < PAYLOAD_SEGMENT_CHARS; i += 1) {
+    for (let draw = 0; draw < 4 && chunk.length < TOKEN_PAYLOAD_SEGMENT_CHARS; draw += 1) {
+      const bytes = randomBytes(TOKEN_PAYLOAD_SEGMENT_CHARS * 2);
+      for (let i = 0; i < bytes.length && chunk.length < TOKEN_PAYLOAD_SEGMENT_CHARS; i += 1) {
         const byte = bytes[i];
         if (byte >= PAYLOAD_BYTE_CEILING) continue;
         chunk += PAYLOAD_ALPHABET[byte % PAYLOAD_ALPHABET.length];
       }
     }
-    if (chunk.length < PAYLOAD_SEGMENT_CHARS) return undefined;
+    if (chunk.length < TOKEN_PAYLOAD_SEGMENT_CHARS) return undefined;
     segments.push(chunk);
   }
   return segments.join("-");
@@ -1067,7 +1306,7 @@ function stageToken(
       return fail("session_limit");
     }
     // Fresh 128-bit epoch per session creation; existing sessions keep theirs.
-    const epoch = tx.live ? tx.live.epoch : randomBytes(EPOCH_HEX_CHARS / 2).toString("hex");
+    const epoch = tx.live ? tx.live.epoch : randomBytes(TOKEN_EPOCH_HEX_CHARS / 2).toString("hex");
     if (tx.live === undefined && tx.registry.epochs.has(epoch)) {
       return fail("epoch_collision"); // bounded fail-closed, no retry loop
     }
@@ -1094,7 +1333,7 @@ function stageToken(
   // W1 (2026-10-07): new mints are versioned, category-labelled tokens. The
   // legacy epoch/counter namespace remains recognized for restoration of
   // mappings issued before the switch.
-  const token = `${PSEUDONYM_TOKEN_PREFIX_V2}${label}-${payload}]`;
+  const token = canonicalSgp2(label, payload.replaceAll("-", ""));
   if (staged.reverse.has(token) || tx.live?.reverse.has(token)) return fail("token_collision");
 
   const entryUnits = original.length + token.length + ENTRY_OVERHEAD_UNITS;
@@ -1149,7 +1388,7 @@ function restoreStringTx(
   // exactly like the replacement path (budget 10 must refuse "abcdef").
   if (!containsTokenPrefix(text)) {
     if (chargedUnits + text.length > limits.maxUnitsPerOperation) {
-      return fail("operation_limit");
+      return fail("operation_limit", { kind: "units", value: chargedUnits + text.length });
     }
     return { ok: true, text };
   }
@@ -1158,7 +1397,7 @@ function restoreStringTx(
   let outputUnits = 0;
   const appendPiece = (piece: string): PseudonymFailure | null => {
     if (chargedUnits + outputUnits + piece.length > limits.maxUnitsPerOperation) {
-      return fail("operation_limit");
+      return fail("operation_limit", { kind: "units", value: chargedUnits + outputUnits + piece.length });
     }
     outputUnits += piece.length;
     pieces.push(piece);
@@ -1232,17 +1471,25 @@ function walkStrictJson(
   budget.nodes += 1;
   budget.units += NODE_OVERHEAD_UNITS;
   if (budget.nodes > limits.maxNodes || budget.units > limits.maxUnitsPerOperation) {
-    return fail("operation_limit");
+    return budget.nodes > limits.maxNodes
+      ? fail("operation_limit", { kind: "nodes", value: budget.nodes })
+      : fail("operation_limit", { kind: "units", value: budget.units });
   }
-  if (depth > limits.maxDepth) return fail("operation_limit");
+  if (depth > limits.maxDepth) {
+    return fail("operation_limit", { kind: "depth", value: depth });
+  }
 
   if (typeof value === "string") {
     budget.units += value.length;
-    if (budget.units > limits.maxUnitsPerOperation) return fail("operation_limit");
+    if (budget.units > limits.maxUnitsPerOperation) {
+      return fail("operation_limit", { kind: "units", value: budget.units });
+    }
     const transformed = transform(value);
     if (!transformed.ok) return transformed;
     budget.units += transformed.text.length;
-    if (budget.units > limits.maxUnitsPerOperation) return fail("operation_limit");
+    if (budget.units > limits.maxUnitsPerOperation) {
+      return fail("operation_limit", { kind: "units", value: budget.units });
+    }
     return { ok: true, value: transformed.text };
   }
   if (value === null || typeof value === "boolean") return { ok: true, value };
@@ -1266,7 +1513,7 @@ function walkStrictJson(
   if (Array.isArray(value)) {
     if (Object.getPrototypeOf(value) !== Array.prototype) return fail("unsafe_structure");
     const length = value.length;
-    if (length > limits.maxNodes) return fail("operation_limit");
+    if (length > limits.maxNodes) return fail("operation_limit", { kind: "nodes", value: length });
     const indexKeys = keys.filter((key) => key !== "length");
     if (indexKeys.length !== length) {
       return fail("unsafe_structure"); // sparse array and/or unexpected properties
@@ -1294,11 +1541,15 @@ function walkStrictJson(
   const seenKeys = new Set<string>();
   for (const key of keys as string[]) {
     budget.units += key.length;
-    if (budget.units > limits.maxUnitsPerOperation) return fail("operation_limit");
+    if (budget.units > limits.maxUnitsPerOperation) {
+      return fail("operation_limit", { kind: "units", value: budget.units });
+    }
     const transformedKey = transform(key);
     if (!transformedKey.ok) return transformedKey;
     budget.units += transformedKey.text.length;
-    if (budget.units > limits.maxUnitsPerOperation) return fail("operation_limit");
+    if (budget.units > limits.maxUnitsPerOperation) {
+      return fail("operation_limit", { kind: "units", value: budget.units });
+    }
     if (seenKeys.has(transformedKey.text)) return fail("key_collision");
     seenKeys.add(transformedKey.text);
     const item = walkStrictJson(
@@ -1331,6 +1582,17 @@ interface RegistryState {
 }
 
 function buildService(config: GuardConfig, limits: PseudonymLimits): PseudonymizerService {
+  // Disable the URL detector instead of removing URL text: a URL can also
+  // contain a credential, private domain, keyword or configured exact value.
+  // Both scopes use the same registry, so owned-marker exemptions stay local
+  // to the session that issued them.
+  const transportConfig: GuardConfig = {
+    ...config,
+    settings: {
+      ...config.settings,
+      rule_overrides: { ...config.settings.rule_overrides, url: false },
+    },
+  };
   const registry: RegistryState = {
     sessions: new Map(),
     epochs: new Set(),
@@ -1347,12 +1609,15 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
     detectedOriginals: new Set(),
     detectedValues: new Map(),
     outputStrings: [],
+    crossTokenDetected: false,
+    remaskDetected: false,
+    remaskValues: new Set<string>(),
   });
 
-  const isTextSafe = (text: string): boolean => {
+  const isTextSafe = (text: string, scope?: "transport"): boolean => {
     if (typeof text !== "string" || text.length > limits.maxUnitsPerOperation) return false;
     try {
-      const result = scanForModelBoundary(text, config, []);
+      const result = scanForModelBoundary(text, scope === "transport" ? transportConfig : config, []);
       return result.ok && result.original.safe;
     } catch {
       return false;
@@ -1368,7 +1633,7 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
    * position cannot be protected without breaking the protocol) or a
    * scanning failure — P1, 2026-10-06b.
    */
-  const isStructuralIdentifierSafe = (sessionId: string, text: string): boolean => {
+  const isStructuralIdentifierSafe = (sessionId: string, text: string, scope?: "transport"): boolean => {
     if (typeof text !== "string" || text.length > limits.maxUnitsPerOperation) return false;
     if (!isValidSessionId(sessionId)) return false;
     try {
@@ -1379,7 +1644,7 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
         true,
       );
       if (!owned.ok) return false;
-      const scanned = scanForModelBoundary(text, config, owned.spans);
+      const scanned = scanForModelBoundary(text, scope === "transport" ? transportConfig : config, owned.spans);
       return scanned.ok && scanned.original.safe;
     } catch {
       return false;
@@ -1393,13 +1658,15 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
   ): PseudonymTextResult => {
     if (!isValidSessionId(sessionId)) return fail("invalid_session");
     if (typeof text !== "string") return fail("invalid_input");
-    if (text.length > limits.maxUnitsPerOperation) return fail("operation_limit");
+    if (text.length > limits.maxUnitsPerOperation) {
+      return fail("operation_limit", { kind: "units", value: text.length });
+    }
     try {
       const tx = newTransaction(sessionId);
       const result = protectStringTx(tx, config, limits, text, text.length, preserveUnknownMarkers);
       if (!result.ok) return result;
       if (text.length + result.text.length > limits.maxUnitsPerOperation) {
-        return fail("operation_limit");
+        return fail("operation_limit", { kind: "units", value: text.length + result.text.length });
       }
       commitTransaction(tx);
       return result;
@@ -1420,7 +1687,9 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
   ): PseudonymTextResult => {
     if (!isValidSessionId(sessionId)) return fail("invalid_session");
     if (typeof text !== "string") return fail("invalid_input");
-    if (text.length > limits.maxUnitsPerOperation) return fail("operation_limit");
+    if (text.length > limits.maxUnitsPerOperation) {
+      return fail("operation_limit", { kind: "units", value: text.length });
+    }
     try {
       return restoreStringTx(
         registry.sessions.get(sessionId),
@@ -1461,6 +1730,21 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
           return protectedString;
         });
         if (!result.ok) return result;
+        // A crossing finding detected in a later string can leave an earlier
+        // string's repeat split around the token and its tail visible. Retry
+        // once with every value the first pass found so the repeat is seen in
+        // traversal order too; the output checks still run on the retry.
+        if (attempt === 0 && (tx.crossTokenDetected || tx.remaskDetected)) {
+          seed = tx.detectedValues;
+          continue;
+        }
+        // A value first discovered by a rescan in this final pass could not
+        // reach strings already built, and an earlier duplicate may have lost
+        // its spelling to a substitution. Refuse instead of accepting a partial
+        // tail; there is no further retry to spend.
+        for (const value of tx.remaskValues) {
+          if (seed?.has(value) !== true) return fail("residual_sensitive_content");
+        }
         let residual = false;
         for (const outputString of tx.outputStrings) {
           const tokenSpans = scanOwnedTokenSpans(
@@ -1470,7 +1754,7 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
           );
           if (!tokenSpans.ok) return tokenSpans;
           tx.originalsSearch = searchOver(tx.originalsSearch, tx.detectedOriginals, tx.detectedOriginals.size);
-          if (!tx.originalsSearch.everyOccurrenceCovered(outputString, tokenSpans.spans)) {
+          if (!tx.originalsSearch.everyOccurrenceCoveredByUnion(outputString, tokenSpans.spans)) {
             residual = true;
             break;
           }
@@ -1511,7 +1795,7 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
     if (!isValidSessionId(sessionId)) return fail("invalid_session");
     try {
       if (registry.sessions.has(sessionId)) return fail("invalid_session");
-      if (typeof seed.epoch !== "string" || !/^[0-9a-f]{32}$/.test(seed.epoch)) {
+      if (typeof seed.epoch !== "string" || !EPOCH_HEX_SHAPE.test(seed.epoch)) {
         return fail("invalid_input");
       }
       if (!Array.isArray(seed.entries) || seed.entries.length === 0) return fail("invalid_input");

@@ -18,7 +18,7 @@ const baseConfig: GuardConfig = {
     max_chars: 200000,
     show_line_numbers: true,
     preview_length: 60,
-    encoding_detection: true,
+    encoding_depth: 1,
   },
 };
 
@@ -155,7 +155,7 @@ describe("anthropic messages http.request wire mask", () => {
     for (const block of [
       { type: "image", source: { type: "base64" } },
       { type: "document", source: {} },
-      { type: "thinking", thinking: "x" },
+      { type: "server_tool_use", name: "x" },
     ]) {
       const event = {
         sessionID: "s",
@@ -168,6 +168,31 @@ describe("anthropic messages http.request wire mask", () => {
       };
       await expect(hook("session:http.request")(event)).rejects.toThrow();
     }
+  });
+
+  it("masks thinking text and keeps the signature verbatim", async () => {
+    const { hook } = await arm();
+    const event = {
+      sessionID: "s",
+      kind: "primary",
+      request: anthropicRequest({
+        model: "c",
+        max_tokens: 8,
+        messages: [
+          {
+            role: "assistant",
+            content: [{ type: "thinking", thinking: `consider ${KEY}`, signature: "opaque-signature-value" }],
+          },
+        ],
+      }),
+    };
+    await hook("session:http.request")(event);
+    const body = JSON.parse(await (event.request as Request).clone().text());
+    const block = body.messages[0].content[0];
+    expect(block.type).toBe("thinking");
+    expect(block.signature).toBe("opaque-signature-value");
+    expect(block.thinking).not.toContain(KEY);
+    expect(block.thinking).toMatch(TOKEN_RE);
   });
 
   it("allows auth headers but refuses sensitive custom headers", async () => {
@@ -189,6 +214,44 @@ describe("anthropic messages http.request wire mask", () => {
       request: anthropicRequest(body, { "x-context": `use ${KEY}` }),
     };
     await expect(hook("session:http.request")(badEvent)).rejects.toThrow();
+  });
+
+  it("ignores numeric protocol metadata but refuses sensitive numeric tool_use input", async () => {
+    const config: GuardConfig = {
+      ...baseConfig,
+      custom_rules: [{ description: "pin code", pattern: "12345678", severity: "HIGH" }],
+    };
+    const { hook } = await arm(config);
+
+    const metadataEvent = {
+      sessionID: "s",
+      kind: "primary",
+      request: anthropicRequest({
+        model: "claude-test",
+        max_tokens: 8,
+        metadata: { pin: 12345678, created: 1797217677442 },
+        messages: [{ role: "user", content: "safe" }],
+      }),
+    };
+    await expect(hook("session:http.request")(metadataEvent)).resolves.toBeUndefined();
+    const body = JSON.parse(await (metadataEvent.request as Request).clone().text());
+    expect(body.metadata).toEqual({ pin: 12345678, created: 1797217677442 });
+
+    const refused = {
+      sessionID: "s",
+      kind: "primary",
+      request: anthropicRequest({
+        model: "claude-test",
+        max_tokens: 8,
+        messages: [
+          {
+            role: "assistant",
+            content: [{ type: "tool_use", id: "toolu_1", name: "write", input: { pin: 12345678 } }],
+          },
+        ],
+      }),
+    };
+    await expect(hook("session:http.request")(refused)).rejects.toThrow("[number-sensitive]");
   });
 
   it("still refuses unknown routes (embeddings) and mixed dialects", async () => {
@@ -410,6 +473,122 @@ describe("anthropic attachments allow: wire image format", () => {
   it("block still refuses Anthropic image blocks", async () => {
     const { hook } = await arm(baseConfig, "block");
     const event = { sessionID: "session-1", kind: "primary", request: anthropicRequest(imageBody) };
-    await expect(hook("session:http.request")(event)).rejects.toThrow();
+    await expect(hook("session:http.request")(event)).rejects.toThrow(
+      /anthropic-content-block-type:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow", pi LEAKSHIELD_PI_ATTACHMENTS=allow/,
+    );
+  });
+
+  it("allow masks a document-typed tool argument instead of treating it as an attachment", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const email = ["analyst", "@", "example.com"].join("");
+    const body = {
+      model: "claude-test",
+      max_tokens: 16,
+      tools: [{ name: "write", input_schema: { type: "object" } }],
+      messages: [
+        { role: "user", content: [{ type: "text", text: "do it" }] },
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "tool-1",
+              name: "write",
+              input: { type: "document", note: `contact ${email}` },
+            },
+          ],
+        },
+      ],
+    };
+    const { wireBody } = await wire(hook, body);
+    const serialized = JSON.stringify(wireBody);
+    expect(serialized).not.toContain(email);
+    expect(serialized).toMatch(TOKEN_RE);
+  });
+
+  it("block refuses an image inside a tool_result with the same hint", async () => {
+    const { hook } = await arm(baseConfig, "block");
+    const body = {
+      model: "claude-test",
+      max_tokens: 16,
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "tool-1",
+              content: [
+                { type: "text", text: "see attached" },
+                { type: "image", source: { type: "base64", media_type: "image/png", data: "aGVsbG8=" } },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const event = { sessionID: "session-1", kind: "primary", request: anthropicRequest(body) };
+    await expect(hook("session:http.request")(event)).rejects.toThrow(
+      /anthropic-tool-result-part:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow", pi LEAKSHIELD_PI_ATTACHMENTS=allow/,
+    );
+  });
+
+  // #164: opacity follows the positions the validator accepts. A tool_use
+  // input shaped like an image block is ordinary argument data.
+  it("allow masks a tool_use input shaped like an image block", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const email = ["analyst", "@", "example.com"].join("");
+    const body = {
+      model: "claude-test",
+      max_tokens: 16,
+      tools: [{ name: "write", input_schema: { type: "object" } }],
+      messages: [
+        { role: "user", content: [{ type: "text", text: "do it" }] },
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "tool-1",
+              name: "write",
+              input: { type: "image", note: `contact ${email}` },
+            },
+          ],
+        },
+      ],
+    };
+
+    const { wireBody } = await wire(hook, body);
+    const block = (wireBody.messages as Array<{ content: Array<Record<string, unknown>> }>)[1].content[0];
+    expect(JSON.stringify(block)).not.toContain(email);
+    expect(block!.input).toEqual({ type: "image", note: expect.stringMatching(TOKEN_RE) });
+  });
+
+  it("allow passes an image inside a tool_result unscanned", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const email = ["analyst", "@", "example.com"].join("");
+    const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "aGVsbG8=" } };
+    const body = {
+      model: "claude-test",
+      max_tokens: 16,
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "tool-1",
+              content: [{ type: "text", text: `see ${email}` }, image],
+            },
+          ],
+        },
+      ],
+    };
+
+    const { wireBody } = await wire(hook, body);
+    const result = (wireBody.messages as Array<{ content: Array<{ content: Array<Record<string, unknown>> }> }>)[0]
+      .content[0];
+    expect(result.content[1]).toEqual(image);
+    expect(result.content[0].text).toMatch(TOKEN_RE);
   });
 });

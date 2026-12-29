@@ -12,7 +12,7 @@ const settings: GuardConfig = {
   nda_keywords: [SENSITIVE],
   private_domains: [],
   custom_rules: [],
-  settings: { max_chars: 200000, show_line_numbers: true, preview_length: 60, encoding_detection: false },
+  settings: { max_chars: 200000, show_line_numbers: true, preview_length: 60, encoding_depth: 0 },
 };
 const active: GuardCore[] = [];
 afterEach(() => { while (active.length) active.pop()!.dispose(); });

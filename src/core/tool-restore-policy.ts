@@ -1,4 +1,5 @@
 import { containsTokenPrefix } from "../decision/pseudonymization.js";
+import { issuedPlaceholderScan, TOKEN_PAYLOAD_LETTERS } from "./placeholder-grammar.js";
 import { FINDING_TYPES } from "../types.js";
 
 /** Shell syntax excluded from unquoted literal words. Known tokens are
@@ -75,21 +76,51 @@ export const SHELL_COMMAND_WRAPPERS = new Set([
   "xargs",
 ]);
 
-export const INLINE_SCRIPT_FLAGS = new Map<string, Set<string>>([
-  ["python", new Set(["-c"])],
-  ["python3", new Set(["-c"])],
-  ["node", new Set(["-e", "--eval", "-p", "--print"])],
-  ["nodejs", new Set(["-e", "--eval", "-p", "--print"])],
-  ["ruby", new Set(["-e", "-pe", "-ne"])],
-  ["perl", new Set(["-e", "-pe", "-ne", "-E"])],
-  ["php", new Set(["-r"])],
-  ["lua", new Set(["-e"])],
-  ["powershell", new Set(["-c", "-command", "-encodedcommand", "-e"])],
-  ["pwsh", new Set(["-c", "-command", "-encodedcommand", "-e"])],
-  ["cmd", new Set(["/c", "/k"])],
+/**
+ * Commands that run their own arguments through a shell they start, so a
+ * restored word is parsed again outside this command's quoting: `ssh` and
+ * `mosh` hand their non-option words to the remote login shell, and `watch`
+ * runs its argument with `sh -c`. Refused wholesale rather than guessed at.
+ */
+export const SHELL_ARGUMENT_RUNNERS = new Set(["mosh", "ssh", "watch"]);
+
+/**
+ * Interpreters that take a program or command as an argument. The value of the
+ * option that carries it is parsed again, and every one of them has several
+ * spellings (`-c`, `--command`, `--comm`, `-0e`, `--run`, …), so the option is
+ * never modelled: a command that names one of these is refused wholesale.
+ */
+export const INLINE_SCRIPT_COMMANDS = new Set([
+  "python",
+  "python3",
+  "node",
+  "nodejs",
+  "ruby",
+  "perl",
+  "php",
+  "lua",
+  "script",
+  "powershell",
+  "pwsh",
+  "cmd",
 ]);
 export const SCRIPT_ARGUMENT_INTERPRETERS = new Set(["awk", "sed", "jq"]);
 export const SHELL_INTERPRETERS = new Set(["sh", "bash", "dash", "zsh", "ksh", "ash", "csh", "tcsh", "fish"]);
+
+/**
+ * Commands whose arguments are parsed again by a shell or an interpreter:
+ * `ssh` and `mosh` hand their words to the remote login shell, `watch` runs its
+ * argument with `sh -c`, `env -S` splits and runs its own string, and an inline
+ * script interpreter parses whatever follows its option. This is a refusal of
+ * known executors, not a proof that every other command is safe.
+ */
+export const SECOND_PARSE_COMMANDS = new Set([
+  ...SHELL_INTERPRETERS,
+  ...SHELL_ARGUMENT_RUNNERS,
+  ...INLINE_SCRIPT_COMMANDS,
+  "deno",
+  "env",
+]);
 
 /**
  * `rtk` is a command-output wrapper: `rtk <command> <args>` runs the command
@@ -123,33 +154,51 @@ export function resolveExecutedCommandIndex(words: readonly LiteralShellWord[]):
   return commandIndex + 1;
 }
 
-/** Returns only ordinary arguments, never command/assignment/redirect words. */
-export function parseSupportedShellArguments(text: string): LiteralShellWord[] | null {
+/** Why a shell command cannot be restored into; both are content-free. */
+export type ShellArgumentRefusal = "unsupported_form" | "second_parse";
+
+/**
+ * Returns only ordinary arguments, never command/assignment/redirect words, or
+ * the reason the form is refused: the literal-word lexer/redirect/command
+ * checks are `unsupported_form`; a wrapper or interpreter that would read the
+ * arguments again is `second_parse`.
+ */
+export function parseSupportedShellArguments(text: string):
+  | { ok: true; argumentsOnly: LiteralShellWord[] }
+  | { ok: false; reason: ShellArgumentRefusal } {
   const parsed = parseLiteralShellWords(text);
-  if (parsed === null) return null;
+  if (parsed === null) return { ok: false, reason: "unsupported_form" };
   const redirectIndex = parsed.findIndex((word) => word.redirect);
   if (redirectIndex !== -1) {
     const target = parsed[redirectIndex + 1];
     if (
       redirectIndex === 0 || redirectIndex !== parsed.length - 2 ||
       target.redirect || target.value.length === 0 || containsTokenPrefix(target.value)
-    ) return null;
+    ) return { ok: false, reason: "unsupported_form" };
   }
   const words = redirectIndex === -1 ? parsed : parsed.slice(0, redirectIndex);
   const commandIndex = resolveExecutedCommandIndex(words);
-  if (commandIndex === -1) return null;
+  if (commandIndex === -1) return { ok: false, reason: "unsupported_form" };
   const commandName = words[commandIndex].value.split("/").at(-1)?.toLowerCase() ?? "";
-  if (SHELL_COMMAND_WRAPPERS.has(commandName) || SCRIPT_ARGUMENT_INTERPRETERS.has(commandName)) return null;
-  const argumentsOnly = words.slice(commandIndex + 1);
-  if (SHELL_INTERPRETERS.has(commandName)) {
-    if (argumentsOnly.some((argument) => /^-[A-Za-z]*c[A-Za-z]*$/.test(argument.value))) return null;
-  }
-  const inlineFlags =
-    INLINE_SCRIPT_FLAGS.get(commandName) ??
-    (/^python(?:\d+(?:\.\d+)*)?$/.test(commandName) ? INLINE_SCRIPT_FLAGS.get("python") : undefined);
-  if (inlineFlags && argumentsOnly.some((argument) => inlineFlags.has(argument.value.toLowerCase()))) return null;
-  if (commandName === "deno" && argumentsOnly.some((argument) => argument.value === "eval")) return null;
-  return argumentsOnly;
+  if (
+    SHELL_COMMAND_WRAPPERS.has(commandName) ||
+    SCRIPT_ARGUMENT_INTERPRETERS.has(commandName) ||
+    isSecondParseCommandName(commandName)
+  ) return { ok: false, reason: "second_parse" };
+  return { ok: true, argumentsOnly: words.slice(commandIndex + 1) };
+}
+
+/**
+ * A word that names a shell or interpreter which parses what follows it again.
+ * Used for a nested executor inside another command's argv (`docker exec <ctr>
+ * sh -c …`, `find … -exec sh -c …`), where a whole-word placeholder is not a
+ * plain argument either. `awk`/`sed`/`jq` are left out on purpose: as a nested
+ * word they cannot be told apart from an ordinary argument, and their top-level
+ * refusal is about an unknown argument grammar, not about a second shell parse.
+ */
+export function isSecondParseCommandName(raw: string): boolean {
+  const name = raw.split("/").at(-1)?.toLowerCase() ?? "";
+  return SECOND_PARSE_COMMANDS.has(name) || /^python(?:\d+(?:\.\d+)*)?$/.test(name);
 }
 
 /** Characters forbidden inside restored shell argument words. */
@@ -296,8 +345,7 @@ export function isWgetExecuteCommand(text: string): boolean {
   });
 }
 /** Matches a fully formed reserved token (either version), for per-token shell safety checks. */
-export const TOKEN_SCAN =
-  /\[SGP1:[0-9a-f]{32}-\d{8,12}\]|\[SGP2:[A-Z][A-Z_]{0,31}-[a-z]{4}-[a-z]{4}-[a-z]{4}\]/g;
+export const TOKEN_SCAN = issuedPlaceholderScan();
 
 /**
  * Relaxed (brackets optional, separators up to 4 non-alphanumerics, any case)
@@ -314,10 +362,10 @@ export const TOKEN_SCAN =
  * text after a stripped token is often more short words, which this ignores
  * because only exactly 12 letters follow the category.
  */
-export const NEAR_MISS_V2_HEAD = /(?<![A-Za-z0-9])SGP2/gi;
+export { NEAR_MISS_V2_HEAD, HAS_V2_HEAD } from "./placeholder-grammar.js";
 export const NEAR_MISS_V2_MAX_SEPARATOR = 4;
 export const NEAR_MISS_V2_MAX_LETTERS = 80;
-export const NEAR_MISS_V2_SEGMENT_LETTERS = 12;
+export const NEAR_MISS_V2_SEGMENT_LETTERS = TOKEN_PAYLOAD_LETTERS;
 export const NEAR_MISS_V2_CATEGORIES: ReadonlyMap<string, string> = new Map(
   FINDING_TYPES.map((label) => [label.replaceAll("_", "").toUpperCase(), label] as const),
 );

@@ -41,6 +41,13 @@ jobs:
             exit 1
           fi
 
+      # A tag can point at a commit CI never tested, so run the same checks
+      # here before anything is published. Includes the adapter matrix.
+      - name: Type check
+        run: npx tsc --noEmit
+      - name: Unit tests
+        run: npm test
+
       # `prepack` runs the TypeScript build, so the tarball contains dist/.
       # `files: ["dist"]` in package.json keeps source out of it.
       - name: Build the npm tarball (plugin + CLI)

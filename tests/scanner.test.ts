@@ -71,6 +71,21 @@ describe("scanText() — PII 偵測", () => {
     expect(finding).toBeDefined();
   });
 
+  it("緊貼英數字或底線的數字段不算手機號碼（宿主 message id）", () => {
+    const phoneOn: GuardConfig = {
+      ...defaultConfig,
+      settings: { ...defaultConfig.settings, rule_overrides: { "phone-tw": true } },
+    };
+    const hit = (text: string) =>
+      scanText(text, phoneOn).findings.some((f) => f.type === "PII_PHONE_TW");
+    expect(hit("msg_0912345678abcdef")).toBe(false);
+    expect(hit("call_0912345678_z")).toBe(false);
+    expect(hit("10912345678")).toBe(false);
+    expect(hit("0912345678abcdef")).toBe(false);
+    expect(hit("0912345678_z")).toBe(false);
+    expect(hit("電話:0912345678")).toBe(true);
+  });
+
   it("電話規則預設關閉（P2，2026-10-06 決策；漏真電話風險見 README）", () => {
     const result = scanText("電話：0912345678 或 +14155552671", defaultConfig);
     expect(result.findings.some((f) => f.type === "PII_PHONE_TW" || f.type === "PII_PHONE_INTL")).toBe(false);
@@ -286,7 +301,7 @@ describe("scanText() — honorIgnoreDirectives 選項", () => {
   const text = "bob.canary@example-test.invalid // sg-ignore";
   const encodingConfig: GuardConfig = {
     ...defaultConfig,
-    settings: { ...defaultConfig.settings, encoding_detection: true },
+    settings: { ...defaultConfig.settings, encoding_depth: 1 },
   };
 
   it("預設行為不變：ignore 標記仍抑制 finding（CLI/Web 契約）", () => {
@@ -406,13 +421,13 @@ describe("scanText() — look-alike letters cannot hide encoded secrets (#46)", 
     const index = encoded.indexOf("a", 12);
     expect(index).toBeGreaterThan(0);
     const disguised = `${encoded.slice(0, index)}\u0430${encoded.slice(index + 1)}`;
-    const result = scanText(`api key: ${disguised}`, { ...defaultConfig, settings: { ...defaultConfig.settings, encoding_detection: true } });
+    const result = scanText(`api key: ${disguised}`, { ...defaultConfig, settings: { ...defaultConfig.settings, encoding_depth: 1 } });
     expect(result.safe).toBe(false);
   });
 });
 
 describe("scanText() — zero-width characters cannot hide encoded secrets", () => {
-  const encodingConfig: GuardConfig = { ...defaultConfig, settings: { ...defaultConfig.settings, encoding_detection: true } };
+  const encodingConfig: GuardConfig = { ...defaultConfig, settings: { ...defaultConfig.settings, encoding_depth: 1 } };
   const secret = "api key sk-Abcdef1234567890abcdef";
   const sprinkle = (text: string, every: number) => text.replace(new RegExp(`(.{${every}})`, "g"), "$1\u200B");
 

@@ -2,10 +2,171 @@
 
 All notable changes are listed here.
 
-## Unreleased
+## 0.5.19 — 2026-12-28
+
+### Fixed
+
+- Transport metadata checks now scan the request path and query as sent, as well as their decoded form. A configured value that itself contains percent escapes was missed because only the decoded text was scanned. This covers OpenCode, pi and the Claude Code proxy, including its body-less requests.
+- A millisecond timestamp in message metadata that happens to pass the Luhn check no longer refuses the whole model request. Numbers are now scanned at content positions only (message content, tool arguments and results); protocol metadata such as times, token counts and tool schemas is skipped, and a sensitive number in content still refuses (#199, #201).
+- A refused shell restoration now names its actual reason (`unsupported_form`, `second_parse`, `argument_position`, `option_value`, `unsafe_original` or `wget_execute`) instead of always blaming unsupported quoting. What is refused has not changed (#200).
+
+## 0.5.18 — 2026-12-16
+
+### Fixed
+
+- Transparent-mode shell restoration no longer restores a placeholder into a command that hands its words to another shell or interpreter. A whole-word placeholder in `ssh host <placeholder>`, `mosh`, `watch`, `script`, or in an executor carried inside another command's argv (`docker exec <ctr> sh -c …`, `kubectl exec … sh -c …`, `find … -exec sh -c …`) was restored while that executor parsed its arguments again, so an original containing `;`, `|` or `$()` became command structure. A command whose own name, or a word before the placeholder (before or after restoration), names a shell or inline-script interpreter (`sh`, `python`, `node`, `ruby`, `perl`, `php`, `script`, `ssh`, `watch`, `env`, `deno`, …) is now refused whatever option spelling would carry the value, so `script <placeholder>`, `python app.py <placeholder>`, `node x.js <placeholder>`, a container named `node`, `env FOO=1 <placeholder>` and `grep bash <placeholder> f` also refuse now; ADR-0009 records the boundary and the residue (#198).
+
+## 0.5.17 — 2026-12-09
+
+### Fixed
+
+- OpenCode transparent mode no longer stops a session when a replayed Responses reasoning item carries `encrypted_content: null`. The outbound validator accepted only an absent field or a string, while OpenCode copies a provider's missing encrypted reasoning into that field as `null`; the item's `summary` and `content` already allowed `null`. Reasoning text in `summary` / `content` is still masked, and a non-string, non-null `encrypted_content` is still refused (#195).
+
+## 0.5.16 — 2026-12-06
+
+### Fixed
+
+- `tw-business-no` no longer matches an 8-digit segment inside a UUID-shaped identifier. A host-generated tool-call id such as `call-53626577-c305-4f39-8604-b2d93b4094dc` is a structural identifier that cannot be masked, so a checksum-valid segment refused the whole request; the rule now reuses `credit-card`'s UUID containment check (#49). Standalone business numbers still match, and the same-value body residual still fails closed (#194).
+
+## 0.5.15 — 2026-12-06
+
+### Fixed
+
+- OpenCode transparent mode no longer refuses Anthropic `thinking` / `redacted_thinking` history blocks. The guard now passes `anthropicThinking: "mask"` (the same path the Claude Code proxy and pi adapters use): thinking text is masked like other text and `signature` / `redacted_thinking` `data` cross verbatim. Before this, a Claude-style model that replays signed thinking history stopped the conversation with `anthropic-content-block-type`. Note the `signature` is verified over the original thinking text, so if masking changes a signed block's text the provider can reject the request.
+
+## 0.5.14 — 2026-12-05
 
 ### Added
 
+- `Rule.validate` receives the owned token spans for the scanned representation, so a context rule can ask whether a position is a placeholder without knowing its format.
+
+### Fixed
+
+- A finding that exists only because masking changed the surrounding text (a substitution artifact) no longer refuses the request with `residual_sensitive_content`. The model-boundary rescan masks it instead, including every other occurrence of the value it discovered, in at most three bounded rounds; a real original value that survives outside a token, a crossing preserved marker, or an exhausted bound still fails closed (#189).
+- The issued-placeholder grammar now lives in one module. `classifyTransportSpan` takes the session's owned token spans instead of parsing the token shape, which removes #188's local copy and the per-rule grammar duplicates.
+
+## 0.5.13 — 2026-12-05
+
+### Fixed
+
+- A decoded finding covered by a direct finding keeps its severity in CLI and web scans: a HIGH decoded rule no longer falls back to `WARN`, and an already-reported finding is not duplicated when rule order changes.
+
+## 0.5.12 — 2026-12-05
+
+### Fixed
+
+- A whole-source URL decode turns `+` into a space and can report a second email from a plus-containing address (for example a GitHub noreply address) whose source span is inside a direct finding that the full-string scan masks. The input scan treats that decoded finding as covered, so the request is masked instead of refused with `encoded_content`; a segment-local match that the full-string scan cannot mask still fails closed.
+
+## 0.5.11 — 2026-12-05
+
+### Added
+
+- `leakshield --version` (and `-v`) prints the installed package version and exits.
+
+### Fixed
+
+- Masking the first character of an scp-style Git remote path (for example an NDA term in `git@host:term/repo.git`) no longer refuses the request with `residual_sensitive_content`. The masked path starts with an issued placeholder, which the transport classifier now recognises as a path start, so `user@host` keeps being treated as a Git remote instead of a newly reported email.
+
+## 0.5.10 — 2026-12-04
+
+### Added
+
+- `leakshield --doctor` reports the effective encoding depth for OpenCode, pi and Claude Code (each host forces at least one layer; the Claude Code check names the proxy's default config because a `--config` override is not visible to doctor) and warns, with a rename fix, when the guard config still sets the deprecated `settings.encoding_detection` key.
+- `settings.encoding_depth: 2` decodes one more layer after a first decode, so a JWT or key behind Base64-of-Base64, percent-then-Base64, hex-then-Base64 or plus-only form encoding is detected and attributed to the outer run. Nested decoding still runs when the first layer already has findings: a whole-source URL result only masks its own findings' spans, so a nested value elsewhere in the same decoded text must get its own run. Inner payloads are inspected with the same zero-width/homoglyph normalization as the first layer, with spans mapped back to the decoded text, and both readings of "+" (form space and literal) are decoded when a percent run is also present. Nested decodes share the existing decode budget (exceeding it fails closed), a nested scan that hits `max_chars` is treated as truncated, and a nested finding in a hidden zero-width/homoglyph occurrence fails closed instead of being missed. Depth 2 is opt-in; the OpenCode plugin, pi and Claude Code still use at least 1.
+
+### Changed
+
+- Encoding detection is configured by `settings.encoding_depth` (`0` off, `1` decode one layer). `settings.encoding_detection` is still read as a deprecated alias (`true` → `1`, `false` → `0`) and is dropped from the resolved config; conflicting values fail the load. The OpenCode plugin, pi and Claude Code keep forcing at least depth 1.
+
+### Fixed
+
+- A malformed percent escape (for example `%FF`) no longer disables decoding for the rest of its contiguous `%XX` run. The decoder now keeps only the invalid escape literal and still decodes every valid UTF-8 sequence around it, so a bad byte cannot hide a percent-encoded secret in the same run.
+
+- A direct finding that contains the decoded span no longer turns a request into `encoded_content` when URL decoding shifts the finding boundary (for example a `+` terminating a URL match) and the direct finding would mask that same raw range.
+
+## 0.5.9 — 2026-12-03
+
+### Changed
+- Guard config discovery prefers `<project>/.leakshield/guard.config.yaml` and still reads `<project>/config/guard.config.yaml` as a deprecated fallback; the LeakShield package directory is no longer a candidate. Project candidates resolve against the workspace root instead of the process cwd, the home fallback uses `os.homedir()`, and `leakshield --doctor` names the file it loaded and warns when it is the deprecated location. A generic `config/guard.config.yaml` from an unrelated project could parse as a guard config (unknown keys are stripped) and silently replace the user's keywords, domains and env files with the defaults.
+
+### Fixed
+
+- `tw-business-no` and `phone-tw` only match a standalone digit run: a value adjacent to an ASCII letter, digit, or `_` is ignored. Digit runs embedded between alphanumerics in host-generated message IDs (for example OpenCode's `msg_…` alphanumeric IDs) no longer trip these rules and refuse the whole request as a sensitive structural identifier; a punctuation-delimited or all-digit identifier can still match. In a 135,638-ID corpus, matches fell from 1,169 to 0 for `tw-business-no` and from 121 to 0 for `phone-tw`.
+
+## 0.5.8 — 2026-12-02
+
+### Fixed
+
+- `id-tw` now validates the Taiwan national ID check digit instead of matching the shape alone. A number with a valid shape but a wrong check digit is intentionally left unmasked; real IDs with a valid check digit still match. Both READMEs document the narrower coverage.
+- A block-mode refusal caused by an image or attachment now names the policy and the way to allow it at that boundary: `attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow", pi LEAKSHIELD_PI_ATTACHMENTS=allow`. The detail is content-free, and non-attachment refusals keep their existing codes. ([#162](https://github.com/jwcrystal/leakshield/issues/162), [#163](https://github.com/jwcrystal/leakshield/pull/163))
+
+### Added
+
+- pi: `LEAKSHIELD_PI_ATTACHMENTS` selects the attachment policy (`block` by default; `allow` sends image/file parts unscanned), with an Attachments section in the pi docs. An invalid value refuses to load the extension. ([#165](https://github.com/jwcrystal/leakshield/pull/165))
+
+## 0.5.7 — 2026-12-02
+
+### Fixed
+
+- A model request that replays an image or video attachment no longer refuses with "could not be masked safely". A v2 session carries the attachment as a `{type:"media"}` part whose `media` value is a host class with `toJSON`, and the publishability walk rejected any object with a custom JSON projection. The check ran before the attachment policy, so both `attachments: block` and `attachments: allow` failed the whole request — compaction included. Attachment parts are opaque by design: block replaces the part with an omission notice and allow passes it through unscanned, so the walk now treats an attachment part slot as that opaque leaf; a `toJSON`-bearing object anywhere else still refuses. When masking renames an object key and the field must be replaced, the live attachment instances are reinserted so the host's protocol serializer keeps their methods. A content-free `prepare.publish field=<field>` WARN names the refusing field on any structural refusal. ([#160](https://github.com/jwcrystal/leakshield/pull/160))
+
+## 0.5.6 — 2026-12-02
+
+### Fixed
+
+- A model request whose finding crossed an already-issued placeholder no longer refuses with `token_overlap`. The finding is split at the placeholder boundaries: the placeholder stays whole and the surrounding fragments are masked, so compaction and drain replay complete without exposing the non-token parts. The generic secret/password rule also treats a quoted value's glued shell-word continuation, the whitespace characters a shell keeps in the word (NBSP, VT, FF, lone CR), and a `;` inside an unquoted value as part of the same value, so a tail after the closing quote or a semicolon-containing secret is masked rather than left visible. Repeat occurrences are coalesced into disjoint intervals, so a high-multiplicity overlap does not allocate one span per occurrence. A JSON walk retries once when a crossing finding is detected, so a repeat in an earlier string is masked in traversal order too. ([#157](https://github.com/jwcrystal/leakshield/issues/157))
+
+## 0.5.5 — 2026-12-01
+
+### Fixed
+
+- A Responses request refused for an input item type LeakShield does not handle now names that type in the failure, so a drain refusal is attributable from the host log: a standard type appears as `[responses-item-type:item_reference]`, any other string `type` — host-controlled text — only as a short digest and its length, and a non-string `type` only as its category. This is diagnostics only; `item_reference` and the other unhandled item types still refuse, because they point at content this masker cannot see.
+
+## 0.5.4 — 2026-12-01
+
+### Fixed
+
+- A replayed history whose password position of a URL, database URL or ADO connection string is already an issued placeholder no longer refuses the turn with `token_overlap`. `url-userinfo`, `db-connection` and `db-connection-ado` exempt the shape only when the password segment is exactly one issued placeholder; a quoted value, a suffix or any other continuation still refuses. The ADO exemption requires the match to carry a single password field, so an earlier plaintext field cannot pass next to the masked one, and the generic secret rule now treats a trailing `;` as the connection-string delimiter it matched.
+
+## 0.5.3 — 2026-12-01
+
+### Fixed
+
+- The generic secret/password assignment rule no longer treats an issued placeholder as the assigned value. A replayed history with a masked assignment used to match across the token and refuse the turn with `token_overlap`; the placeholder is ignored because the value it replaced is already masked.
+
+## 0.5.2 — 2026-12-01
+
+### Changed
+
+- Request body and per-operation masking limits are configurable in `settings`: `max_body_bytes` (default 8 MiB, 1–32 MiB) and `max_operation_units` (default 16 Mi units, 1–64 Mi units). The previous 4 MiB body cap and 8 Mi-unit operation budget refused long-session drains with `[body-cap]` and `operation_limit`; both defaults are raised, out-of-range values fail the config load, and response reads stay at 4 MiB.
+
+## 0.5.1 — 2026-12-01
+
+### Fixed
+
+- A model request whose body declares `content-encoding: gzip`, `deflate`, `br` or `zstd` is decompressed within the existing byte cap before scanning, then forwarded as plain JSON with the stale coding and length headers removed. OpenCode 2.4.3 gzips request bodies sent to OpenCode endpoints (`opencode`/`opencode-go` on opencode.ai; `OPENCODE_DISABLE_GZIP=1` opts out), which used to be refused with `[body-json]` when a suspended session resumed. A body declaring an unknown or undecodable coding is refused with `[body-encoding]`, and one that inflates past the cap with `[body-cap]`.
+
+## 0.5.0 — 2026-11-25
+
+### Added
+
+- Three identifier rules the built-in set did not cover. `passport-mrz` ships enabled and matches a TD3 machine-readable line only when its four ICAO 9303 check digits validate. `ssn-us` and `tw-business-no` are opt-in (`settings.rule_overrides`), because a hyphenated SSN carries no checksum and, under the 2023 rule, an 8-digit number passes the business-number checksum about one time in five (a date such as `20261007` passes). Numbers starting with 0 are real business numbers, so the rule does not exclude them; a repeated digit and all zeros are rejected. The new finding types `PII_PASSPORT`, `PII_SSN` and `TW_BUSINESS_NO` get their own placeholder labels in redact mode.
+- `config/guard.config.example.yaml` now documents commented label-gated patterns for names, addresses, dates of birth, medical record numbers, SSNs, MAC addresses and passport numbers, all off by default. `custom_rules` stays empty; the patterns and the measurements behind them are in [the evidence record](docs/evidence/2026-11-25-label-gated-pii.md).
+
+### Changed
+
+- Passport MRZ detection is on by default, so an upgrade starts reporting a TD3 line that previously passed through; a prompt carrying one is now blocked or masked depending on the mode. Persistent SGP2 mappings minted with the new categories (`PII_PASSPORT`, `PII_SSN`, `TW_BUSINESS_NO`) cannot be hydrated by an install downgraded below 0.5.0.
+- An explicitly named guard config file that does not exist now fails the load instead of falling back to the built-in defaults, which silently dropped your keywords, domains, custom rules and `env_files`. This covers the OpenCode `configPath` option (every request is refused, with a reason that points to `leakshield --doctor`), pi's `LEAKSHIELD_CONFIG` (the extension fails to load) and the Claude Code proxy's `--config` (the proxy exits 1 before listening). `--doctor` reports `BROKEN` and names the missing path. When no path is given, the config search and the built-in defaults are unchanged. A setup that points at a file you have not created yet is now refused; create the file or remove the setting.
+- The OpenCode plugin ignores `envQueries` in transparent mode, including the default when `mode` is omitted, instead of failing every request closed. The plugin starts normally without the `guard_env_*` tools, logs a warning, and `--doctor` shows an `env-queries` warn check without changing the verdict. This supersedes the 0.4.0 note that `envQueries` is rejected with the default mode. Set `mode` to `block` or `redact` to use envQueries.
+- When the OpenCode plugin cannot start because of invalid options or a guard config that fails to load, the refusal shown for every blocked request now says why and how to fix it, instead of only "LeakShield initialization failed". Option errors name the option and the rule (never the rejected value); a config load failure is described without its details, which can contain file paths or rule descriptions, and points to `leakshield --doctor`.
+- Phone rules (both opt-in) match common separators. `phone-intl` accepts one space or hyphen between digits (`+44 20 7946 0958`, `+1-202-555-0143`), still 7–15 digits in total, and no longer matches a `+` that directly follows a letter, digit, underscore or dot, so build metadata such as `1.2.3+20261125` is not reported. `phone-tw` accepts a space or hyphen after `+886` (`+886 912 345 678`). A number with spaces is masked whole; in transparent mode, restoring it into a shell command is refused, as for any original that contains spaces.
+- The repository no longer tracks `config/guard.config.yaml`, and Git now ignores it so local keywords and domains are not committed by accident. That file set `nda_keywords: []`, which turned NDA keyword detection off when the CLI or Web UI ran from a checkout, or when a host loaded a source build. Those setups now use the built-in defaults (`CONFIDENTIAL`, `INTERNAL ONLY`, `DO NOT SHARE`, `NDA`) unless you create your own config. npm installs are unchanged: the package never included the file. `config/guard.config.example.yaml` is rewritten in English, keeps the four defaults, and no longer enables the placeholder keyword `Project Phoenix`.
+
+## 0.4.0 — 2026-11-24
+
+### Added
+
+- pi package discovery through the `pi.extensions` manifest and `pi-package` keyword. Built local directories can be registered with `pi install <path>`; `pi install npm:leakshield` is available starting with 0.4.0. Doctor recognizes supported user npm/local package registrations, checks the installed entry, and reports `PARTIAL` for unverified load order. Packaged-artifact checks exercise installation, masking/display restoration and removal with real pi 1.6.0 on all three APIs ([#121](https://github.com/jwcrystal/leakshield/pull/121))
 - Doctor distinguishes OpenCode's configuration status and wire protection setting from host-wide capability coverage, and lists both reasons when both cause `PARTIAL`. Every host section now prints the complete declared residuals, credential handling and mapping-persistence policy. These describe configuration and declared coverage, not live-session proof or the selected model's coverage. Verdicts and exit codes retain their existing rules. ([#114](https://github.com/jwcrystal/leakshield/pull/114))
 - pi adapter: an in-process extension wraps pi 1.6's `globalThis.fetch`, so Chat Completions, Anthropic Messages and Responses requests are masked before they leave the process and assistant text is restored in the reply. It restores read/write/edit/bash/powershell arguments at the local tool boundary, refuses placeholders for unknown and MCP tools, refuses provider routes and wire APIs it cannot see (Codex WebSocket, Bedrock, Google auth) and cancels manual compaction and branch summarization when the model cannot be guarded, and keeps pi sessions in the user's session directory, and can keep the encrypted mapping store across processes when `LEAKSHIELD_PI_PERSIST` is enabled. Install it in pi `settings.extensions` (first entry recommended so an earlier extension cannot hold the raw fetch), or with `-e`; `leakshield --doctor` gained pi checks for the build, the guard config, registration order and the selected model's wire API. Verified on pi 1.6.0 with a real process, all three wire formats and a scripted tool sequence including `--continue`. A failing pi check only changes the aggregate doctor exit code when OpenCode is absent. `--doctor` also accepts `opencode`, `claude-code` or `pi` to check one host with its own exit code. See [docs/pi.md](docs/pi.md) and the [verification record](docs/evidence/2026-11-23-pi-extension.md). ([#98](https://github.com/jwcrystal/leakshield/issues/98))
 - Claude Code support through a local proxy: `leakshield --claude-code-proxy` listens on `127.0.0.1:8787`, and Claude Code reaches it through `ANTHROPIC_BASE_URL`. It masks Anthropic Messages and `count_tokens` requests and restores placeholders in assistant text, JSON and SSE. A request it cannot mask is answered with a 400 and not forwarded. Placeholders in tool calls are not restored yet, and traffic that bypasses the base URL (WebFetch's domain check, telemetry, Bedrock/Vertex) is not covered; see [docs/claude-code.md](docs/claude-code.md). ([#86](https://github.com/jwcrystal/leakshield/issues/86))
@@ -13,11 +174,15 @@ All notable changes are listed here.
 - The Anthropic masker can accept `thinking` and `redacted_thinking` history blocks, masking the thinking text and passing `signature` and redacted data through unchanged. Only the Claude Code proxy turns this on; the OpenCode plugin still refuses those blocks.
 - Experimental `leakshield/core` subpath export with TypeScript declarations, for hosts other than OpenCode. A host passes a `HostToolPolicy` to `createGuardCore` to have placeholders in tool calls restored; without one, a tool call that carries a placeholder is refused. Not a separate package, and the API may change. The default `leakshield` entry is unchanged. ([#94](https://github.com/jwcrystal/leakshield/pull/94), [#95](https://github.com/jwcrystal/leakshield/pull/95))
 
+### Changed
+- pi adapter: a `codemode` script is a Code Mode call, not an unknown tool. Its source keeps placeholders literal and they are restored at each `tools.<name>()` call, which pi re-fires through `tool_call`; an unknown inner tool is still refused and the script receives that error. MCP servers default to `codemode` exposure, so this was their default path. See [ADR 0007](docs/adr/0007-pi-codemode-restore-at-inner-calls.md) and the [codemode check](scripts/e2e/run-pi-codemode.mjs). ([#123](https://github.com/jwcrystal/leakshield/issues/123), [#125](https://github.com/jwcrystal/leakshield/pull/125))
+
 ### Fixed
 
 - The Claude Code proxy no longer blocks the `tool_reference` that Claude Code's ToolSearch returns when it loads a deferred tool. The block was refused, so after three blocked attempts Claude Code turned tool search off for the rest of the session and sent every tool definition with each request. A `tool_reference` is accepted only as a bare tool name; a finding in that name still blocks the request. ([#102](https://github.com/jwcrystal/leakshield/issues/102))
 - Rebuilt model requests let fetch calculate their content length instead of setting the header explicitly. This fixes `invalid content-length header` with Node 22's native fetch and a host-installed Undici 8 dispatcher, reproduced in pi SDK embedding. The shared fix covers all three supported wire APIs. See [#118](https://github.com/jwcrystal/leakshield/issues/118).
 - Transparent mode no longer forwards original request bytes that parse to something other than what was scanned. A Chat Completions, Anthropic Messages or Responses body with a duplicate key (only the last occurrence survives `JSON.parse`) or invalid UTF-8 was forwarded byte-for-byte when masking changed nothing, so a secret in an earlier occurrence reached the provider unscanned. Any body that is not already its canonical `JSON.stringify` serialization is now forwarded as that serialization, even when nothing was masked: whitespace and `\u` escapes are normalized, and numbers are re-emitted as parsed (`1.0` becomes `1`, integers beyond 2^53 lose precision, which also closes the gap where such digits were scanned rounded but forwarded exact). A body that already is canonical keeps its original request. ([#93](https://github.com/jwcrystal/leakshield/pull/93))
+- The Web UI logo still carried the old `SG` wordmark; it now reads `LS`. ([#90](https://github.com/jwcrystal/leakshield/pull/90))
 
 ## 0.3.1 — 2026-11-21
 

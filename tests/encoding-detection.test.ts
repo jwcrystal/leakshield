@@ -10,12 +10,12 @@ const defaultConfig: GuardConfig = {
     max_chars: 200000,
     show_line_numbers: true,
     preview_length: 60,
-    encoding_detection: false, // 預設關閉
+    encoding_depth: 0, // 預設關閉
   },
 };
 
 describe("編碼檢測功能", () => {
-  describe("encoding_detection=false (預設)", () => {
+  describe("encoding_depth=0 (預設)", () => {
     it("不應檢測 Base64 編碼的 API Key", () => {
       const config = { ...defaultConfig };
       const base64Key = Buffer.from("sk-proj-abc123def456").toString("base64");
@@ -24,12 +24,12 @@ describe("編碼檢測功能", () => {
     });
   });
 
-  describe("encoding_detection=true", () => {
+  describe("encoding_depth=1", () => {
     const configWithEncoding: GuardConfig = {
       ...defaultConfig,
       settings: {
         ...defaultConfig.settings,
-        encoding_detection: true,
+        encoding_depth: 1,
       },
     };
 
@@ -64,7 +64,7 @@ describe("編碼檢測功能", () => {
         ...baseConfig,
         settings: {
           ...baseConfig.settings,
-          encoding_detection: true,
+          encoding_depth: 1,
         },
       };
 
@@ -79,7 +79,7 @@ describe("編碼檢測功能", () => {
       ...defaultConfig,
       settings: {
         ...defaultConfig.settings,
-        encoding_detection: true,
+        encoding_depth: 1,
       },
     };
 

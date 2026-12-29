@@ -16,7 +16,7 @@ const baseConfig: GuardConfig = {
     max_chars: 200000,
     show_line_numbers: true,
     preview_length: 60,
-    encoding_detection: true,
+    encoding_depth: 1,
   },
 };
 
@@ -140,6 +140,30 @@ describe("openai responses http.request wire mask", () => {
     expect(body.input[0].encrypted_content).toBe(ENCRYPTED);
     expect(body.input[0].id).toBe("rs_1");
 
+    // OpenCode replays `encrypted_content: null` when the provider returned
+    // no encrypted reasoning; the summary still carries plaintext to mask.
+    const nullEncrypted = {
+      sessionID: "s",
+      kind: "primary",
+      request: responsesRequest({
+        model: "gpt-response",
+        input: [
+          {
+            type: "reasoning",
+            id: "rs_null",
+            summary: [{ type: "summary_text", text: `thought about ${EMAIL}` }],
+            encrypted_content: null,
+          },
+        ],
+      }),
+    };
+    await hook("session:http.request")(nullEncrypted);
+    const nullBody = JSON.parse(await (nullEncrypted.request as Request).clone().text());
+    expect(nullBody.input[0].encrypted_content).toBeNull();
+    expect(nullBody.input[0].summary[0].text).toMatch(TOKEN_RE);
+    expect(nullBody.input[0].summary[0].text).not.toContain(EMAIL);
+    expect(nullBody.input[0].id).toBe("rs_null");
+
     const malformed = {
       sessionID: "s",
       kind: "primary",
@@ -148,6 +172,15 @@ describe("openai responses http.request wire mask", () => {
         input: [{ type: "reasoning", id: "rs_2", summary: "not-an-array" }],
       }),
     };
+    const nonStringEncrypted = {
+      sessionID: "s",
+      kind: "primary",
+      request: responsesRequest({
+        model: "gpt-response",
+        input: [{ type: "reasoning", id: "rs_4", encrypted_content: 42 }],
+      }),
+    };
+    await expect(hook("session:http.request")(nonStringEncrypted)).rejects.toThrow("[responses-reasoning-shape]");
     await expect(hook("session:http.request")(malformed)).rejects.toThrow("[responses-reasoning-shape]");
 
     const reference = {
@@ -158,7 +191,9 @@ describe("openai responses http.request wire mask", () => {
         input: [{ type: "item_reference", id: "rs_3" }],
       }),
     };
-    await expect(hook("session:http.request")(reference)).rejects.toThrow("[responses-item-type]");
+    await expect(hook("session:http.request")(reference)).rejects.toThrow(
+      "[responses-item-type:item_reference]",
+    );
 
     const mixed = {
       sessionID: "s",
@@ -169,6 +204,44 @@ describe("openai responses http.request wire mask", () => {
       }),
     };
     await expect(hook("session:http.request")(mixed)).rejects.toThrow("[responses-mixed-dialect]");
+  });
+
+  it("names a refused input item type without logging host text", async () => {
+    const { hook } = await arm();
+    const refused = async (type: unknown): Promise<Error> => {
+      const event = {
+        sessionID: "s",
+        kind: "primary",
+        request: responsesRequest({
+          model: "gpt-response",
+          input: [{ type, id: "x_1" }],
+        }),
+      };
+      return (await hook("session:http.request")(event).catch((e: unknown) => e)) as Error;
+    };
+
+    const BASE =
+      "LeakShield blocked the request because its body is unsupported or could not be identified.";
+    const unknownType = "sk-live-host-payload";
+    const unknown = await refused(unknownType);
+    // The whole message is pinned: a leaked prefix cannot hide before the label.
+    const prefix = `${BASE} [responses-item-type:unknown-`;
+    expect(unknown.message.startsWith(prefix)).toBe(true);
+    expect(unknown.message.slice(prefix.length)).toMatch(/^[0-9a-f]{8}-len20\]$/);
+    expect(unknown.message).not.toContain(unknownType);
+    // The digest is stable per type, so a recurrence stays attributable.
+    expect((await refused(unknownType)).message).toBe(unknown.message);
+
+    expect((await refused(undefined)).message).toBe(
+      `${BASE} [responses-item-type:non-string-undefined]`,
+    );
+    expect((await refused(null)).message).toBe(`${BASE} [responses-item-type:non-string-null]`);
+    expect((await refused(42)).message).toBe(`${BASE} [responses-item-type:non-string-number]`);
+    expect((await refused(true)).message).toBe(`${BASE} [responses-item-type:non-string-boolean]`);
+    const SENTINEL = "SENTINEL-do-not-log-7f3a";
+    const objectType = await refused({ note: SENTINEL });
+    expect(objectType.message).toBe(`${BASE} [responses-item-type:non-string-object]`);
+    expect(objectType.message).not.toContain(SENTINEL);
   });
 
   it("passes compaction checkpoints verbatim and keeps configuration updates", async () => {
@@ -253,6 +326,44 @@ describe("openai responses http.request wire mask", () => {
       request: responsesRequest({ model: "gpt-response", input: [{ type: "custom_tool_call_output", call_id: "call_s", output: 3 }] }),
     };
     await expect(hook("session:http.request")(badOutput)).rejects.toThrow("[responses-function-output]");
+  });
+
+  it("ignores numeric protocol metadata but refuses sensitive numeric function_call arguments", async () => {
+    const config: GuardConfig = {
+      ...baseConfig,
+      custom_rules: [{ description: "pin code", pattern: "12345678", severity: "HIGH" }],
+    };
+    const { hook } = await arm(config);
+
+    const metadataEvent = {
+      sessionID: "s",
+      kind: "primary",
+      request: responsesRequest({
+        model: "gpt-response",
+        metadata: { pin: 12345678, created: 1797217677442 },
+        input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "safe" }] }],
+      }),
+    };
+    await expect(hook("session:http.request")(metadataEvent)).resolves.toBeUndefined();
+    const body = JSON.parse(await (metadataEvent.request as Request).clone().text());
+    expect(body.metadata).toEqual({ pin: 12345678, created: 1797217677442 });
+
+    const refused = {
+      sessionID: "s",
+      kind: "primary",
+      request: responsesRequest({
+        model: "gpt-response",
+        input: [
+          {
+            type: "function_call",
+            call_id: "call_1",
+            name: "write",
+            arguments: JSON.stringify({ pin: 12345678 }),
+          },
+        ],
+      }),
+    };
+    await expect(hook("session:http.request")(refused)).rejects.toThrow("[number-sensitive]");
   });
 });
 
@@ -680,10 +791,84 @@ describe("responses attachments allow: wire image format", () => {
     expect(JSON.stringify(parts[1])).toContain("aGVsbG8=");
   });
 
+  // #164: opacity follows the positions the validator accepts, so a tool
+  // argument shaped like an input_image part is still ordinary data.
+  it("allow masks a function-call argument shaped like an input_image part", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const email = ["analyst", "@", "example.com"].join("");
+    const body = {
+      model: "gpt-test",
+      input: [
+        { type: "message", role: "user", content: [{ type: "input_text", text: "do it" }] },
+        {
+          type: "function_call",
+          call_id: "call-1",
+          name: "write",
+          arguments: JSON.stringify({ type: "input_image", note: `contact ${email}` }),
+        },
+      ],
+    };
+
+    const event = { sessionID: "session-1", kind: "primary", request: responsesRequest(body) };
+    await hook("session:http.request")(event);
+    const wireBody = JSON.parse(await event.request.clone().text());
+    const item = wireBody.input[1] as { arguments: string };
+    expect(item.arguments).not.toContain(email);
+    expect(JSON.parse(item.arguments)).toEqual({
+      type: "input_image",
+      note: expect.stringMatching(TOKEN_RE),
+    });
+  });
+
+  // A `content` field the validator never reads on this item type is not a
+  // part array; it must be masked like any other extra data.
+  it("allow masks attachment-shaped content spliced onto a function_call item", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const email = ["analyst", "@", "example.com"].join("");
+    const body = {
+      model: "gpt-test",
+      input: [
+        {
+          type: "function_call",
+          call_id: "call-1",
+          name: "write",
+          arguments: "{}",
+          content: [{ type: "input_image", note: `contact ${email}` }],
+        },
+      ],
+    };
+
+    const event = { sessionID: "session-1", kind: "primary", request: responsesRequest(body) };
+    await hook("session:http.request")(event);
+    const wireBody = JSON.stringify(JSON.parse(await event.request.clone().text()));
+    expect(wireBody).not.toContain(email);
+    expect(wireBody).toMatch(TOKEN_RE);
+  });
+
   it("block still refuses input_image parts", async () => {
     const { hook } = await arm(baseConfig, "block");
     const event = { sessionID: "session-1", kind: "primary", request: responsesRequest(imageBody) };
-    await expect(hook("session:http.request")(event)).rejects.toThrow();
+    await expect(hook("session:http.request")(event)).rejects.toThrow(
+      /responses-content-part:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow", pi LEAKSHIELD_PI_ATTACHMENTS=allow/,
+    );
+  });
+
+  it("block refuses an input_image inside a tool output with the same hint", async () => {
+    const { hook } = await arm(baseConfig, "block");
+    const body = {
+      model: "gpt-test",
+      input: [
+        {
+          type: "function_call_output",
+          call_id: "call-1",
+          output: [{ type: "input_image", image_url: "data:image/png;base64,aGVsbG8=" }],
+        },
+      ],
+    };
+    const event = { sessionID: "session-1", kind: "primary", request: responsesRequest(body) };
+    await expect(hook("session:http.request")(event)).rejects.toThrow(
+      /responses-content-part:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow", pi LEAKSHIELD_PI_ATTACHMENTS=allow/,
+    );
   });
 
   it.each(["input_image", "input_file"])(

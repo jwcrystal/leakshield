@@ -5,7 +5,7 @@ import type { GuardConfig } from "../src/types.js";
 const EMAIL = "alice.canary@example-test.invalid";
 const config: GuardConfig = {
   nda_keywords: [], private_domains: [], custom_rules: [],
-  settings: { max_chars: 200000, show_line_numbers: true, preview_length: 60, encoding_detection: true },
+  settings: { max_chars: 200000, show_line_numbers: true, preview_length: 60, encoding_depth: 1 },
 };
 const guards: ReturnType<typeof createTransparentSessionGuard>[] = [];
 afterEach(async () => {

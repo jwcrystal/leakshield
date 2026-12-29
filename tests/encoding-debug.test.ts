@@ -10,7 +10,7 @@ const defaultConfig: GuardConfig = {
     max_chars: 200000,
     show_line_numbers: true,
     preview_length: 60,
-    encoding_detection: true, // 啟用編碼檢測
+    encoding_depth: 1, // 啟用編碼檢測
   },
 };
 

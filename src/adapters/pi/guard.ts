@@ -49,6 +49,8 @@ export interface PiGuardOptions {
   config: GuardConfig;
   /** Encrypted mapping store; omitted means process-lifetime mappings. */
   persistence?: GuardPersistenceOptions;
+  /** Attachment policy; omitted means block. */
+  attachments?: "block" | "allow";
   fetchImpl?: typeof fetch;
   createCore?: typeof createGuardCore;
 }
@@ -91,7 +93,7 @@ export function createPiGuard(options: PiGuardOptions): PiGuard {
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const core = (options.createCore ?? createGuardCore)(
     options.config,
-    "block",
+    options.attachments ?? "block",
     true,
     options.persistence,
     { anthropicThinking: "mask" },

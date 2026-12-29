@@ -1,5 +1,7 @@
 # Claude Code 2.1.330：工具輸入格式與 PreToolUse hook 行為（issue #91）
 
+> 後續：權限、失敗行為、子 agent 與 MCP 的重測見 [2.1.358 紀錄](2026-12-29-claude-code-pretooluse-2.1.358.md)。
+
 日期：2026-11-22 · Claude Code 2.1.330 · leakshield `main` `047e5aa`。這份是 #91 範圍第 1 項：把 Claude Code 工具的輸入格式固定到一個版本，並實測 `PreToolUse` hook 的實際行為，作為 ADR 0001–0004 複查與 hook 設計的依據。**這裡只記錄觀察，不做設計決定。**
 
 ## 方法

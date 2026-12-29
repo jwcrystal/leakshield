@@ -18,15 +18,20 @@
  *   content-free WARN; sensitive content still refuses (unmaskable
  *   position).
  * - Transport metadata is inspected: decoded non-auth headers and query
- *   parameters, and numeric body values, must not scan as sensitive;
- *   legitimate authentication headers are preserved.
+ *   parameters, and numeric content values (never protocol metadata), must
+ *   not scan as sensitive; legitimate authentication headers are preserved.
+ * - A declared request body coding (gzip, deflate, br, zstd) is decoded before
+ *   scanning, under the same byte cap; an unknown or undecodable coding
+ *   refuses rather than being scanned as text. A decoded request is forwarded
+ *   as plain JSON without the stale coding and length headers.
  * - The whole body is validated BEFORE any token is issued, then protected in
  *   ONE atomic transaction, so a rejected request commits no mapping or
  *   session capacity.
  * - Protocol metadata (model ids, tools, usage, numeric fields, envelopes) is
  *   never rewritten: structural identifiers (message ids, roles, part types,
  *   tool names and schema keys/enum constraints) are preserved and a
- *   sensitive one refuses the request rather than being silently renamed.
+ *   sensitive one refuses the request rather than being silently renamed;
+ *   numeric metadata is not scanned as content.
  * - Response restore touches assistant display text only: owned tokens are
  *   restored and unknown/malformed marker strings remain literal there. A
  *   placeholder in an unplaceable response field is degradation — kept
@@ -38,6 +43,7 @@
  *   Non-stream restoration failures are recovered by the session hook.
  */
 
+import { createHash } from "node:crypto";
 import {
   containsTokenPrefix,
   PSEUDONYM_TOKEN_PREFIXES,
@@ -46,12 +52,15 @@ import {
 } from "../decision/pseudonymization.js";
 import { walkSchemaStrings } from "../decision/schema-strings.js";
 import { createRecoveringSseStream } from "./sse-recovery.js";
+import { walkContentNumbers } from "./numeric-content.js";
 
 /** The masking/detection subset of the pseudonymization core this module needs. */
 export interface TransportMaskingService {
   protectJsonForModel(sessionID: string, value: unknown): PseudonymJsonResult;
   restoreText(sessionID: string, text: string): PseudonymTextResult;
   restoreTextForDisplay(sessionID: string, text: string): PseudonymTextResult;
+  /** Request body and WS frame byte cap. Response reads keep the fixed cap. */
+  readonly maxBodyBytes: number;
   /** Non-committing sensitivity detection: no mapping, no mutation. */
   detectSensitive(text: string): boolean;
   /**
@@ -122,8 +131,8 @@ const STREAM_BUFFER_LIMIT =
  * and user-facing errors. Existing substring assertions keep passing: the
  * base sentence is unchanged and the code is appended in brackets.
  */
-function refusal(code: string): string {
-  return `${UNSUPPORTED_REQUEST_BODY} [${code}]`;
+function refusal(code: string, detail?: string): string {
+  return `${UNSUPPORTED_REQUEST_BODY} [${detail === undefined ? code : `${code}:${detail}`}]`;
 }
 
 
@@ -132,7 +141,7 @@ function refusal(code: string): string {
  * bound, and a code-unit cap would allow up to ~4× the stated bytes for
  * multi-byte text. Each cap is charged BEFORE the value is accumulated.
  */
-const MAX_BODY_BYTES = 4 * 1024 * 1024;
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 // SSE framing and original-event retention caps live in the shared recovery
 // stream; protocol adapters only own their bounded text/channel state.
 /** A single choice's held-back content channel. */
@@ -259,18 +268,103 @@ async function readCappedText(
   return out + tail;
 }
 
-/** Visits every numeric value in a strict-JSON tree. */
-function walkNumbers(value: unknown, visit: (value: number) => void): void {
-  if (typeof value === "number") {
-    visit(value);
-    return;
+/** Request-body codings this module can decode before scanning. A request
+ * declaring anything else is refused: compressed bytes are not scannable as
+ * text, and guessing their meaning would hide content from the scanner. */
+const REQUEST_BODY_ENCODINGS = new Set(["gzip", "deflate", "br", "zstd"]);
+
+/** zlib method per coding. zstd exists only on hosts built with it; a missing
+ * decoder refuses instead of forwarding an uninspected body. */
+const REQUEST_BODY_DECODERS: Record<string, string> = {
+  gzip: "gunzip",
+  deflate: "inflate",
+  br: "brotliDecompress",
+  zstd: "zstdDecompress",
+};
+
+type Decompress = (
+  data: Uint8Array,
+  options: { maxOutputLength: number },
+  callback: (error: Error | null, result: Buffer) => void,
+) => void;
+
+/** Reads the raw bytes of a cloned body, capped before accumulation. */
+async function readCappedBytes(
+  source: { clone(): { body: ReadableStream<Uint8Array> | null } },
+  limit: number,
+  failure: string,
+): Promise<Uint8Array> {
+  const clone = source.clone();
+  if (clone.body === null) return new Uint8Array(0);
+  const reader = clone.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    let step: ReadableStreamReadResult<Uint8Array>;
+    try {
+      step = await reader.read();
+    } catch {
+      throw new Error(failure);
+    }
+    if (step.done) break;
+    size += step.value.byteLength;
+    if (size > limit) {
+      void reader.cancel().catch(() => {});
+      throw new Error(failure);
+    }
+    chunks.push(step.value);
   }
-  if (value === null || typeof value !== "object") return;
-  if (Array.isArray(value)) {
-    for (const item of value) walkNumbers(item, visit);
-    return;
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
   }
-  for (const item of Object.values(value as Record<string, unknown>)) walkNumbers(item, visit);
+  return out;
+}
+
+/** Decodes a declared request coding under the scanner's byte cap. zlib
+ * enforces the cap while inflating, so a small body cannot expand past it. */
+async function decodeRequestBody(bytes: Uint8Array, encoding: string, limit: number): Promise<string> {
+  const zlib = (await import("node:zlib")) as unknown as Record<string, unknown>;
+  const decompress = zlib[REQUEST_BODY_DECODERS[encoding]] as Decompress | undefined;
+  if (typeof decompress !== "function") throw new Error(refusal("body-encoding"));
+  const decoded = await new Promise<Buffer>((resolve, reject) => {
+    decompress(bytes, { maxOutputLength: limit }, (error, result) => {
+      if (error) reject(error);
+      else resolve(result);
+    });
+  }).catch((error: unknown) => {
+    const code = (error as { code?: string } | null)?.code;
+    throw new Error(refusal(code === "ERR_BUFFER_TOO_LARGE" ? "body-cap" : "body-encoding"));
+  });
+  return new TextDecoder().decode(decoded);
+}
+
+/** Reads a request body as text, decoding a declared content-coding. `decoded`
+ * tells the caller the original compressed Request cannot be the forwarded
+ * one, even when the scanned serialization equals the text. */
+async function readRequestBody(request: Request, limit: number): Promise<{ text: string; decoded: boolean }> {
+  const encoding = (request.headers.get("content-encoding") ?? "").trim().toLowerCase();
+  if (encoding === "" || encoding === "identity") {
+    return { text: await readCappedText(request, limit, refusal("body-cap")), decoded: false };
+  }
+  if (!REQUEST_BODY_ENCODINGS.has(encoding)) throw new Error(refusal("body-encoding"));
+  const bytes = await readCappedBytes(request, limit, refusal("body-cap"));
+  if (bytes.byteLength === 0) return { text: "", decoded: true };
+  return { text: await decodeRequestBody(bytes, encoding, limit), decoded: true };
+}
+
+/** True when any number at a content position scans as sensitive. */
+function hasSensitiveContentNumber(
+  value: unknown,
+  detectSensitive: (text: string) => boolean,
+): boolean {
+  let unsafe = false;
+  walkContentNumbers(value, (number) => {
+    if (detectSensitive(String(number))) unsafe = true;
+  });
+  return unsafe;
 }
 
 type PathSegment = string | number;
@@ -339,8 +433,16 @@ function strayTokenIn(value: unknown, path: readonly PathSegment[] = []): boolea
 
 // ─── Transport metadata inspection ──────────────────────────────────────────
 
+/** Query names and values as sent, without percent- or form-decoding. */
+function rawQueryPairs(url: URL): [string, string][] {
+  return url.search.slice(1).split("&").filter((pair) => pair !== "").map((pair) => {
+    const separator = pair.indexOf("=");
+    return separator < 0 ? [pair, ""] : [pair.slice(0, separator), pair.slice(separator + 1)];
+  });
+}
+
 /**
- * Inspects decoded transport metadata. P1 (2026-10-06b): a placeholder in a
+ * Inspects raw and decoded transport metadata. P1 (2026-10-06b): a placeholder in a
  * header or query parameter is no longer refused per se — it is judged
  * session-aware (registered-marker interiors exempt, unregistered payloads
  * scanned); clean markers are preserved verbatim with a content-free WARN.
@@ -354,7 +456,26 @@ function inspectTransportMetadata(
   request: Request,
 ): void {
   const url = new URL(request.url);
-  for (const [name, value] of url.searchParams) {
+  let decodedPathname: string;
+  try {
+    decodedPathname = decodeURIComponent(url.pathname);
+  } catch {
+    throw new Error(refusal("metadata-path-encoding"));
+  }
+  // Keep both spellings: a configured exact value may itself contain escapes.
+  for (const pathname of new Set([url.pathname, decodedPathname])) {
+    if (containsTokenPrefix(pathname)) {
+      if (!service.isTransportIdentifierSafe(sessionID, pathname)) {
+        throw new Error(refusal("metadata-path-token"));
+      }
+      warnDegradation("request path preserved with a literal placeholder");
+    } else if (service.transportDetectSensitive(pathname)) {
+      throw new Error(refusal("metadata-path-sensitive"));
+    }
+  }
+  // searchParams yields decoded text only; the raw pairs keep the escapes.
+  const queryPairs = [...url.searchParams, ...rawQueryPairs(url)];
+  for (const [name, value] of queryPairs) {
     if (containsTokenPrefix(name) || containsTokenPrefix(value)) {
       if (
         !service.isStructuralIdentifierSafe(sessionID, name) ||
@@ -370,6 +491,11 @@ function inspectTransportMetadata(
     }
   }
   for (const [name, value] of request.headers) {
+    const authentication = AUTH_HEADER_NAMES.has(name.toLowerCase());
+    // A literal placeholder in the value cannot exempt the header name.
+    if (!authentication && service.detectSensitive(name)) {
+      throw new Error(refusal("metadata-header-sensitive"));
+    }
     if (containsTokenPrefix(value)) {
       if (!service.isTransportIdentifierSafe(sessionID, value)) {
         throw new Error(refusal("metadata-header-token"));
@@ -377,8 +503,8 @@ function inspectTransportMetadata(
       warnDegradation("transport metadata preserved with a literal placeholder");
       continue;
     }
-    if (AUTH_HEADER_NAMES.has(name.toLowerCase())) continue;
-    if (service.detectSensitive(name) || service.transportDetectSensitive(value)) {
+    if (authentication) continue;
+    if (service.transportDetectSensitive(value)) {
       throw new Error(refusal("metadata-header-sensitive"));
     }
   }
@@ -404,25 +530,105 @@ const ATTACHMENT_PART_TYPES = new Set([
   "input_file",
 ]);
 
+/** A block-mode refusal names the policy and both ways to allow attachments. */
+const ATTACHMENT_BLOCK_REFUSAL =
+  'attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow", pi LEAKSHIELD_PI_ATTACHMENTS=allow';
+
+function attachmentRefusal(code: string, part: unknown): string {
+  return isAttachmentRecord(part) ? refusal(code, ATTACHMENT_BLOCK_REFUSAL) : refusal(code);
+}
+
 function isAttachmentRecord(item: unknown): item is Record<string, unknown> {
   return isRecord(item) && typeof item.type === "string" && ATTACHMENT_PART_TYPES.has(item.type);
 }
 
 /**
- * In "allow" mode, temporarily substitutes every media/file record with a
- * unique sentinel string around the masking transaction, then restores the
- * originals into the protected result: binary payloads are neither scanned
- * nor altered, and the structural checks outside this wrapper see identical
- * attachment records before and after. Shared by the wire remaskers and the
- * session-layer request guard so "allow means unscanned" holds at both
- * boundaries.
+ * Attachment part records at the positions a dialect's validator accepts as
+ * opaque leaves. Opacity is a property of the position, not of a record's
+ * shape: a record that merely carries `type: "image"` (a tool argument, say)
+ * is ordinary data and must be scanned (issue #164).
+ */
+function attachmentPartsIn(parts: unknown): Array<Record<string, unknown>> {
+  if (!Array.isArray(parts)) return [];
+  const out: Array<Record<string, unknown>> = [];
+  for (const part of parts) if (isAttachmentRecord(part)) out.push(part);
+  return out;
+}
+
+/** Chat Completions: message content parts. */
+function chatCompletionsAttachmentParts(body: Record<string, unknown>): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  if (!Array.isArray(body.messages)) return out;
+  for (const message of body.messages) {
+    if (isRecord(message)) out.push(...attachmentPartsIn(message.content));
+  }
+  return out;
+}
+
+/** Anthropic Messages: content blocks, plus the parts inside a tool_result. */
+function anthropicAttachmentParts(body: Record<string, unknown>): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  if (!Array.isArray(body.messages)) return out;
+  for (const message of body.messages) {
+    if (!isRecord(message) || !Array.isArray(message.content)) continue;
+    out.push(...attachmentPartsIn(message.content));
+    for (const block of message.content) {
+      if (isRecord(block) && block.type === "tool_result") out.push(...attachmentPartsIn(block.content));
+    }
+  }
+  return out;
+}
+
+/** Roles a type-less Responses input item may carry as a message. */
+const RESPONSES_MESSAGE_ROLES = new Set(["system", "developer", "user", "assistant"]);
+
+/** Responses message items: the only input items whose `content` is a part array. */
+function isResponsesMessageItem(item: Record<string, unknown>): boolean {
+  return (
+    item.type === "message" ||
+    (item.type === undefined &&
+      typeof item.role === "string" &&
+      RESPONSES_MESSAGE_ROLES.has(item.role))
+  );
+}
+
+/** Responses: message content parts, plus a tool output that is a part array. */
+function responsesAttachmentParts(body: Record<string, unknown>): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  if (!Array.isArray(body.input)) return out;
+  for (const item of body.input) {
+    if (!isRecord(item)) continue;
+    // Only the positions the validator reads may be opaque: a `content` field
+    // spliced onto any other item type (a function_call, say) is unmasked data.
+    if (isResponsesMessageItem(item)) out.push(...attachmentPartsIn(item.content));
+    if (item.type === "function_call_output" || item.type === "custom_tool_call_output") {
+      out.push(...attachmentPartsIn(item.output));
+    }
+  }
+  return out;
+}
+
+/**
+ * In "allow" mode, temporarily substitutes the attachment parts the caller
+ * found at validated positions with unique sentinel strings around the masking
+ * transaction, then restores the originals into the protected result: binary
+ * payloads are neither scanned nor altered, and the structural checks outside
+ * this wrapper see identical attachment records before and after. Shared by
+ * the wire remaskers and the session-layer request guard so "allow means
+ * unscanned" holds at both boundaries — and only there. Callers pass the
+ * parsed or JSON-projected body, where a listed record cannot also sit at a
+ * data position; substitution matches the listed objects by identity.
  */
 export function withOpaqueAttachments<T extends Record<string, unknown>>(
   policy: "block" | "allow",
   body: T,
+  attachments: readonly Record<string, unknown>[],
   fn: (input: T) => T,
 ): T {
-  if (policy !== "allow") return fn(body);
+  if (policy !== "allow" || attachments.length === 0) return fn(body);
+  const opaque = new Set<Record<string, unknown>>(attachments);
+  const isOpaque = (item: unknown): item is Record<string, unknown> =>
+    item !== null && typeof item === "object" && opaque.has(item as Record<string, unknown>);
   const originals: Array<Record<string, unknown>> = [];
   let counter = 0;
   const substitute = (value: unknown): void => {
@@ -430,7 +636,7 @@ export function withOpaqueAttachments<T extends Record<string, unknown>>(
     if (Array.isArray(value)) {
       for (let index = 0; index < value.length; index++) {
         const item = value[index];
-        if (isAttachmentRecord(item)) {
+        if (isOpaque(item)) {
           originals.push(item);
           value[index] = `${OPAQUE_ATTACHMENT_SENTINEL}_${counter++}`;
         } else substitute(item);
@@ -440,7 +646,7 @@ export function withOpaqueAttachments<T extends Record<string, unknown>>(
     const record = value as Record<string, unknown>;
     for (const key of Object.keys(record)) {
       const item = record[key];
-      if (isAttachmentRecord(item)) {
+      if (isOpaque(item)) {
         originals.push(item);
         record[key] = `${OPAQUE_ATTACHMENT_SENTINEL}_${counter++}`;
       } else substitute(item);
@@ -473,6 +679,16 @@ export function withOpaqueAttachments<T extends Record<string, unknown>>(
   };
   restore(result);
   if (restoreIndex !== originals.length) throw new Error(MASK_FAILURE);
+  // Callers compare the protected result with the pre-protection input to
+  // decide whether the live event can be published in place. Restore the
+  // input too, or a plain attachment (a class instance with methods) would
+  // look structurally different and the field would be replaced by its plain
+  // JSON projection.
+  if (result !== body) {
+    restoreIndex = 0;
+    restore(body);
+    if (restoreIndex !== originals.length) throw new Error(MASK_FAILURE);
+  }
   return result;
 }
 
@@ -562,7 +778,7 @@ function validateMessages(body: Record<string, unknown>, allowAttachments: boole
           continue;
         }
         if (!isRecord(part) || part.type !== "text" || typeof part.text !== "string") {
-          throw new Error(refusal("chatcompletions-content-part"));
+          throw new Error(attachmentRefusal("chatcompletions-content-part", part));
         }
       }
     }
@@ -677,12 +893,14 @@ function collectWireStructuralStrings(body: Record<string, unknown>): string[] {
 }
 
 /** Forwards exactly the value that was scanned. The original bytes are kept
- * only when they already are that serialization: a body that parses to
- * something else (a duplicate key keeps only its last occurrence, invalid
- * UTF-8 decodes to U+FFFD) would otherwise carry content the scanner never
- * saw. Keeping the original Request otherwise preserves its identity. */
-function forwardSerialized(request: Request, raw: string, serialized: string): Request {
-  if (serialized === raw && !raw.includes("\uFFFD")) return request;
+ * only when they already are that serialization and are not content-encoded: a
+ * body that parses to something else (a duplicate key keeps only its last
+ * occurrence, invalid UTF-8 decodes to U+FFFD) would otherwise carry content
+ * the scanner never saw. A decoded body is always rebuilt plain, because the
+ * original bytes are compressed and no longer match what was scanned. Keeping
+ * the original Request otherwise preserves its identity. */
+function forwardSerialized(request: Request, raw: string, serialized: string, decoded = false): Request {
+  if (!decoded && serialized === raw && !raw.includes("\uFFFD")) return request;
   const headers = new Headers(request.headers);
   headers.delete("content-encoding");
   // Let fetch frame the replacement body. An explicit length can also be
@@ -699,7 +917,8 @@ function forwardSerialized(request: Request, raw: string, serialized: string): R
  * whole body protected in a SINGLE transaction, so a rejected request commits
  * no mapping or session capacity. The original request is consumed only through
  * `clone()`; the ORIGINAL request object is returned only when its body already
- * is the canonical serialization of what was scanned. A rebuilt request inherits every transport control (method, url,
+ * is the canonical serialization of what was scanned and was not content-encoded.
+ * A rebuilt request inherits every transport control (method, url,
  * mode, credentials, cache, redirect, referrer, integrity, keepalive, signal,
  * authentication headers) and recomputes body headers.
  */
@@ -722,7 +941,7 @@ export async function remaskChatCompletionsRequest(
   // for arbitrary content, so a bodyless request has no verifiable boundary.
   if (request.body === null) throw new Error(refusal("body-missing"));
 
-  const raw = await readCappedText(request, MAX_BODY_BYTES, refusal("body-cap"));
+  const { text: raw, decoded } = await readRequestBody(request, service.maxBodyBytes);
   if (raw.length === 0) throw new Error(refusal("body-empty"));
 
   let body: unknown;
@@ -771,29 +990,33 @@ export async function remaskChatCompletionsRequest(
     }
   }
 
-  // Structural identifiers and numeric values (now including values inside
-  // tool arguments) must be safe BEFORE masking, so no mapping is committed for
-  // content we are about to refuse.
+  // Structural identifiers and numeric content values (now including values
+  // inside tool arguments) must be safe BEFORE masking, so no mapping is
+  // committed for content we are about to refuse. Numeric protocol metadata
+  // is not content and is skipped.
   const structuralBefore = collectWireStructuralStrings(body);
   for (const identifier of structuralBefore) {
     if (containsTokenPrefix(identifier) || service.detectSensitive(identifier)) {
       throw new Error(refusal("structural-identifier"));
     }
   }
-  let unsafeNumber = false;
-  walkNumbers(body, (value) => {
-    if (service.detectSensitive(String(value))) unsafeNumber = true;
-  });
-  if (unsafeNumber) throw new Error(refusal("number-sensitive"));
+  if (hasSensitiveContentNumber(body.messages, service.detectSensitive)) {
+    throw new Error(refusal("number-sensitive"));
+  }
 
   // Atomic protection: one transaction over the whole body.
-  const next = withOpaqueAttachments(service.attachmentsPolicy ?? "block", body, (input) => {
-    const masked = service.protectJsonForModel(sessionID, input);
-    if (!masked.ok) throw new Error(MASK_FAILURE);
-    const value = masked.value;
-    if (!isRecord(value)) throw new Error(MASK_FAILURE);
-    return value as Record<string, unknown>;
-  });
+  const next = withOpaqueAttachments(
+    service.attachmentsPolicy ?? "block",
+    body,
+    chatCompletionsAttachmentParts(body),
+    (input) => {
+      const masked = service.protectJsonForModel(sessionID, input);
+      if (!masked.ok) throw new Error(MASK_FAILURE);
+      const value = masked.value;
+      if (!isRecord(value)) throw new Error(MASK_FAILURE);
+      return value as Record<string, unknown>;
+    },
+  );
 
   // Defense in depth: no structural identifier may have changed.
   const structuralAfter = collectWireStructuralStrings(next);
@@ -823,7 +1046,7 @@ export async function remaskChatCompletionsRequest(
   }
 
   const serialized = JSON.stringify(next);
-  return forwardSerialized(request, raw, serialized);
+  return forwardSerialized(request, raw, serialized, decoded);
 }
 
 // ─── Anthropic Messages request (wire dialect) ──────────────────────────────
@@ -898,13 +1121,13 @@ function validateAnthropicContent(content: unknown, allowAttachments: boolean, a
           }
           if (isToolReferencePart(part)) continue;
           if (!isRecord(part) || part.type !== "text" || typeof part.text !== "string") {
-            throw new Error(refusal("anthropic-tool-result-part"));
+            throw new Error(attachmentRefusal("anthropic-tool-result-part", part));
           }
         }
         break;
       }
       default:
-        throw new Error(refusal("anthropic-content-block-type"));
+        throw new Error(attachmentRefusal("anthropic-content-block-type", block));
     }
   }
 }
@@ -1039,7 +1262,7 @@ export async function remaskAnthropicMessagesRequest(
   inspectTransportMetadata(service, sessionID, request);
   if (request.body === null) throw new Error(refusal("body-missing"));
 
-  const raw = await readCappedText(request, MAX_BODY_BYTES, refusal("body-cap"));
+  const { text: raw, decoded } = await readRequestBody(request, service.maxBodyBytes);
   if (raw.length === 0) throw new Error(refusal("body-empty"));
 
   let body: unknown;
@@ -1059,11 +1282,9 @@ export async function remaskAnthropicMessagesRequest(
       throw new Error(refusal("structural-identifier"));
     }
   }
-  let unsafeNumber = false;
-  walkNumbers(body, (value) => {
-    if (service.detectSensitive(String(value))) unsafeNumber = true;
-  });
-  if (unsafeNumber) throw new Error(refusal("number-sensitive"));
+  if (hasSensitiveContentNumber([body.system, body.messages], service.detectSensitive)) {
+    throw new Error(refusal("number-sensitive"));
+  }
 
   const protect = (input: Record<string, unknown>): Record<string, unknown> => {
     const masked = service.protectJsonForModel(sessionID, input);
@@ -1072,8 +1293,11 @@ export async function remaskAnthropicMessagesRequest(
     if (!isRecord(value)) throw new Error(MASK_FAILURE);
     return value as Record<string, unknown>;
   };
-  const next = withOpaqueAttachments(service.attachmentsPolicy ?? "block", body, (input) =>
-    allowThinking ? withOpaqueThinkingState(input, protect) : protect(input),
+  const next = withOpaqueAttachments(
+    service.attachmentsPolicy ?? "block",
+    body,
+    anthropicAttachmentParts(body),
+    (input) => (allowThinking ? withOpaqueThinkingState(input, protect) : protect(input)),
   );
 
   const structuralAfter = collectAnthropicStructuralStrings(next);
@@ -1085,7 +1309,7 @@ export async function remaskAnthropicMessagesRequest(
   }
 
   const serialized = JSON.stringify(next);
-  return forwardSerialized(request, raw, serialized);
+  return forwardSerialized(request, raw, serialized, decoded);
 }
 
 // ─── OpenAI Responses request (wire dialect) ────────────────────────────────
@@ -1111,7 +1335,7 @@ function validateResponsesContentParts(content: unknown, allowAttachments: boole
       (part.type !== "input_text" && part.type !== "output_text") ||
       typeof part.text !== "string"
     ) {
-      throw new Error(refusal("responses-content-part"));
+      throw new Error(attachmentRefusal("responses-content-part", part));
     }
   }
 }
@@ -1134,6 +1358,45 @@ function validateResponsesReasoningParts(parts: unknown): void {
   }
 }
 
+/**
+ * Standard Responses input item types this masker recognizes but still
+ * refuses (issue #148). Membership only lets the refusal name the type: an
+ * item reference or an unhandled tool-call output points at content the
+ * masker has not seen, so it cannot be placed or scanned and keeps refusing.
+ */
+const UNSUPPORTED_RESPONSES_ITEM_TYPES = new Set([
+  "item_reference",
+  "local_shell_call",
+  "local_shell_call_output",
+  "shell_call",
+  "shell_call_output",
+  "apply_patch_call",
+  "apply_patch_call_output",
+  "web_search_call",
+  "file_search_call",
+  "computer_call",
+  "computer_call_output",
+  "image_generation_call",
+  "code_interpreter_call",
+  "mcp_call",
+  "mcp_list_tools",
+  "mcp_approval_request",
+  "mcp_approval_response",
+]);
+
+/**
+ * Content-free label for a refused input item (issue #148): a standard
+ * protocol type is named as-is; anything else appears only as a short digest
+ * and its length, because an unhandled `type` string is host-controlled text
+ * that must not reach the log.
+ */
+function describeRefusedItemType(type: unknown): string {
+  if (typeof type !== "string") return `non-string-${type === null ? "null" : typeof type}`;
+  if (UNSUPPORTED_RESPONSES_ITEM_TYPES.has(type)) return type;
+  const digest = createHash("sha256").update(type).digest("hex").slice(0, 8);
+  return `unknown-${digest}-len${type.length}`;
+}
+
 function validateResponsesInputItem(item: unknown, allowAttachments: boolean): void {
   if (typeof item === "string") return;
   if (!isRecord(item)) throw new Error(refusal("responses-input-item"));
@@ -1141,7 +1404,7 @@ function validateResponsesInputItem(item: unknown, allowAttachments: boolean): v
   // lowering emits this form for system/developer/user/assistant messages.
   // Do not normalize the wire body or infer arbitrary type-less records:
   // require a recognized role plus actual supported content before masking.
-  if (item.type === undefined && typeof item.role === "string" && ["system", "developer", "user", "assistant"].includes(item.role)) {
+  if (item.type === undefined && isResponsesMessageItem(item)) {
     if (item.content === undefined || item.content === null) throw new Error(refusal("responses-content-shape"));
     validateResponsesContentParts(item.content, allowAttachments);
     return;
@@ -1176,7 +1439,11 @@ function validateResponsesInputItem(item: unknown, allowAttachments: boolean): v
       // traffic and return to the same provider, disclosing nothing new.
       // The plaintext channels (summary / content parts) are masked like
       // ordinary text; the id survives verbatim as a structural identifier.
-      if (item.encrypted_content !== undefined && typeof item.encrypted_content !== "string") {
+      if (
+        item.encrypted_content !== undefined &&
+        item.encrypted_content !== null &&
+        typeof item.encrypted_content !== "string"
+      ) {
         throw new Error(refusal("responses-reasoning-shape"));
       }
       validateResponsesReasoningParts(item.summary);
@@ -1199,8 +1466,9 @@ function validateResponsesInputItem(item: unknown, allowAttachments: boolean): v
       }
       return;
     default:
-      // item_reference / unknown: cannot verify or place.
-      throw new Error(refusal("responses-item-type"));
+      // item_reference / unknown: cannot verify or place. The refusal names
+      // the type (content-free) so a host-log failure is attributable.
+      throw new Error(refusal("responses-item-type", describeRefusedItemType(item.type)));
   }
 }
 
@@ -1278,7 +1546,7 @@ export async function remaskResponsesRequest(
   inspectTransportMetadata(service, sessionID, request);
   if (request.body === null) throw new Error(refusal("body-missing"));
 
-  const raw = await readCappedText(request, MAX_BODY_BYTES, refusal("body-cap"));
+  const { text: raw, decoded } = await readRequestBody(request, service.maxBodyBytes);
   if (raw.length === 0) throw new Error(refusal("body-empty"));
 
   let body: unknown;
@@ -1314,14 +1582,13 @@ export async function remaskResponsesRequest(
       throw new Error(refusal("structural-identifier"));
     }
   }
-  let unsafeNumber = false;
-  walkNumbers(body, (value) => {
-    if (service.detectSensitive(String(value))) unsafeNumber = true;
-  });
-  if (unsafeNumber) throw new Error(refusal("number-sensitive"));
+  if (hasSensitiveContentNumber(body.input, service.detectSensitive)) {
+    throw new Error(refusal("number-sensitive"));
+  }
 
+  const attachments = responsesAttachmentParts(body);
   const next = withOpaqueReasoningContent(body, (stage) =>
-    withOpaqueAttachments(service.attachmentsPolicy ?? "block", stage, (input) => {
+    withOpaqueAttachments(service.attachmentsPolicy ?? "block", stage, attachments, (input) => {
       const masked = service.protectJsonForModel(sessionID, input);
       if (!masked.ok) throw new Error(MASK_FAILURE);
       const value = masked.value;
@@ -1347,7 +1614,7 @@ export async function remaskResponsesRequest(
   }
 
   const serialized = JSON.stringify(next);
-  return forwardSerialized(request, raw, serialized);
+  return forwardSerialized(request, raw, serialized, decoded);
 }
 
 function isRecordArgumentsString(item: Record<string, unknown>): boolean {
@@ -1422,7 +1689,7 @@ export async function restoreChatCompletionsResponse(
 /** Passes an unrestorable response through, degrading (WARN) when it carries a placeholder. */
 async function passThroughIfTokenBearing(response: Response): Promise<Response> {
   if (response.body === null) return response;
-  const raw = await readCappedText(response, MAX_BODY_BYTES, UNSUPPORTED_RESPONSE);
+  const raw = await readCappedText(response, MAX_RESPONSE_BYTES, UNSUPPORTED_RESPONSE);
   if (containsTokenPrefix(raw)) warnDegradation("response body carries an unplaceable placeholder; kept literal");
   return response;
 }
@@ -1432,7 +1699,7 @@ async function restoreJsonResponse(
   sessionID: string,
   response: Response,
 ): Promise<Response> {
-  const raw = await readCappedText(response, MAX_BODY_BYTES, UNSUPPORTED_RESPONSE);
+  const raw = await readCappedText(response, MAX_RESPONSE_BYTES, UNSUPPORTED_RESPONSE);
   if (raw.length === 0) return response;
   let body: unknown;
   try {
@@ -1813,7 +2080,7 @@ async function restoreAnthropicJsonResponse(
   sessionID: string,
   response: Response,
 ): Promise<Response> {
-  const raw = await readCappedText(response, MAX_BODY_BYTES, UNSUPPORTED_RESPONSE);
+  const raw = await readCappedText(response, MAX_RESPONSE_BYTES, UNSUPPORTED_RESPONSE);
   if (raw.length === 0) return response;
   let body: unknown;
   try {
@@ -2241,7 +2508,7 @@ async function restoreResponsesJsonResponse(
   sessionID: string,
   response: Response,
 ): Promise<Response> {
-  const raw = await readCappedText(response, MAX_BODY_BYTES, UNSUPPORTED_RESPONSE);
+  const raw = await readCappedText(response, MAX_RESPONSE_BYTES, UNSUPPORTED_RESPONSE);
   if (raw.length === 0) return response;
   let body: unknown;
   try {

@@ -17,9 +17,14 @@
 | 官方 `@rehydra/opencode` 的實際行為（原始碼） | [官方發布來源稽核 2026-10-11](2026-10-11-rehydra-current-source-audit.md) |
 | 各 transport 是否支援（Responses WS、AI SDK） | [Responses WS](2026-10-11-responses-ws-verification.md)、[AI SDK HTTP](2026-10-11-aisdk-http-verification.md) |
 | Claude Code 經本機 proxy 是否遮罩與還原 | [Claude Code 2.1.330 重測 2026-11-22](2026-11-22-claude-code-proxy-2.1.330.md)（方法與細節見 [2026-11-21](2026-11-21-claude-code-proxy.md)） |
-| Claude Code 工具的輸入格式、PreToolUse hook 實際行為 | [工具格式與 PreToolUse 2026-11-22](2026-11-22-claude-code-tool-shapes-pretooluse.md) |
+| Claude Code 的 compaction、輔助請求與 subagent 是否遮罩 | [Claude Code 背景請求 2026-12-29](2026-12-29-claude-code-background-requests.md) |
+| Claude Code 工具的輸入格式、PreToolUse hook 實際行為 | [工具格式與 PreToolUse 2026-11-22](2026-11-22-claude-code-tool-shapes-pretooluse.md)、[2.1.358 重測 2026-12-29](2026-12-29-claude-code-pretooluse-2.1.358.md) |
 | pi 行程內 extension：遮罩、工具還原、session 續用 | [pi extension 驗證 2026-11-23](2026-11-23-pi-extension.md) |
+| pi 套件入口、打包安裝與移除是否可用 | [pi 套件安裝驗證 2026-11-24](2026-11-24-pi-package-install.md) |
+| pi extension 接上真實 provider 時是否真的遮罩與還原 | [pi 真實 provider 驗證 2026-11-24](2026-11-24-pi-real-provider.md) |
 | pi hook-only 是否可行、例外與取消是否能阻擋 | [pi hook-only 雲端驗證 2026-11-23](2026-11-23-pi-hook-only-feasibility.md) |
+| 內建規則未涵蓋的 PII：候選樣式、誤報量測與新增 builtin | [label-gated PII 2026-11-25](2026-11-25-label-gated-pii.md) |
+| 地址與 BIC 規則的 FP gate（合成語料＋repo corpus） | [Address/BIC 2026-12-02](2026-12-02-address-bic-fp.md) |
 
 ## 比較
 
@@ -38,6 +43,12 @@
 
 | 日期 | 檔案 | 狀態 |
 |---|---|---|
+| 12-29 | [Claude Code 2.1.358：PreToolUse 改寫行為重測（#91）](2026-12-29-claude-code-pretooluse-2.1.358.md) | 現行 |
+| 12-29 | [Claude Code 2.1.358：背景請求經過 proxy（#111）](2026-12-29-claude-code-background-requests.md) | 現行（API key 情境；訂閱登入情境未驗證） |
+| 12-11 | [防護邊界清單驗收：背景請求、初始化失敗、取消重試、compaction、branch／subagent、proxy 旁路](2026-12-11-protection-boundary-checklist.md) | 現行（六項皆 PASS；L1 跨 adapter 契約＋L2 host 專屬） |
+| 11-27 | [Production readiness：三個 host 的 E2E 與 pi 預設 compaction／branch summary／自動 retry／新 session 隔離](2026-11-27-production-readiness.md) | 現行（pi 1.6.0、OpenCode 2.4.1 依清單可上線；Claude Code 2.1.330 仍有未驗證項目，見檔內） |
+| 11-24 | [pi 1.6.0 真實 provider：行程內 extension 的遮罩與還原](2026-11-24-pi-real-provider.md) | 現行（macOS，Command Code／openai-completions） |
+| 11-24 | [pi 套件入口與打包安裝驗證](2026-11-24-pi-package-install.md) | 現行（Node 22.19／24，三種 API） |
 | 11-23 | [pi hook-only：內容 hooks、背景請求與明確取消（#118）](2026-11-23-pi-hook-only-feasibility.md) | 研究（37 情境、146 斷言；尚非正式模式） |
 | 11-23 | [pi extension：行程內遮罩、工具還原、session 續用（#98）](2026-11-23-pi-extension.md) | 現行 |
 | 11-23 | [pi adapter：受管啟動版（已由 extension 取代）](2026-11-23-pi-adapter.md) | 已被取代 |

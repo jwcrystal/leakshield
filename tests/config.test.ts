@@ -1,10 +1,20 @@
-import { describe, it, expect, afterEach, vi } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { createHash } from "node:crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { z } from "zod";
-import { GuardConfigSchema, loadConfig, loadConfigWithFingerprint } from "../src/config/loader.js";
+import {
+  GuardConfigSchema,
+  findConfigPath,
+  legacyProjectConfigPath,
+  loadConfig,
+  loadConfigWithFingerprint,
+  projectConfigPath,
+  withEncodingDetection,
+  encodingDepthSummary,
+  usesDeprecatedEncodingDetection,
+} from "../src/config/loader.js";
 
 // The ESM namespace of fs cannot be spied on directly; a transparent spread
 // of the actual module keeps everything real while the single-read test can
@@ -14,7 +24,7 @@ vi.mock("fs", async (importOriginal) => {
   return { ...actual };
 });
 
-// ─── 使用真實設定檔（config/guard.config.yaml）────────────────────────────────
+// ─── 使用預設搜尋路徑（repo 不附 .leakshield/ 或 config/guard.config.yaml）──────
 
 describe("loadConfig() — 讀取真實設定檔", () => {
   it("應回傳含三個頂層 key 的物件", () => {
@@ -39,11 +49,76 @@ describe("loadConfig() — 讀取真實設定檔", () => {
   });
 });
 
+// ─── 搜尋順序：<root>/.leakshield/ > <root>/config/ > ~/.leakshield/ ────────────
+describe("findConfigPath() — 預設搜尋順序", () => {
+  const ORIGINAL_HOME = process.env.HOME;
+  let root: string;
+  let home: string;
+
+  function writeConfig(file: string, keyword: string) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `nda_keywords:\n  - ${keyword}\n`, "utf-8");
+  }
+  const homeConfig = () => path.join(home, ".leakshield", "guard.config.yaml");
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "guard-root-"));
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "guard-home-"));
+    process.env.HOME = home;
+  });
+
+  afterEach(() => {
+    if (ORIGINAL_HOME === undefined) delete process.env.HOME;
+    else process.env.HOME = ORIGINAL_HOME;
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it("專案的 .leakshield/ 優先於 config/ 與家目錄", () => {
+    writeConfig(projectConfigPath(root), "HIDDEN");
+    writeConfig(legacyProjectConfigPath(root), "LEGACY");
+    writeConfig(homeConfig(), "HOME");
+    expect(findConfigPath(undefined, root)).toBe(projectConfigPath(root));
+    expect(loadConfig(undefined, root).nda_keywords).toEqual(["HIDDEN"]);
+  });
+
+  it("沒有 .leakshield/ 時回退到 config/（deprecated 仍可讀）", () => {
+    writeConfig(legacyProjectConfigPath(root), "LEGACY");
+    writeConfig(homeConfig(), "HOME");
+    expect(findConfigPath(undefined, root)).toBe(legacyProjectConfigPath(root));
+  });
+
+  it("專案都沒有設定檔時使用家目錄", () => {
+    writeConfig(homeConfig(), "HOME");
+    expect(findConfigPath(undefined, root)).toBe(homeConfig());
+  });
+
+  it("全都沒有時回傳 undefined，改用內建預設值", () => {
+    expect(findConfigPath(undefined, root)).toBeUndefined();
+  });
+
+  it("明確指定的路徑優先於所有候選", () => {
+    const override = path.join(root, "custom.yml");
+    writeConfig(override, "OVERRIDE");
+    writeConfig(projectConfigPath(root), "HIDDEN");
+    expect(findConfigPath(override, root)).toBe(override);
+  });
+});
+
 // ─── 找不到設定檔 → 回傳預設值 ───────────────────────────────────────────────
 
-describe("loadConfig() — 預設值 fallback", () => {
-  it("路徑不存在時應回傳內建預設值", () => {
-    const config = loadConfig("/nonexistent/path/guard.config.yaml");
+describe("loadConfig() — 明確指定的路徑不存在", () => {
+  // An explicit path (OpenCode configPath, pi LEAKSHIELD_CONFIG, proxy --config)
+  // that does not exist must fail the load: falling back to the built-in defaults
+  // would silently drop the user's keywords, domains, rules and env_files.
+  it("指定的路徑不存在時丟出錯誤並寫出路徑，不回傳預設值", () => {
+    expect(() => loadConfig("/nonexistent/path/guard.config.yaml")).toThrow(
+      "guard config file not found: /nonexistent/path/guard.config.yaml",
+    );
+  });
+
+  it("內建預設值本身不變", () => {
+    const config = GuardConfigSchema.parse({});
     expect(config.nda_keywords).toContain("CONFIDENTIAL");
     expect(config.nda_keywords).toContain("NDA");
     expect(config.private_domains).toHaveLength(0);
@@ -221,11 +296,10 @@ describe("loadConfigWithFingerprint() — 單次讀取綁定", () => {
     expect(readsOfConfig).toHaveLength(1);
   });
 
-  it("沒有設定檔時 fingerprint 為 absent 且回傳預設值", () => {
-    const loaded = loadConfigWithFingerprint("/nonexistent/path/guard.config.yaml");
-    expect(loaded.fingerprint).toBe("absent");
-    expect(loaded.configPath).toBeUndefined();
-    expect(loaded.config.settings.max_chars).toBe(200000);
+  it("明確指定的路徑不存在時丟出錯誤，不以 absent 繼續", () => {
+    expect(() => loadConfigWithFingerprint("/nonexistent/path/guard.config.yaml")).toThrow(
+      "guard config file not found",
+    );
   });
 
   it("loadConfig() 委派至單次讀取載入器", () => {
@@ -255,9 +329,11 @@ describe("loadConfig() — zod 4 嚴格性", () => {
 
   const SETTINGS_DEFAULTS = {
     max_chars: 200000,
+    max_body_bytes: 8 * 1024 * 1024,
+    max_operation_units: 16 * 1024 * 1024,
     show_line_numbers: true,
     preview_length: 60,
-    encoding_detection: false,
+    encoding_depth: 0,
     env_files: [],
     rule_overrides: {},
     private_cidrs: [],
@@ -273,6 +349,99 @@ describe("loadConfig() — zod 4 嚴格性", () => {
   it("settings: {} 時內層預設值仍然生效", () => {
     expect(GuardConfigSchema.parse({ settings: {} }).settings).toEqual(SETTINGS_DEFAULTS);
     expect(load("settings: {}\n").settings).toEqual(SETTINGS_DEFAULTS);
+  });
+
+  it("maps the deprecated encoding_detection boolean when depth is unset", () => {
+    expect(GuardConfigSchema.parse({ settings: { encoding_detection: true } }).settings.encoding_depth).toBe(1);
+    expect(GuardConfigSchema.parse({ settings: { encoding_detection: false } }).settings.encoding_depth).toBe(0);
+    expect(GuardConfigSchema.parse({}).settings.encoding_depth).toBe(0);
+    expect(load("settings:\n  encoding_detection: true\n").settings.encoding_depth).toBe(1);
+  });
+
+  it("keeps an explicit depth and drops the deprecated key", () => {
+    const parsed = GuardConfigSchema.parse({ settings: { encoding_depth: 1 } }).settings;
+    expect(parsed.encoding_depth).toBe(1);
+    expect("encoding_detection" in parsed).toBe(false);
+    expect(
+      GuardConfigSchema.parse({ settings: { encoding_detection: false, encoding_depth: 0 } }).settings.encoding_depth,
+    ).toBe(0);
+  });
+
+  it("rejects conflicting encoding inputs", () => {
+    for (const settings of [
+      { encoding_detection: true, encoding_depth: 0 },
+      { encoding_detection: false, encoding_depth: 1 },
+    ]) {
+      expect(GuardConfigSchema.safeParse({ settings }).success).toBe(false);
+    }
+  });
+
+  it("accepts depth 2 for nested decoding", () => {
+    const result = GuardConfigSchema.safeParse({ settings: { encoding_depth: 2 } });
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.settings.encoding_depth).toBe(2);
+    expect(load("settings:\n  encoding_depth: 2\n").settings.encoding_depth).toBe(2);
+  });
+
+  it("hosts force at least depth 1 without downgrading", () => {
+    const off = GuardConfigSchema.parse({ settings: { encoding_depth: 0 } });
+    expect(withEncodingDetection(off).settings.encoding_depth).toBe(1);
+    const on = GuardConfigSchema.parse({ settings: { encoding_depth: 1 } });
+    expect(withEncodingDetection(on).settings.encoding_depth).toBe(1);
+    const nested = GuardConfigSchema.parse({ settings: { encoding_depth: 2 } });
+    expect(withEncodingDetection(nested).settings.encoding_depth).toBe(2);
+  });
+
+  it("accepts range-limited depth values and rejects others", () => {
+    expect(GuardConfigSchema.safeParse({ settings: { encoding_depth: 0 } }).success).toBe(true);
+    expect(GuardConfigSchema.safeParse({ settings: { encoding_depth: 3 } }).success).toBe(false);
+    expect(GuardConfigSchema.safeParse({ settings: { encoding_depth: 1.5 } }).success).toBe(false);
+  });
+
+  it("summarises the host-effective depth and the deprecated alias", () => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "guard-depth-"));
+    const file = path.join(temp, "guard.config.yaml");
+    try {
+      fs.writeFileSync(file, "settings:\n  encoding_detection: true\n", "utf-8");
+      expect(usesDeprecatedEncodingDetection(file)).toBe(true);
+      expect(encodingDepthSummary(GuardConfigSchema.parse({ settings: { encoding_depth: 0 } }), file)).toEqual({
+        depth: 1,
+        deprecated: true,
+      });
+      expect(encodingDepthSummary(GuardConfigSchema.parse({ settings: { encoding_depth: 2 } }), file)).toEqual({
+        depth: 2,
+        deprecated: true,
+      });
+
+      fs.writeFileSync(file, "settings:\n  encoding_depth: 2\n", "utf-8");
+      expect(usesDeprecatedEncodingDetection(file)).toBe(false);
+      expect(encodingDepthSummary(GuardConfigSchema.parse({ settings: { encoding_depth: 2 } }), file)).toEqual({
+        depth: 2,
+        deprecated: false,
+      });
+      expect(encodingDepthSummary(GuardConfigSchema.parse({ settings: {} }), undefined)).toEqual({
+        depth: 1,
+        deprecated: false,
+      });
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  it("接受範圍內的自訂上限，超出範圍則載入失敗（fail-closed）", () => {
+    const custom = GuardConfigSchema.parse({
+      settings: { max_body_bytes: 2 * 1024 * 1024, max_operation_units: 4 * 1024 * 1024 },
+    });
+    expect(custom.settings.max_body_bytes).toBe(2 * 1024 * 1024);
+    expect(custom.settings.max_operation_units).toBe(4 * 1024 * 1024);
+    for (const settings of [
+      { max_body_bytes: 1024 },
+      { max_body_bytes: 64 * 1024 * 1024 },
+      { max_operation_units: 512 },
+      { max_operation_units: 128 * 1024 * 1024 },
+    ]) {
+      expect(() => GuardConfigSchema.parse({ settings })).toThrow();
+    }
   });
 
   it("省略 nda_keywords 保留 4 個預設值；custom_rules: null 得到 []", () => {

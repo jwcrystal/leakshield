@@ -4,6 +4,11 @@ Status: Specification approved for publication. The implementation is on branch 
 
 ## Revision Log
 
+### 2026-12-17 (clarification — numeric scan content positions)
+
+1. The 2026-10-06b numeric-field scan applies to content positions only: message content parts (including tool-call arguments, tool results and their structured values), and on the wire parsed tool-call arguments and `tool_use` inputs. Protocol/structural metadata — message and part timestamps, token/cost/usage counters, model options, tool schemas and provider metadata — is not scanned as numeric content, so a timestamp whose digits happen to pass Luhn cannot refuse a request.
+2. Sensitive numeric values at content positions still refuse the request because masking never transforms numbers. Position rules for structural identifiers and transport metadata are unchanged.
+
 ### 2026-10-14 (owner-requested — provider-opaque reasoning state integrity)
 
 1. Provider-authenticated state is replayed byte-for-byte: an assistant message's reasoning/compaction `encrypted`, and `providerMetadata.<provider>.{reasoningEncryptedContent, encryptedContent, signature, redactedData, thoughtSignature}`. Scanning it rewrote bytes the provider authenticates when a detector matched inside the base64 and the replay failed with `invalid_encrypted_content`.

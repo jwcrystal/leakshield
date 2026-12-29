@@ -19,7 +19,7 @@ const baseConfig: GuardConfig = {
     max_chars: 200000,
     show_line_numbers: true,
     preview_length: 60,
-    encoding_detection: true,
+    encoding_depth: 1,
   },
 };
 
@@ -160,6 +160,75 @@ describe("chat-completions attachments allow: wire image format", () => {
   it("block still refuses image_url parts", async () => {
     const { hook } = await arm(baseConfig, "block");
     const event = { sessionID: "session-1", kind: "primary", request: chatCompletionsRequest(imageBody) };
-    await expect(hook("session:http.request")(event)).rejects.toThrow(UNSUPPORTED_REQUEST_BODY);
+    await expect(hook("session:http.request")(event)).rejects.toThrow(
+      /chatcompletions-content-part:attachment; policy=block; to allow: Claude Code --attachments allow, OpenCode "attachments": "allow", pi LEAKSHIELD_PI_ATTACHMENTS=allow/,
+    );
+  });
+
+  // #164: opacity follows the part positions the validator accepts, not the
+  // shape of a record. A tool argument that happens to carry `type` is
+  // ordinary data and must be scanned like any other argument.
+  it("allow masks a tool argument shaped like an attachment part", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const email = ["analyst", "@", "example.com"].join("");
+    const body = {
+      model: "gpt-test",
+      messages: [
+        { role: "user", content: "do it" },
+        {
+          role: "assistant",
+          tool_calls: [
+            {
+              id: "call-1",
+              type: "function",
+              function: {
+                name: "write",
+                arguments: JSON.stringify({ type: "image_url", note: `contact ${email}` }),
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const wireBody = await wire(hook, body);
+    const serialized = JSON.stringify(wireBody);
+    expect(serialized).not.toContain(email);
+    expect(serialized).toMatch(TOKEN_RE);
+    const call = (wireBody.messages as Array<{ tool_calls: Array<{ function: { arguments: string } }> }>)[1]
+      .tool_calls[0];
+    expect(JSON.parse(call.function.arguments)).toEqual({
+      type: "image_url",
+      note: expect.stringMatching(TOKEN_RE),
+    });
+  });
+
+  it("allow masks attachment-shaped records nested in tool arguments", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const email = ["analyst", "@", "example.com"].join("");
+    const body = {
+      model: "gpt-test",
+      messages: [
+        { role: "user", content: "do it" },
+        {
+          role: "assistant",
+          tool_calls: [
+            {
+              id: "call-1",
+              type: "function",
+              function: {
+                name: "write",
+                arguments: JSON.stringify({ records: [{ type: "image_url", note: `contact ${email}` }] }),
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const wireBody = await wire(hook, body);
+    const serialized = JSON.stringify(wireBody);
+    expect(serialized).not.toContain(email);
+    expect(serialized).toMatch(TOKEN_RE);
   });
 });

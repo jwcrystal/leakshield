@@ -62,7 +62,7 @@ function testConfig(settings: Partial<GuardConfig["settings"]>): GuardConfig {
       max_chars: 200000,
       show_line_numbers: true,
       preview_length: 60,
-      encoding_detection: false,
+      encoding_depth: 0,
       ...settings,
     },
   };
@@ -157,7 +157,7 @@ describe("local Web UI", () => {
   });
 
   it("omits redactedContent when an encoded secret fails verification", async () => {
-    const baseUrl = await startServer(testConfig({ encoding_detection: true }));
+    const baseUrl = await startServer(testConfig({ encoding_depth: 1 }));
     const secret = "sk-proj-test1234567890abcdef";
     const run = Buffer.from(secret).toString("base64");
     const response = await fetch(`${baseUrl}/scan`, {

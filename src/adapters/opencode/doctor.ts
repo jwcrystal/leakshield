@@ -24,7 +24,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadConfig } from "../../config/loader.js";
+import { findConfigPath, legacyProjectConfigPath, loadConfig, projectConfigPath, encodingDepthSummary } from "../../config/loader.js";
 import { defaultKeyfilePath, defaultStorePath } from "../../decision/mapping-key.js";
 import { InMemoryMappingKeyProvider, openMappingStore } from "../../decision/mapping-store.js";
 import { validatePluginOptions, type PluginOptions } from "../../guard-options.js";
@@ -33,7 +33,11 @@ import { BUILTIN_RULE_IDS } from "../../rules/builtin.js";
 import { skippedCustomRules, customRuleBoundaries } from "../../rules/dynamic.js";
 import { allowlistSuppressions } from "../../scanner/allowlist.js";
 import { scanText } from "../../scanner/engine.js";
-import type { GuardConfig } from "../../types.js";
+import {
+  DEFAULT_MAX_BODY_BYTES,
+  DEFAULT_MAX_OPERATION_UNITS,
+  type GuardConfig,
+} from "../../types.js";
 
 export interface DoctorDeps {
   opencodeVersion(): string | null;
@@ -699,7 +703,7 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
         id: "options",
         state: "fail",
         detail: `Plugin options are invalid for "${entry.ref}" (${entry.source}) — every protected request would fail closed at runtime: ${validation.error}`,
-        fix: "Correct the options in opencode.json (see README for valid combinations).",
+        fix: 'Correct the options in opencode.json (valid combinations: the "OpenCode Plugin" section of README.md and docs/plugin/env-queries.md).',
       });
       return { status: "BROKEN", hostVersion: host.version, hostGeneration: host.generation, configPath, checks };
     }
@@ -727,9 +731,17 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
   checks.push({
     id: "options",
     state: "ok",
-    detail: `mode=${options.mode}${(weakest.entry.options as { mode?: unknown } | undefined)?.mode === undefined ? " (default)" : ""}${options.mode === "transparent" ? ` wireProtection=${options.wireProtection ?? true}` : ""}${options.attachments === "allow" ? " attachments=allow" : ""}${options.deidentify ? " +deidentify" : ""}${options.envQueries ? " +envQueries" : ""}${options.configPath ? ` configPath=${options.configPath}` : ""}${across}`,
+    detail: `mode=${options.mode}${(weakest.entry.options as { mode?: unknown } | undefined)?.mode === undefined ? " (default)" : ""}${options.mode === "transparent" ? ` wireProtection=${options.wireProtection ?? true}` : ""}${options.attachments === "allow" ? " attachments=allow" : ""}${options.deidentify ? " +deidentify" : ""}${options.envQueries ? (options.mode === "transparent" ? " +envQueries(ignored)" : " +envQueries") : ""}${options.configPath ? ` configPath=${options.configPath}` : ""}${across}`,
   });
   checks.push(persistenceCheck(options, deps));
+  if (validated.some((candidate) => candidate.options.mode === "transparent" && candidate.options.envQueries)) {
+    checks.push({
+      id: "env-queries",
+      state: "warn",
+      detail: "envQueries is ignored in transparent mode; the guard_env_* tools are not registered.",
+      fix: 'Remove envQueries, or set mode to "block" or "redact" to use the env query tools.',
+    });
+  }
 
   // Guard config load. Every configured entry's guard config must load: the
   // weakest entry supplies the summary, but a broken configPath in another
@@ -761,14 +773,50 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
     });
     return { status: "BROKEN", hostVersion: host.version, hostGeneration: host.generation, configPath, checks, wireProtection };
   }
+  // Name the file the deciding entry actually read: resolving again with the
+  // same loader call keeps the report from naming a source the run did not use.
+  const guardConfigPath = findConfigPath(options.configPath, deps.cwd);
   checks.push({
     id: "guard-config",
     state: "ok",
     detail: options.configPath
       ? `Loaded ${options.configPath}.`
       : validated.length > 1
-        ? `Guard configs resolved for ${validated.length} entries.`
-        : "Default guard config resolved.",
+        ? `Guard configs resolved for ${validated.length} entries; this entry: ${guardConfigPath ?? "built-in defaults"}.`
+        : guardConfigPath
+          ? `Loaded ${guardConfigPath}.`
+          : "No guard config file; built-in defaults apply.",
+  });
+  if (
+    !options.configPath &&
+    guardConfigPath !== undefined &&
+    path.resolve(guardConfigPath) === legacyProjectConfigPath(deps.cwd)
+  ) {
+    checks.push({
+      id: "guard-config-path",
+      state: "warn",
+      detail: `${guardConfigPath} is the deprecated per-project location and will stop being read in a later release.`,
+      fix: `Move the file to ${projectConfigPath(deps.cwd)}.`,
+    });
+  }
+  const guardSettings = guardConfig.settings;
+  checks.push({
+    id: "limits",
+    state: "ok",
+    detail: `Request body ${Math.round(((guardSettings?.max_body_bytes ?? DEFAULT_MAX_BODY_BYTES) / (1024 * 1024)) * 10) / 10} MiB, one masking operation ${Math.round((guardSettings?.max_operation_units ?? DEFAULT_MAX_OPERATION_UNITS) / (1024 * 1024))} Mi units of combined input+output. Raise them in settings for a long session.`,
+  });
+  // The plugin forces encoding detection on, so report the depth it will use,
+  // not the raw setting. Naming the deprecated alias matters: renaming it later
+  // would otherwise silently change the depth.
+  const encoding = encodingDepthSummary(guardConfig, guardConfigPath);
+  const encodingLayer = encoding.depth === 2 ? "nested (two layers)" : "one layer";
+  checks.push({
+    id: "encoding-depth",
+    state: encoding.deprecated ? "warn" : "ok",
+    detail: `Encoding depth ${encoding.depth} (${encodingLayer}) for the OpenCode plugin; this host forces at least one layer.${encoding.deprecated ? ` ${guardConfigPath} still sets settings.encoding_detection, which is deprecated.` : ""}`,
+    ...(encoding.deprecated
+      ? { fix: "Rename settings.encoding_detection to settings.encoding_depth (true -> 1, false -> 0)." }
+      : {}),
   });
 
   // Custom rules the scanner skips (the ReDoS timing heuristic; uncompileable
@@ -839,7 +887,7 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
         ...(guardConfig.settings ?? {}),
         allowlist: [],
         env_files: [],
-        encoding_detection: false,
+        encoding_depth: 0,
         private_cidrs: [],
         rule_overrides: Object.fromEntries([...BUILTIN_RULE_IDS].map((id) => [id, false])),
       },

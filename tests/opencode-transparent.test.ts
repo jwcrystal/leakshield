@@ -12,6 +12,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { createTransparentSessionGuard } from "../src/adapters/opencode/transparent.js";
 import { PSEUDONYM_TOKEN_PREFIX } from "../src/decision/pseudonymization.js";
@@ -25,7 +26,7 @@ const baseConfig: GuardConfig = {
     max_chars: 200000,
     show_line_numbers: true,
     preview_length: 60,
-    encoding_detection: true,
+    encoding_depth: 1,
   },
 };
 
@@ -43,8 +44,21 @@ const phoneConfig: GuardConfig = {
   settings: { ...baseConfig.settings, rule_overrides: { "phone-tw": true } },
 };
 
+// A numeric JSON value that a content rule still matches after the word-boundary
+// tightening: a standalone business number (8 digits, checksum valid).
+const businessNoConfig: GuardConfig = {
+  ...baseConfig,
+  settings: { ...baseConfig.settings, rule_overrides: { "tw-business-no": true } },
+};
+
+// A UUID-shaped tool-call id whose first group passes the business-number
+// checksum. Structural ids are preserved verbatim, so a false positive here
+// refuses the whole request (#173 residual).
+const UUID_CALL_ID = "call-53626577-c305-4f39-8604-b2d93b4094dc";
+
 const PROTECT_FAILED = "LeakShield blocked a model request because it could not be masked safely.";
 const INIT_FAILED = "LeakShield initialization failed";
+const AWS_KEY = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
 const ATTRIBUTION_FAILED = "LeakShield blocked a response because it could not be matched to a request.";
 const UNSUPPORTED_ROUTE = "LeakShield blocked a request on an unsupported route";
 const TOOL_REFUSED = "LeakShield blocked this tool call";
@@ -136,6 +150,20 @@ function requestEvent(sessionID = "session-1"): Record<string, unknown> {
   };
 }
 
+/** A v2-shaped media wrapper: class instance with a custom JSON projection. */
+class HostMedia {
+  readonly source: { type: string; data: string };
+  constructor(data: string) {
+    this.source = { type: "base64", data };
+  }
+  inline(): string {
+    return this.source.data;
+  }
+  toJSON(): { source: { type: string; data: string } } {
+    return { source: this.source };
+  }
+}
+
 /** Mints an owned token for `secret` in `sessionID` via the context hook. */
 async function mintToken(
   hook: (name: string) => (event: unknown) => Promise<unknown> | unknown,
@@ -165,7 +193,7 @@ function chatRequest(body: unknown, init: RequestInit = {}): Request {
       authorization: "Bearer test-key",
       ...((headers as Record<string, string>) ?? {}),
     },
-    body: typeof body === "string" ? body : JSON.stringify(body),
+    body: typeof body === "string" || body instanceof Uint8Array ? body : JSON.stringify(body),
     ...rest,
   });
 }
@@ -420,13 +448,88 @@ describe("transparent outbound request snapshots", () => {
     const event = {
       sessionID: "truncated-number",
       system: [{ type: "text", text: "safe" }],
-      messages: [],
-      options: { pin: 10912345678 },
+      messages: [
+        {
+          id: "msg_1",
+          role: "assistant",
+          content: [{ type: "tool-call", input: { pin: 10912345678 } }],
+        },
+      ],
+      options: {},
     };
     const before = JSON.stringify(event);
 
     await expect(hook("session:context")(event)).rejects.toThrow(PROTECT_FAILED);
     expect(JSON.stringify(event)).toBe(before);
+  });
+
+  it("ignores Luhn-shaped timestamps in protocol metadata but still refuses sensitive numeric content", async () => {
+    const { hook } = await arm();
+    const timestamp = 1797217677442; // 13 digits and passes Luhn
+    const event = {
+      sessionID: "metadata-timestamp",
+      system: [{ type: "text", text: `system ${EMAIL}` }],
+      messages: [
+        {
+          id: "msg_1",
+          role: "assistant",
+          time: { created: timestamp, completed: timestamp },
+          tokens: { input: 1200, output: 400 },
+          content: [
+            {
+              type: "tool-call",
+              input: { path: "/tmp/notes.txt" },
+              time: { created: timestamp, ran: timestamp, completed: timestamp },
+            },
+          ],
+        },
+        {
+          id: "msg_2",
+          role: "tool",
+          time: { created: timestamp },
+          content: [
+            {
+              type: "tool",
+              state: {
+                status: "completed",
+                input: { path: "/tmp/notes.txt" },
+                content: [{ type: "text", text: `tool saw ${KEY}` }],
+                metadata: { duration: timestamp },
+              },
+              time: { created: timestamp, ran: timestamp, completed: timestamp },
+            },
+          ],
+        },
+      ],
+      options: { temperature: 0.7, pin: timestamp },
+    };
+
+    await expect(hook("session:context")(event)).resolves.toBeUndefined();
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(KEY);
+    expect(serialized).not.toContain(EMAIL);
+    expect(serialized).toContain(String(timestamp));
+
+    const numericConfig: GuardConfig = {
+      ...baseConfig,
+      custom_rules: [{ description: "pin code", pattern: "12345678", severity: "HIGH" }],
+    };
+    const numeric = await arm(numericConfig);
+    const refused = {
+      sessionID: "numeric-content",
+      system: [{ type: "text", text: "safe" }],
+      messages: [
+        {
+          id: "msg_1",
+          role: "assistant",
+          content: [{ type: "tool-call", input: { pin: 12345678 } }],
+        },
+      ],
+      options: {},
+    };
+    const before = JSON.stringify(refused);
+    await expect(numeric.hook("session:context")(refused)).rejects.toThrow(PROTECT_FAILED);
+    expect(JSON.stringify(refused)).toBe(before);
   });
 
   it("refuses sensitive-looking structural identifiers instead of renaming them", async () => {
@@ -460,6 +563,57 @@ describe("transparent outbound request snapshots", () => {
       );
       expect(JSON.stringify(event)).toBe(before);
     }
+  });
+
+  it("accepts a UUID-shaped tool-call id whose 8-digit group passes the business-number checksum", async () => {
+    const { hook } = await arm(businessNoConfig);
+    const event = requestEvent();
+    const part = (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[1].content[0];
+    part.id = UUID_CALL_ID;
+
+    await expect(hook("session:context")(event)).resolves.toBeUndefined();
+    const after = JSON.stringify(event);
+    expect(after).toContain(UUID_CALL_ID);
+    expect(after).not.toContain(KEY);
+    expect(after).not.toContain(EMAIL);
+  });
+
+  it("still refuses a standalone business-number structural id", async () => {
+    const { hook } = await arm(businessNoConfig);
+    const event = requestEvent();
+    const part = (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[1].content[0];
+    part.id = "22099131";
+    const before = JSON.stringify(event);
+
+    await expect(hook("session:context")(event)).rejects.toThrow("scans as sensitive");
+    expect(JSON.stringify(event)).toBe(before);
+  });
+
+  it("masks an independent standalone business number alongside the UUID id", async () => {
+    const { hook } = await arm(businessNoConfig);
+    const event = requestEvent();
+    const part = (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[1].content[0];
+    part.id = UUID_CALL_ID;
+    (event.messages as Array<{ content: Array<{ text: string }> }>)[0].content[0].text = "統編 22099131";
+
+    await expect(hook("session:context")(event)).resolves.toBeUndefined();
+    const after = JSON.stringify(event);
+    expect(after).toContain(UUID_CALL_ID);
+    expect(after).not.toContain("22099131");
+  });
+
+  it("still refuses when the body repeats the UUID's checksum-valid group as a standalone number", async () => {
+    // Fail-closed residual: the id keeps `53626577` literal, so the
+    // original-value-absence check refuses rather than certifying the request.
+    const { hook } = await arm(businessNoConfig);
+    const event = requestEvent();
+    const part = (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[1].content[0];
+    part.id = UUID_CALL_ID;
+    (event.messages as Array<{ content: Array<{ text: string }> }>)[0].content[0].text = "統編 53626577";
+    const before = JSON.stringify(event);
+
+    await expect(hook("session:context")(event)).rejects.toThrow();
+    expect(JSON.stringify(event)).toBe(before);
   });
 
   it("refuses a non-writable snapshot before consuming mapping capacity", async () => {
@@ -510,6 +664,257 @@ describe("transparent outbound request snapshots", () => {
     const fresh = requestEvent("fresh-after-tojson-failures");
     await expect(hook("session:context")(fresh)).resolves.toBeUndefined();
     expect(JSON.stringify(fresh)).not.toContain(EMAIL);
+  });
+
+  it("block replaces a host media part instead of refusing the request", async () => {
+    const { hook } = await arm();
+    const event = requestEvent();
+    (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[0].content.push({
+      type: "media",
+      media: new HostMedia("aGVsbG8="),
+    });
+
+    await expect(hook("session:context")(event)).resolves.toBeUndefined();
+    const content = (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[0]
+      .content;
+    const last = content[content.length - 1];
+    expect(last.type).toBe("text");
+    expect(String(last.text)).toContain("attachment omitted");
+    expect(JSON.stringify(event)).not.toContain("aGVsbG8=");
+    expect(JSON.stringify(event)).toMatch(TOKEN_RE);
+  });
+
+  it("allow passes a host media part through unscanned", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const event = requestEvent();
+    const media = new HostMedia("aGVsbG8=");
+    (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[0].content.push({
+      type: "media",
+      media,
+    });
+
+    await expect(hook("session:context")(event)).resolves.toBeUndefined();
+    const serialized = JSON.stringify(event);
+    expect(serialized).toContain("aGVsbG8=");
+    expect(serialized).toContain("allowed through unscanned");
+    expect(serialized).toMatch(TOKEN_RE);
+
+    // The live event must keep the host instance: OpenCode's protocol
+    // serializer calls its methods, and replacing messages with the plain
+    // projection would drop them.
+    const liveContent = (
+      event.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>
+    ).find((message) => message.content.some((part) => part.type === "media"))!.content;
+    const livePart = liveContent.find((part) => part.type === "media");
+    expect(livePart).toBeDefined();
+    expect(livePart!.media).toBe(media);
+    expect((livePart!.media as HostMedia).inline()).toBe("aGVsbG8=");
+  });
+
+  it("allow keeps the live media instance when masking renames a key", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const event = requestEvent();
+    const media = new HostMedia("aGVsbG8=");
+    const messages = event.messages as Array<{
+      role: string;
+      content: Array<Record<string, unknown>>;
+    }>;
+    messages[0]!.content.push({ type: "media", media });
+    // A sensitive object key inside messages forces whole-field publication
+    // instead of the in-place path.
+    messages[2]!.content[0]!.meta = { [AWS_KEY]: "owned" };
+
+    await expect(hook("session:context")(event)).resolves.toBeUndefined();
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(AWS_KEY);
+    expect(serialized).toMatch(TOKEN_RE);
+
+    const liveContent = (
+      event.messages as Array<{ content: Array<Record<string, unknown>> }>
+    ).find((message) => message.content.some((part) => part.type === "media"))!.content;
+    const livePart = liveContent.find((part) => part.type === "media");
+    expect(livePart).toBeDefined();
+    expect(livePart!.media).toBe(media);
+    expect((livePart!.media as HostMedia).inline()).toBe("aGVsbG8=");
+  });
+
+  it("block masks a root field shaped like an attachment instead of reinserting it", async () => {
+    const { hook } = await arm();
+    const event = requestEvent();
+    const email = ["alice", "@", "example.com"].join("");
+    // A bare object shaped like an attachment is not a part slot. Its key
+    // rewrite forces whole-field publication; the live object must not come
+    // back, or the masked email and key would return with it.
+    event.options = { type: "file", note: `contact ${email}`, [AWS_KEY]: "owned" };
+
+    await expect(hook("session:context")(event)).resolves.toBeUndefined();
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(email);
+    expect(serialized).not.toContain(AWS_KEY);
+    expect(serialized).toMatch(TOKEN_RE);
+  });
+
+  it("block masks attachment-shaped tool arguments instead of replacing them", async () => {
+    const { hook } = await arm();
+    const event = requestEvent();
+    const email = ["alice", "@", "example.com"].join("");
+    const content = (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[1].content;
+    // A tool argument shaped like a media/file part is data: block mode must
+    // mask it, not swap it for the omission notice that would corrupt the call.
+    content[0].input = { records: [{ type: "file", note: `contact ${email}` }] };
+
+    await hook("session:context")(event);
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(email);
+    expect(serialized).toMatch(TOKEN_RE);
+    expect(serialized).not.toContain("attachment omitted");
+    const records = (content[0].input as { records: Array<{ type: string }> }).records;
+    expect(records[0].type).toBe("file");
+  });
+
+  it("still refuses a toJSON-bearing host object outside an attachment part", async () => {
+    const { hook } = await arm();
+    const event = requestEvent();
+    (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[0].content.push({
+      type: "text",
+      text: "ordinary",
+      extra: new HostMedia("aGVsbG8="),
+    });
+
+    await expect(hook("session:context")(event)).rejects.toThrow(PROTECT_FAILED);
+  });
+
+  // #164: attachment slots are exempt from publication checks only at real part
+  // positions. A tool argument that serializes itself must refuse, or the
+  // masked projection is bypassed at serialization time.
+  it.each(["block", "allow"] as const)(
+    "refuses a toJSON-bearing object inside a tool argument with %s",
+    async (policy) => {
+      const { hook } = await arm(baseConfig, policy);
+      const event = requestEvent();
+      const email = ["alice", "@", "example.com"].join("");
+      const content = (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[1].content;
+      content[0].input = {
+        records: [
+          {
+            type: "file",
+            toJSON() {
+              return { type: "file", note: `contact ${email}` };
+            },
+          },
+        ],
+      };
+
+      await expect(hook("session:context")(event)).rejects.toThrow(PROTECT_FAILED);
+    },
+  );
+
+  // The exemption belongs to the slot, not the object: the same instance
+  // aliased into a tool argument must still refuse to serialize itself.
+  it.each(["block", "allow"] as const)(
+    "refuses a serializing attachment aliased into a tool argument with %s",
+    async (policy) => {
+      const { hook } = await arm(baseConfig, policy);
+      const event = requestEvent();
+      const email = ["alice", "@", "example.com"].join("");
+      const shared = {
+        type: "file",
+        toJSON() {
+          return { type: "file", note: `contact ${email}` };
+        },
+      };
+      const messages = event.messages as Array<{ content: Array<Record<string, unknown>> }>;
+      messages[0].content.push(shared);
+      messages[1].content[0].input = { records: [shared] };
+
+      await expect(hook("session:context")(event)).rejects.toThrow(PROTECT_FAILED);
+    },
+  );
+
+  it.each(["block", "allow"] as const)(
+    "refuses an aliased part array under a tool argument with %s",
+    async (policy) => {
+      const { hook } = await arm(baseConfig, policy);
+      const event = requestEvent();
+      const email = ["alice", "@", "example.com"].join("");
+      const messages = event.messages as Array<{ content: Array<Record<string, unknown>> }>;
+      messages[0].content.push({
+        type: "file",
+        toJSON() {
+          return { type: "file", note: `contact ${email}` };
+        },
+      });
+      // The whole parts array is aliased into a tool argument: that path is
+      // not a part position, so the normal checks apply there.
+      messages[1].content[0].input = { records: messages[0].content };
+
+      await expect(hook("session:context")(event)).rejects.toThrow(PROTECT_FAILED);
+    },
+  );
+
+  // The slot stays authoritative during in-place publication. Without that, a
+  // shared live object would get the slot's original written back over the
+  // masked value at the data position (#169).
+  it("allow does not restore plaintext into a tool argument aliased with an attachment", async () => {
+    const { hook } = await arm(baseConfig, "allow", false);
+    const event = requestEvent();
+    const email = ["alice", "@", "example.com"].join("");
+    const shared = { type: "file", note: `contact ${email}`, data: "aGVsbG8=" };
+    const messages = event.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+    // The argument position publishes before the part slot.
+    messages[0].role = "assistant";
+    messages[0].content = [{ type: "tool-call", input: { records: [shared] } }];
+    messages[1].role = "user";
+    messages[1].content = [{ type: "text", text: "see attached" }, shared];
+
+    await hook("session:context")(event);
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(email);
+    expect(serialized).toMatch(TOKEN_RE);
+    // The attachment payload still crosses verbatim.
+    expect(serialized).toContain("aGVsbG8=");
+  });
+
+  it.each(["block", "allow"] as const)("keeps the attachment policy on system parts with %s", async (policy) => {
+    const { hook } = await arm(baseConfig, policy);
+    const event = requestEvent();
+    event.system = [{ type: "media", mimeType: "image/png", data: "aGVsbG8=" }];
+
+    await hook("session:context")(event);
+    const serialized = JSON.stringify(event);
+    if (policy === "allow") {
+      expect(serialized).toContain("aGVsbG8=");
+    } else {
+      expect(serialized).not.toContain("aGVsbG8=");
+      expect(serialized).toContain("attachment omitted");
+    }
+  });
+
+  it.each(["block", "allow"] as const)("keeps the attachment policy on tool-result payloads with %s", async (policy) => {
+    const { hook } = await arm(baseConfig, policy);
+    const event = requestEvent();
+    const messages = event.messages as Array<{ content: Array<Record<string, unknown>> }>;
+    messages[2].content = [
+      {
+        type: "tool-result",
+        result: {
+          type: "content",
+          value: [
+            { type: "text", text: "here it is" },
+            { type: "media", mimeType: "image/png", data: "aGVsbG8=" },
+          ],
+        },
+      },
+    ];
+
+    await hook("session:context")(event);
+    const serialized = JSON.stringify(event);
+    if (policy === "allow") {
+      expect(serialized).toContain("aGVsbG8=");
+    } else {
+      expect(serialized).not.toContain("aGVsbG8=");
+      expect(serialized).toContain("attachment omitted");
+    }
   });
 
   it("does not retain failed-session state that would block later work", async () => {
@@ -827,7 +1232,7 @@ describe("transparent tool execution gate", () => {
     const input = { command: `echo ${token}` };
     await expect(
       hook("tool:execute.before")({ tool: "bash", sessionID: "session-1", input }),
-    ).rejects.toThrow("shell command's quoting is not supported");
+    ).rejects.toThrow("[stage=shell.restore reason=unsafe_original]");
     expect(input.command).toBe(`echo ${token}`);
   });
 
@@ -1465,6 +1870,78 @@ describe("transparent tool execution gate", () => {
       });
     }
 
+    // A command that names a shell or interpreter before the placeholder is
+    // refused wholesale, whatever option spelling it would use, because that
+    // word parses the rest of the command again (ADR-0009).
+    it.skipIf(process.platform === "win32").each([
+      "ssh host T",
+      "ssh -p 2222 user@host T",
+      "mosh host T",
+      "watch T",
+      "watch -n 5 T",
+      "script T",
+      "script -c T",
+      "script --command T",
+      "script -qc T",
+      "script --comm T",
+      "python app.py T",
+      "node x.js T",
+      "docker exec node T",
+      "ruby -0e T",
+      "perl -0e T",
+      "php --run T",
+      "php -r T",
+      "docker exec ctr sh -c T",
+      "docker exec node sh -c T",
+      "docker exec -it ctr bash -lc T",
+      "docker exec ctr python3 -c T",
+      "docker exec ctr ssh host T",
+      "docker exec ctr watch T",
+      "docker exec ctr env -S T",
+      "docker exec ctr env FOO=1 T",
+      "docker exec ctr script --comm T",
+      "kubectl exec -it pod -- sh -c T",
+      "kubectl exec node -- sh -c T",
+    ])("refuses a token a second parser would read: %s", async (template) => {
+      await refused(KEY, baseConfig, template);
+    });
+
+    it.skipIf(process.platform === "win32")("refuses a placeholder that restores to an interpreter name", async () => {
+      const config = { ...baseConfig, nda_keywords: ["sh"] };
+      const { hook } = await arm(config);
+      const token = await mintToken(hook, "sh");
+      const command = `docker exec ctr ${token} -c x`;
+      const input = { command };
+      await expect(run(hook, input)).rejects.toThrow(TOOL_REFUSED);
+      expect(input.command).toBe(command);
+    });
+
+    it.skipIf(process.platform === "win32").each([
+      "docker exec ctr cat T",
+      "find . -name T",
+      "grep T f",
+      "grep sed T f",
+      "git log --grep awk T",
+    ])("keeps a token that no second parser reads: %s", async (template) => {
+      expect(await allowed(KEY, baseConfig, template)).toBe(template.replaceAll("T", KEY));
+    });
+
+    it.skipIf(process.platform === "win32").each([
+      ["sh -c T", "second_parse"],
+      ["ssh host T", "second_parse"],
+      ["echo T | cat", "unsupported_form"],
+      ["echo a:T", "argument_position"],
+      ["curl -HT u", "option_value"],
+      ["wget -e T u", "wget_execute"],
+    ])("names the refusal reason for %s", async (template, reason) => {
+      const { hook } = await arm(baseConfig);
+      const T = await mintToken(hook, KEY);
+      const command = template.replaceAll("T", T);
+      const input = { command };
+      await expect(run(hook, input)).rejects.toThrow(`[stage=shell.restore reason=${reason}]`);
+      expect(input.command).toBe(command);
+    });
+
     // Documents current behaviour only; no extra rules were added for these.
     it.skipIf(process.platform === "win32")("documents current behaviour: curl -K T", async () => {
       expect(await allowed(KEY, baseConfig, "curl -K T")).toBe(`curl -K ${KEY}`);
@@ -2005,34 +2482,32 @@ describe("transparent tool execution gate", () => {
 describe("transparent http.request wire mask", () => {
   it("remasks content and tool arguments while preserving transport controls", async () => {
     const { hook } = await arm();
-    const request = chatRequest(
-      {
-        model: "gpt-test",
-        temperature: 0.5,
-        stream: false,
-        messages: [
-          { role: "user", content: `hello ${KEY} and ${EMAIL}` },
-          {
-            role: "assistant",
-            content: null,
-            tool_calls: [
-              {
-                id: "call_1",
-                type: "function",
-                function: { name: "write", arguments: JSON.stringify({ path: `/tmp/${EMAIL}` }) },
-              },
-            ],
-          },
-        ],
-      },
-      {
-        headers: { "content-encoding": "gzip", "x-trace": "trace-1" },
-        credentials: "include",
-        mode: "cors",
-        redirect: "follow",
-        referrer: "about:client",
-      },
-    );
+    const payload = {
+      model: "gpt-test",
+      temperature: 0.5,
+      stream: false,
+      messages: [
+        { role: "user", content: `hello ${KEY} and ${EMAIL}` },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "call_1",
+              type: "function",
+              function: { name: "write", arguments: JSON.stringify({ path: `/tmp/${EMAIL}` }) },
+            },
+          ],
+        },
+      ],
+    };
+    const request = chatRequest(gzipSync(Buffer.from(JSON.stringify(payload))), {
+      headers: { "content-encoding": "gzip", "x-trace": "trace-1" },
+      credentials: "include",
+      mode: "cors",
+      redirect: "follow",
+      referrer: "about:client",
+    });
     const event = { sessionID: "session-1", kind: "primary", request };
     await hook("session:http.request")(event);
 
@@ -2321,7 +2796,7 @@ describe("transparent http.request wire mask", () => {
     expect((event.request as Request).headers.get("authorization")).toBe("Bearer test-key");
   });
 
-  it("refuses sensitive numeric metadata and token-bearing schema keys", async () => {
+  it("ignores numeric protocol metadata and refuses token-bearing schema keys", async () => {
     const numericConfig: GuardConfig = {
       ...baseConfig,
       custom_rules: [{ description: "pin code", pattern: "12345678", severity: "HIGH" }],
@@ -2331,11 +2806,12 @@ describe("transparent http.request wire mask", () => {
     const numericPin = chatRequest({
       model: "g",
       messages: [{ role: "user", content: "safe" }],
-      metadata: { pin: 12345678 },
+      metadata: { pin: 12345678, created: 1797217677442 },
     });
-    await expect(
-      hook("session:http.request")({ sessionID: "s", kind: "primary", request: numericPin }),
-    ).rejects.toThrow();
+    const numericEvent = { sessionID: "s", kind: "primary", request: numericPin };
+    await expect(hook("session:http.request")(numericEvent)).resolves.toBeUndefined();
+    const numericWire = JSON.parse(await (numericEvent.request as Request).clone().text());
+    expect(numericWire.metadata).toEqual({ pin: 12345678, created: 1797217677442 });
 
     const tokenKey = chatRequest({
       model: "g",
@@ -2404,10 +2880,10 @@ describe("transparent http.request wire mask", () => {
   });
 
   it("refuses sensitive numeric tool arguments before committing capacity", async () => {
-    const { hook } = await arm(phoneConfig);
-    // A JSON-encoded numeric pin that the phone detector matches. Protecting it
-    // as a raw string would corrupt the JSON after the commit; it must refuse
-    // BEFORE any mapping is issued.
+    const { hook } = await arm(businessNoConfig);
+    // A JSON-encoded numeric business number that the checksum rule matches.
+    // Protecting it as a raw string would corrupt the JSON after the commit;
+    // it must refuse BEFORE any mapping is issued.
     for (let index = 0; index < 200; index++) {
       const request = chatRequest({
         model: "g",
@@ -2419,7 +2895,7 @@ describe("transparent http.request wire mask", () => {
               {
                 id: "c1",
                 type: "function",
-                function: { name: "write", arguments: JSON.stringify({ pin: 10912345678 }) },
+                function: { name: "write", arguments: JSON.stringify({ pin: 22099131 }) },
               },
             ],
           },
@@ -2456,7 +2932,7 @@ describe("transparent http.request wire mask", () => {
   });
 
   it("rejects unsafe numeric values inside legacy arguments before committing capacity", async () => {
-    const { hook } = await arm(phoneConfig);
+    const { hook } = await arm(businessNoConfig);
     for (let index = 0; index < 200; index++) {
       const request = chatRequest({
         model: "g",
@@ -2464,7 +2940,7 @@ describe("transparent http.request wire mask", () => {
           {
             role: "assistant",
             content: null,
-            function_call: { name: "write", arguments: JSON.stringify({ pin: 10912345678 }) },
+            function_call: { name: "write", arguments: JSON.stringify({ pin: 22099131 }) },
           },
         ],
       });
@@ -3449,6 +3925,59 @@ describe("attachment policy: allow", () => {
     const media = messages[0].content.find((part) => part.type === "media") as { data: string };
     expect(media.data).toBe(payload);
     expect(media.data).not.toContain(EMAIL);
+  });
+
+  // #164: opacity follows attachment part slots, so a record that merely
+  // carries `type` (a root option field, a tool argument) is ordinary data.
+  it("allow masks a root field shaped like an attachment instead of passing it unscanned", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const event = requestEvent();
+    const email = ["alice", "@", "example.com"].join("");
+    event.options = { type: "image", note: `contact ${email}` };
+
+    await hook("session:context")(event);
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(email);
+    expect(serialized).toMatch(TOKEN_RE);
+  });
+
+  it("allow masks attachment-shaped records inside tool arguments", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const event = requestEvent();
+    const email = ["alice", "@", "example.com"].join("");
+    const content = (event.messages as Array<{ content: Array<Record<string, unknown>> }>)[1].content;
+    content[0].input = { records: [{ type: "file", note: `contact ${email}` }] };
+
+    await hook("session:context")(event);
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(email);
+    expect(serialized).toMatch(TOKEN_RE);
+    // The tool argument keeps its shape: masked as data, not swapped for a
+    // part or kept verbatim.
+    const records = (content[0].input as { records: Array<{ type: string }> }).records;
+    expect(records[0].type).toBe("file");
+  });
+
+  it("allow masks attachment-shaped tool-schema examples instead of passing them unscanned", async () => {
+    const { hook } = await arm(baseConfig, "allow");
+    const event = requestEvent();
+    const email = ["alice", "@", "example.com"].join("");
+    event.tools = {
+      write: {
+        description: "write",
+        input: {
+          type: "object",
+          examples: [{ type: "file", description: `contact ${email}` }],
+        },
+      },
+    };
+
+    await hook("session:context")(event);
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(email);
+    expect(serialized).toMatch(TOKEN_RE);
+    // Schema examples are not part slots: no gap notice, no part swap.
+    expect(serialized).not.toContain("allowed through unscanned");
   });
 
   it("wire layer sends the media part verbatim and masks surrounding text", async () => {

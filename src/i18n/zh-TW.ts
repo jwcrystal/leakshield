@@ -8,6 +8,7 @@ export const zhTW = {
     "⛔ 建議先處理上述敏感項目後再傳送給 AI 服務。請用假資料、佔位符或移除敏感欄位後再重試。",
   "scan.warning_encoded": "編碼檢測: {types}",
   "scan.warning_truncated": "內容截斷",
+  "scan.warning_decode_budget": "編碼內容未完整掃描：解碼量超過預算",
   "scan.warning_zero_width": "零寬字符",
   "scan.warning_suspicious_unicode": "可疑 Unicode",
 

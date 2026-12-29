@@ -26,15 +26,34 @@ export interface CustomRuleConfig {
   path?: string[];
 }
 
+/** Request body and WS frame cap bounds. The ceiling keeps a finite memory bound
+ * even when a config raises the default for long sessions. */
+export const MIN_MAX_BODY_BYTES = 1024 * 1024;
+export const MAX_MAX_BODY_BYTES = 32 * 1024 * 1024;
+export const DEFAULT_MAX_BODY_BYTES = 8 * 1024 * 1024;
+
+/** Combined input+output per-operation budget bounds. */
+export const MIN_MAX_OPERATION_UNITS = 1024 * 1024;
+export const MAX_MAX_OPERATION_UNITS = 64 * 1024 * 1024;
+export const DEFAULT_MAX_OPERATION_UNITS = 16 * 1024 * 1024;
+
 export interface GuardConfig {
   nda_keywords: string[];
   private_domains: string[];
   custom_rules: CustomRuleConfig[];
   settings: {
     max_chars: number;
+    /** Request body and WS frame byte cap. Omitted uses DEFAULT_MAX_BODY_BYTES; response reads stay at 4 MiB. */
+    max_body_bytes?: number;
+    /** Combined input+output UTF-16 units for one protect/restore operation. Omitted uses DEFAULT_MAX_OPERATION_UNITS. */
+    max_operation_units?: number;
     show_line_numbers: boolean;
     preview_length: number;
-    encoding_detection: boolean;
+    /**
+     * Encode decode depth: 0 off, 1 decode one layer, 2 also decode the
+     * output of that layer (nested).
+     */
+    encoding_depth: 0 | 1 | 2;
     env_files?: string[];
     /** Built-in rule id → enabled. Absent id = the rule's own default (opt-in rules stay off). */
     rule_overrides?: Record<string, boolean>;
@@ -67,6 +86,9 @@ export const FINDING_TYPES = [
   "PII_PHONE_TW",
   "PII_PHONE_INTL",
   "PII_ID_TW",
+  "PII_PASSPORT",
+  "PII_SSN",
+  "TW_BUSINESS_NO",
   "DB_CONNECTION",
   "PRIVATE_DOMAIN",
   "NDA_KEYWORD",
@@ -76,6 +98,8 @@ export const FINDING_TYPES = [
   "PII_IBAN",
   "PII_IP",
   "PII_URL",
+  "PII_ADDRESS",
+  "PII_BIC",
   "ENCODED",
 ] as const;
 
@@ -129,6 +153,26 @@ export interface RedactResult {
   summary: string;
 }
 
+/** A UTF-16 code-unit span, half-open [start, end). */
+export interface Utf16Span {
+  start: number;
+  end: number;
+}
+
+/**
+ * The context a `Rule.validate` callback receives.
+ *
+ * `tokens` lists the spans of placeholders this session already issued, in the
+ * SAME representation as `text` (and therefore only present when the caller
+ * knows that representation's ownership). It is absent for plain scans of
+ * user-supplied text, where byte shape alone is not proof of ownership.
+ */
+export interface RuleValidationContext {
+  text: string;
+  index: number;
+  tokens?: readonly Utf16Span[];
+}
+
 export interface Rule {
   type: FindingType;
   severity: Finding["severity"];
@@ -160,9 +204,10 @@ export interface Rule {
    * `context` carries the scanned text and the match offset for rules whose
    * meaning depends on surrounding syntax (an email-shaped span that is really
    * an SSH remote authority). It is supplied by the engine, never by callers
-   * that only know the matched string.
+   * that only know the matched string. `context.tokens` holds the session's
+   * issued placeholder spans when the caller knows them.
    */
-  validate?: (match: string, context: { text: string; index: number }) => boolean;
+  validate?: (match: string, context: RuleValidationContext) => boolean;
   /**
    * Characters at the start of `pattern`'s match that are syntax, not the
    * finding. The engine reports and redacts from `match.index + skipPrefix`.

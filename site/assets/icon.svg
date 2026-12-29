@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="leakshield-title">
+  <title id="leakshield-title">LeakShield</title>
+  <path d="M256 40 424 100Q436 104 436 118V250C436 374 366 444 262 476Q256 478 250 476C146 444 76 374 76 250V118Q76 104 88 100Z" fill="#f1f5f9" stroke="#1e293b" stroke-width="28" stroke-linejoin="round"/>
+  <rect x="146" y="200" width="44" height="26" rx="13" fill="#94a3b8"/>
+  <rect x="206" y="190" width="164" height="46" rx="6" fill="#0b0b0b"/>
+  <rect x="146" y="262" width="220" height="26" rx="13" fill="#94a3b8"/>
+  <rect x="146" y="314" width="120" height="26" rx="13" fill="#94a3b8"/>
+  <rect x="278" y="306" width="88" height="42" rx="6" fill="#0b0b0b"/>
+</svg>

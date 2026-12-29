@@ -22,7 +22,7 @@ describe("PEM full-block protection (end to end)", () => {
       max_chars: 200000,
       show_line_numbers: true,
       preview_length: 60,
-      encoding_detection: true,
+      encoding_depth: 1,
     },
   };
 
@@ -80,6 +80,17 @@ describe("buildRedactedContent", () => {
     ];
     const result = buildRedactedContent(content, findings);
     expect(result).toBe("key = [REDACTED_API_KEY];");
+  });
+
+  it("gives the new identifier types their own placeholders", () => {
+    const content = "abc DEF 12345678";
+    const findings = [
+      finding({ type: "PII_PASSPORT", match_start: 0, match_end: 3, match_text: "abc" }),
+      finding({ type: "PII_SSN", match_start: 4, match_end: 7, match_text: "DEF" }),
+      finding({ type: "TW_BUSINESS_NO", match_start: 8, match_end: 16, match_text: "12345678" }),
+    ];
+    const result = buildRedactedContent(content, findings);
+    expect(result).toBe("[REDACTED_PASSPORT] [REDACTED_SSN] [REDACTED_BUSINESS_NO]");
   });
 
   it("replaces secrets/passwords with [REDACTED_PASSWORD]", () => {

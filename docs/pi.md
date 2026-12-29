@@ -6,17 +6,37 @@ Verified against pi **1.6.0**. The doctor accepts `>= 1.6.0 < 2.0.0`; only 1.6.0
 
 ## How it works
 
-pi builds its provider clients per request and resolves `fetch` at that point (`options.fetch ?? globalThis.fetch`), including compaction and branch summaries. Wrapping the global fetch therefore covers the same traffic the [OpenCode plugin](README.md#opencode-plugin-recommended) covers through its wire hook, with no proxy and no launcher.
+pi builds its provider clients per request and resolves `fetch` at that point (`options.fetch ?? globalThis.fetch`), including compaction and branch summaries. Wrapping the global fetch therefore covers the same traffic the [OpenCode plugin](opencode.md) covers through its wire hook, with no proxy and no launcher.
 
 | Layer | Responsibility |
 |---|---|
 | `src/adapters/pi/guard.ts` | Wraps `globalThis.fetch`: masks provider requests, restores assistant text in the reply, passes unrelated fetch traffic through, refuses unknown routes and transports it cannot see |
 | `src/adapters/pi/extension.ts` | Binds the pi session and model, blocks input and tools when the model cannot be protected, restores tool arguments at `tool_call` |
-| `src/adapters/pi/tool-policy.ts` | pi's `HostToolPolicy`: read/write/edit/bash/powershell fields, unknown and MCP tools refused |
+| `src/adapters/pi/tool-policy.ts` | pi's `HostToolPolicy`: read/write/edit/bash/powershell fields, unknown and MCP tools refused, codemode scripts restored at their inner calls |
 
 pi's own provider traffic is guarded wherever LeakShield sits in the load order: the SDKs resolve `fetch` per request. What position changes is other extensions: one loaded earlier that keeps the raw fetch (or a client built from it) reaches the provider unmasked. First position is therefore recommended, not required for pi itself, and the doctor reports when LeakShield is not first.
 
 ## Install
+
+LeakShield is also a pi package: its manifest points pi at the compiled extension, while the default package entry remains the OpenCode plugin. Install the published package with:
+
+```bash
+pi install npm:leakshield
+```
+
+pi support starts at 0.4.0. To run a local build instead, register the package directory:
+
+```bash
+npm ci
+npm run build
+pi install "$PWD"
+```
+
+pi records this in `settings.packages` and discovers the extension from `package.json`; do not also add the same extension to `settings.extensions`. `pi remove <same-source>` removes the registration. `pi install` does not add the `leakshield` command to your shell PATH. To check a source build, run `node dist/cli.js --doctor pi`; for a pi-managed npm install, run `node ~/.pi/agent/npm/node_modules/leakshield/dist/cli.js --doctor pi` (adjust for `PI_CODING_AGENT_DIR`).
+
+Doctor recognizes user npm and local-directory registrations when the installed manifest declares the extension and its file exists. It reports `PARTIAL` because package/CLI/project load order is not verified. Empty extension filters are reported as disabled; other resource filters, git sources and project-only registrations are not verified. This is a configuration check, not proof that pi loaded the package; after installation, try a synthetic canary. pi may warn and continue without a package that failed to install or load.
+
+### Explicit extension path
 
 Add the extension to pi's `settings.json` (`~/.pi/agent/settings.json`). First position is recommended so that an extension loaded earlier cannot hold the raw fetch:
 
@@ -48,7 +68,7 @@ Then check the setup:
 leakshield --doctor pi
 ```
 
-`LEAKSHIELD_CONFIG` selects the guard config file, the same way `--config` does for the Claude Code proxy. Without it, the usual discovery applies (`config/guard.config.yaml` in the working directory, then `~/.leakshield/guard.config.yaml`).
+`LEAKSHIELD_CONFIG` selects the guard config file, the same way `--config` does for the Claude Code proxy. Without it, the usual discovery applies (`.leakshield/guard.config.yaml` in the working directory, then the deprecated `config/guard.config.yaml`, then `~/.leakshield/guard.config.yaml`). A path that does not exist makes the extension throw while pi loads it, so pi exits with `Failed to load extension` instead of running with the built-in defaults.
 
 The extension needs Node.js 22.19 or later (pi 1.6's minimum) and a built LeakShield package. It is not served from the standalone Bun binaries; use the npm package or a checkout.
 
@@ -58,7 +78,7 @@ The guard speaks the three pi wire APIs it has shared Core support for:
 
 | pi `api` | Endpoint | Verified |
 |---|---|---|
-| `openai-completions` | `POST …/chat/completions` | unit + real pi process (stub) |
+| `openai-completions` | `POST …/chat/completions` | unit + real pi process (stub, and one live provider run) |
 | `anthropic-messages` | `POST …/messages` | unit + real pi process (stub) |
 | `openai-responses` | `POST …/responses` | unit + real pi process (stub) |
 
@@ -97,6 +117,7 @@ pi keeps its own credential and configuration. The extension runs inside the pi 
   - `bash` and `powershell`: restored only in complete argument words where the original is shell-safe; command position, option injection, quoting and metacharacters refuse the call.
   - Shell restoration follows the same literal-argument subset as the OpenCode plugin: a placeholder may be a complete unquoted or whole-word quoted argument, a `curl`/`http` embedded value, or sit before a single trailing `>`/`>>` with a static filename. Pipelines, command chaining, expansions, `<`/`2>` redirection and a tokenized redirect target refuse the call. Token-free commands are unchanged.
   - Unknown, MCP and custom tools: a placeholder refuses the call. Their arguments may be forwarded to a remote service outside this session's mapping.
+  - `codemode`: the script source keeps placeholders literal. The QuickJS sandbox has no network, file system or timers, and pi re-fires `tool_call` for every call the script makes, so the rules above apply at that inner call and an unknown tool called from a script is still refused there (ADR-0007). The script sees that refusal as a tool error and keeps running.
 
 ## Parity with the OpenCode plugin
 
@@ -106,7 +127,6 @@ Shared contract:
 
 - model requests on the supported wire APIs are masked in-process before they are sent; a masking failure or an unknown request shape is refused, not forwarded;
 - assistant text in the reply is restored for display, and tool arguments are restored only at the local execution boundary;
-- a placeholder for an unknown, MCP or custom tool refuses the call;
 - transports the adapter cannot see are refused when the model is selected;
 - the credential stays in the host process; neither adapter isolates it from the host;
 - mapping persistence is opt-in, with the same encrypted store and key ladder.
@@ -117,6 +137,15 @@ Host-specific, and not a contract difference:
 - read-only `GET`/`HEAD` requests (model catalogs) pass in pi; OpenCode's hook does not receive them.
 - pi refuses the Codex WebSocket transport; OpenCode has a WebSocket frame adapter.
 - pi's load order matters for other extensions; OpenCode's host hook does not depend on plugin order.
+- an unknown, MCP or custom tool refuses a placeholder in pi and restores it by field in OpenCode, whose tools run inside the host process (ADR-0001, ADR-0006).
+
+## Attachments
+
+Media, image and file parts are binary content the masker cannot scan. The default policy, `block`, refuses a provider request that carries one. Set `LEAKSHIELD_PI_ATTACHMENTS=allow` to send attachments through **unscanned** — an explicit decision that you vouch for their content. An invalid value makes the extension throw while pi loads it. The extension reads the variable when it installs the guard, so change it and restart pi; reloading the extension alone keeps the original policy.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LEAKSHIELD_PI_ATTACHMENTS` | `block` | `block` refuses attachment parts; `allow` sends them unscanned |
 
 ## Sessions and persistence
 
@@ -160,14 +189,17 @@ The declared coverage, and the residuals that qualify it, are printed by `leaksh
 - pi's own requests are guarded regardless of load position. An extension loaded before LeakShield can keep the raw fetch (or a client built from it) and reach the provider unmasked; one loaded after it sees the guard. Loading LeakShield first removes the earlier case.
 - Providers outside the three wire APIs are refused, not guarded.
 - A model switch is applied on `model_select`, re-read at each `before_agent_start`, and re-read again on `input`, the last hook before a run starts. `before_agent_start` cannot cancel a run, so a switch that fired none of those events would rely on the per-request fetch guard; an unsupported API is refused as soon as the model is known, and a non-fetch transport that reached a request unnoticed is not cancellable.
-- Images and attachments follow LeakShield's `block` policy in this adapter; they are replaced rather than forwarded.
+- Images and attachments are refused under the default `block` policy; `LEAKSHIELD_PI_ATTACHMENTS=allow` sends them unscanned.
 - This is a model-boundary control, not an OS egress firewall. Any local process, including a user shell, can still send data directly; the OpenCode plugin has the same scope, so OS-level egress is a deployment concern rather than a host-adapter gap.
 - Interactive TUI rendering was not part of the runtime verification; print mode and the wire scripts cover the transport.
 
 ## Verification
 
 - `node scripts/e2e/run-pi-wire.mjs <pi> openai-completions|anthropic-messages|openai-responses` — real pi, recording stub, one request per format, placeholder at the stub, restored display.
+- `node scripts/e2e/run-pi-package.mjs <absolute-pi-path>` — after building, packs and installs the npm artifact into an isolated directory, then uses real pi 1.6.0 to install/discover/check/remove that local package on all three APIs. No publishing or live provider credentials; dependencies install from npm. See the [package-install evidence](evidence/2026-11-24-pi-package-install.md).
 - `node scripts/e2e/run-pi-extension.mjs <pi>` — real pi, scripted read → write → edit → bash → `--continue`, with the original values reaching only the local tools.
+- `node scripts/e2e/run-pi-codemode.mjs <pi>` — real pi with `codemode` enabled, a script carrying a placeholder: the inner `read` gets the restored path, an inner custom tool is refused and never runs, and the provider never sees the original value.
 - `node scripts/e2e/run-pi-compaction-refusal.mjs <pi>` — real pi, a conversation on a guarded model, then a switch to a `bedrock-converse-stream` model: manual compaction is cancelled and nothing reaches the provider.
 - `node scripts/e2e/run-pi-config-refusal.mjs <pi>` — an invalid `LEAKSHIELD_PI_PERSIST` value: pi exits 1 with `Failed to load extension` and no request.
+- Real provider on macOS: print mode against Command Code's `openai-completions` endpoint with a synthetic canary. Asked for the identifier's length and first four characters, the model returned the placeholder's; the reply was restored, and a `bash` call carrying the placeholder was refused. No request body was captured, so this is response-based evidence for masking, not proof that no copy appeared elsewhere in the request. See the [real-provider evidence](evidence/2026-11-24-pi-real-provider.md).
 - Record and transport audit: [2026-11-23-pi-extension.md](evidence/2026-11-23-pi-extension.md) and [2026-11-23-pi-fetch-gap-audit.md](evidence/2026-11-23-pi-fetch-gap-audit.md).

@@ -24,7 +24,7 @@ describe("rules of one type matching at one offset", () => {
   });
 
   it("keeps the highest severity with encoding detection on", () => {
-    const config = configWith([{ ...LOW, pattern: "alpha" }, { ...HIGH, pattern: "alpha" }], { encoding_detection: true });
+    const config = configWith([{ ...LOW, pattern: "alpha" }, { ...HIGH, pattern: "alpha" }], { encoding_depth: 1 });
     expect(scanText("alpha", config).findings.map((f) => f.severity)).toEqual(["HIGH"]);
   });
 

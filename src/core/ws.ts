@@ -20,7 +20,6 @@ const ROUTE_ERROR = "LeakShield blocked a request on an unsupported route.";
 const FRAME_ERROR = "LeakShield blocked an unsupported or malformed WebSocket frame.";
 const ATTRIBUTION_ERROR = "LeakShield blocked a WebSocket frame that could not be matched to a request.";
 const LIMIT_ERROR = "LeakShield blocked an oversized WebSocket buffer.";
-const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 const MAX_LANES = 1024;
 const MAX_CHANNELS = 256;
 const MAX_CHANNEL_BYTES = 65_536;
@@ -51,9 +50,9 @@ function laneKey(event: Event): string {
   return key;
 }
 
-function parseFrame(frame: unknown): Event {
+function parseFrame(frame: unknown, limit: number): Event {
   if (typeof frame !== "string") throw new Error(FRAME_ERROR);
-  if (bytes(frame) > MAX_FRAME_BYTES) throw new Error(LIMIT_ERROR);
+  if (bytes(frame) > limit) throw new Error(LIMIT_ERROR);
   let value: unknown;
   try { value = JSON.parse(frame); } catch { throw new Error(FRAME_ERROR); }
   if (!record(value) || typeof value.type !== "string") throw new Error(FRAME_ERROR);
@@ -65,6 +64,7 @@ export function createResponsesWebSocketAdapter(
   wireProtection: boolean,
   hasProtectedContext: (event: Event) => boolean = () => false,
 ) {
+  const maxFrameBytes = service.maxBodyBytes;
   const lanes = new Map<string, Lane>();
   let hookOnlyNoticed = false;
   let totalBytes = 0;
@@ -134,7 +134,7 @@ export function createResponsesWebSocketAdapter(
         lane.sent = true;
         return event.frame;
       }
-      const body = parseFrame(event.frame);
+      const body = parseFrame(event.frame, maxFrameBytes);
       if (body.type !== "response.create") throw new Error(FRAME_ERROR);
       let frame = String(event.frame);
       if (wireProtection) {
@@ -167,7 +167,7 @@ export function createResponsesWebSocketAdapter(
         return event.frame;
       }
       if (!lane.sent || lane.terminal) throw new Error(ATTRIBUTION_ERROR);
-      const chunk = parseFrame(event.frame);
+      const chunk = parseFrame(event.frame, maxFrameBytes);
       const type = String(chunk.type);
       const response = record(chunk.response) ? chunk.response : undefined;
       if (type === "response.created") {
@@ -221,7 +221,7 @@ export function createResponsesWebSocketAdapter(
     receiveOnly(event: Event): string {
       if (wireProtection || !hasProtectedContext(event)) throw new Error(ATTRIBUTION_ERROR);
       const key = laneKey(event);
-      const chunk = parseFrame(event.frame);
+      const chunk = parseFrame(event.frame, maxFrameBytes);
       if (chunk.type === "response.created") {
         const previous = lanes.get(key);
         if (!previous || !previous.sent || previous.terminal) {
@@ -243,7 +243,7 @@ export function createResponsesWebSocketAdapter(
       if (!lane) return undefined;
       let frame: string | undefined;
       try {
-        const chunk = parseFrame(event.frame);
+        const chunk = parseFrame(event.frame, maxFrameBytes);
         const id = record(chunk.response) ? chunk.response.id : chunk.response_id;
         if (lane.sent && !lane.terminal && lane.responseID !== undefined && (id === undefined || id === lane.responseID) &&
           RESPONSES_TEXT_DELTA_TYPES.has(String(chunk.type)) && typeof chunk.delta === "string") {

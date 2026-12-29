@@ -2,6 +2,7 @@ import { types } from "node:util";
 import {
   containsTokenPrefix,
   createPseudonymizer,
+  type PseudonymFailure,
   type PseudonymFailureReason,
   type PseudonymizerService,
 } from "../decision/pseudonymization.js";
@@ -27,20 +28,24 @@ import {
 import { createResponsesWebSocketAdapter } from "./ws.js";
 import {
   parseSupportedShellArguments,
+  type ShellArgumentRefusal,
   ToolLeafPolicy,
   warnDegradation,
   isShellSafeOriginal,
   commandAllowsEmbeddedTokens,
   isWgetExecuteCommand,
+  isSecondParseCommandName,
   TOKEN_SCAN,
   NEAR_MISS_V2_HEAD,
+  HAS_V2_HEAD,
   NEAR_MISS_V2_SEGMENT_LETTERS,
   NEAR_MISS_V2_CATEGORIES,
   collectNearMissLetters,
   createInertPositionCheck,
 } from "./tool-restore-policy.js";
-import type { GuardConfig } from "../types.js";
-import { BUILTIN_RULES } from "../rules/builtin.js";
+import { DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_OPERATION_UNITS, type GuardConfig } from "../types.js";
+import { canonicalSgp2 } from "./placeholder-grammar.js";
+import { walkContentNumbers } from "./numeric-content.js";
 
 export type RecordLike = { [key: string]: unknown };
 
@@ -48,6 +53,8 @@ export type RecordLike = { [key: string]: unknown };
 
 export const INITIALIZATION_ERROR =
   "LeakShield initialization failed, so the request was blocked before anything was sent.";
+export const NO_REASON_HINT =
+  "Run `leakshield --doctor` to see why, fix it and restart OpenCode.";
 export const PROTECT_FAILED_ERROR =
   "LeakShield blocked a model request because it could not be masked safely.";
 export const ATTRIBUTION_ERROR =
@@ -60,8 +67,25 @@ const TOOL_UNKNOWN_MAPPING_ERROR =
   "LeakShield blocked this tool call before execution: a placeholder has no mapping in this session. The tool did not run. Reread the source and rebuild the affected arguments from current references; rereading does not make an old placeholder valid. If it is refused again, stop retrying and ask the user.";
 const TOOL_RESTORE_LIMIT_ERROR =
   "LeakShield blocked this tool call because its arguments are too large to restore safely. Use smaller arguments and try again.";
-const TOOL_SHELL_CONTEXT_ERROR =
-  "LeakShield blocked this tool call because the shell command's quoting is not supported. Use a simple command with plain arguments, or a different tool.";
+type ShellRestoreReason = ShellArgumentRefusal | "argument_position" | "option_value" | "unsafe_original" | "wget_execute";
+const TOOL_SHELL_REASONS: Record<ShellRestoreReason, string> = {
+  unsupported_form:
+    "the shell command's quoting, syntax or redirect is not in the supported literal-argument form. Rewrite it as a simple command with plain arguments, or use a different tool.",
+  second_parse:
+    "this command, or a shell or interpreter named in its arguments, would read the restored value again and could change the command's structure. Use a simple command with plain arguments, or a different tool.",
+  argument_position:
+    "a placeholder must be a complete argument word of a simple command (or inside a plain argument to curl or http). Move it into its own argument, or use a different tool.",
+  option_value:
+    "a placeholder may follow an option only as --name=value; short options could change meaning after restoration. Write --name=<placeholder> instead, or use a different tool.",
+  unsafe_original:
+    "the protected value contains characters that are not safe inside this argument's quoting, so restoring it could change the shell command's structure. Use quoting that fits the value, or pass it to a different tool as a plain argument.",
+  wget_execute:
+    "wget -e/--execute reads its value as configuration and parses it again, so the placeholder cannot be restored there. Use another option or a different tool.",
+};
+/** Refusal for a shell argument that cannot safely carry the restored value. */
+function shellRestoreError(reason: ShellRestoreReason): string {
+  return `LeakShield blocked this tool call; the tool did not run. Reason: ${TOOL_SHELL_REASONS[reason]} [stage=shell.restore reason=${reason}]`;
+}
 const TOOL_CODE_CONTEXT_ERROR =
   "LeakShield blocked this tool call because a protected value cannot be safely inserted into code. Pass the value through a plain argument or a file instead, or ask the user.";
 const TOOL_CODE_POSITION_ERROR =
@@ -105,6 +129,23 @@ function prepareMaskError(reason: PseudonymFailureReason, config: GuardConfig): 
   return `${marker} A string, before or after masking, exceeded settings.max_chars (${maxChars}). Raise settings.max_chars or split the content.`;
 }
 
+/** Content-free diagnostics for a refused prepare.mask: fixed counter names and
+ * UTF-16 character counts, never the refused text. */
+function maskFailureDetail(failure: PseudonymFailure, input: RecordLike): string {
+  const limit = failure.limit === undefined ? "" : ` limit=${failure.limit.kind} value=${failure.limit.value}`;
+  const sizes = (["system", "messages", "options", "tools"] as const)
+    .map((field) => {
+      if (input[field] === undefined) return `${field}=0`;
+      try {
+        return `${field}=${JSON.stringify(input[field])?.length ?? 0}`;
+      } catch {
+        return `${field}=?`;
+      }
+    })
+    .join(" ");
+  return `prepare.mask reason=${failure.reason}${limit} chars ${sizes}`;
+}
+
 /**
  * Bound on distinct session identities retained for disposal. The core already
  * caps committed sessions; this bounds identities seen with safe-only content
@@ -115,15 +156,15 @@ const MAX_TRACKED_SESSIONS = 4096;
 /**
  * The core's small standalone defaults are not a whole model-history budget.
  * Match its mapping-session ceiling to the guard's existing bookkeeping cap.
- * HTTP bodies and WS frames are already capped at 4 MiB; allow 8 Mi UTF-16
- * units of combined input/output work for assembled requests. The node cap
- * bounds schema-heavy histories independently. Per-string scanner bounds,
+ * HTTP bodies and WS frames default to 8 MiB; allow 16 Mi UTF-16 units of
+ * combined input/output work for assembled requests. Both are configurable
+ * within bounds. The node cap bounds schema-heavy histories independently. Per-string scanner bounds,
  * depth and aggregate mapping-byte/entry caps remain unchanged.
  */
 const TRANSPARENT_LIMITS = {
   maxSessions: MAX_TRACKED_SESSIONS,
   maxNodes: 100000,
-  maxUnitsPerOperation: 8 * 1024 * 1024,
+  maxUnitsPerOperation: DEFAULT_MAX_OPERATION_UNITS,
 };
 
 // ─── Structural validation ───────────────────────────────────────────────────
@@ -282,8 +323,8 @@ function withOpaqueProviderState(plain: RecordLike, fn: (input: RecordLike) => R
  * part: binary or base64 content cannot be scanned, so it never crosses the
  * boundary — the conversation continues with a notice instead of the whole
  * session failing. (2026-10-05 product decision, owner-approved; spec
- * revised.) A media/file record found in a NON-part slot (a bare object
- * value) is an unexpected shape and still fails closed.
+ * revised.) A media/file record outside those slots is ordinary data: it is
+ * masked like any other value, never treated as a part (issue #164).
  */
 const ATTACHMENT_PLACEHOLDER_TEXT =
   "[leakshield: attachment omitted — binary content is never sent to the model]";
@@ -291,51 +332,64 @@ const ATTACHMENT_PLACEHOLDER_TEXT =
 const ATTACHMENT_ALLOW_NOTICE_TEXT =
   "[leakshield: attachment(s) allowed through unscanned per configuration — the user vouches for their content]";
 
+/** A media/file part slot: opaque to masking (dropped or passed unscanned). */
+function isAttachmentPart(item: unknown): boolean {
+  return isRecordLike(item) && (item.type === "media" || item.type === "file");
+}
+
 /**
- * Applies the attachment policy to a live event field.
- * "block": media/file parts in part arrays become omission-notice text parts
- * (the attachment is not sent; the conversation continues).
- * "allow": parts are left intact and ONE notice text part is appended to the
- * field so the choice stays visible to the user and the model.
- * A media/file record in a non-part slot (a bare object value) is an
- * unexpected shape and fails closed in BOTH policies.
+ * Visits every part array of a session event: the system array, each message's
+ * content, and a tool-result payload's value array. Nothing else is a part
+ * position — tool arguments, tool schemas and options are data, even when a
+ * record inside them carries `type: "file"` (issue #164).
  */
-function applyAttachmentPolicy(
-  value: unknown,
-  seen: WeakSet<object>,
-  policy: "block" | "allow",
-): boolean {
-  if (value === null || typeof value !== "object") return false;
-  if (seen.has(value)) return false;
-  seen.add(value);
-  const isAttachment = (item: unknown): boolean =>
-    isRecordLike(item) && (item.type === "media" || item.type === "file");
-  let changed = false;
-  if (Array.isArray(value)) {
-    for (let index = 0; index < value.length; index++) {
-      const item = value[index];
-      if (isAttachment(item)) {
-        if (policy === "block") {
-          value[index] = { type: "text", text: ATTACHMENT_PLACEHOLDER_TEXT };
-          changed = true;
-        }
-        // allow mode: leave the attachment intact; the caller appends the notice.
-      } else if (applyAttachmentPolicy(item, seen, policy)) {
-        changed = true;
+function forEachAttachmentPartArray(
+  event: RecordLike,
+  visit: (parts: unknown[], path: string) => void,
+): void {
+  if (Array.isArray(event.system)) visit(event.system, "system");
+  if (!Array.isArray(event.messages)) return;
+  event.messages.forEach((message, messageIndex) => {
+    if (!isRecordLike(message) || !Array.isArray(message.content)) return;
+    const base = `messages.${messageIndex}.content`;
+    visit(message.content, base);
+    message.content.forEach((part, partIndex) => {
+      if (!isRecordLike(part) || part.type !== "tool-result") return;
+      const result = part.result;
+      if (isRecordLike(result) && result.type === "content" && Array.isArray(result.value)) {
+        visit(result.value, `${base}.${partIndex}.result.value`);
       }
+    });
+  });
+}
+
+/**
+ * Applies the attachment policy to a live event.
+ * "block": media/file parts become omission-notice text parts (the attachment
+ * is not sent; the conversation continues).
+ * "allow": parts are left intact; the caller appends ONE notice.
+ * Returns true when the event carries at least one attachment part.
+ */
+function applyAttachmentPolicy(event: RecordLike, policy: "block" | "allow"): boolean {
+  let found = false;
+  forEachAttachmentPartArray(event, (parts) => {
+    for (let index = 0; index < parts.length; index++) {
+      if (!isAttachmentPart(parts[index])) continue;
+      found = true;
+      if (policy === "block") parts[index] = { type: "text", text: ATTACHMENT_PLACEHOLDER_TEXT };
     }
-    return changed;
-  }
-  const record = value as RecordLike;
-  for (const key of Object.keys(record)) {
-    const item = record[key];
-    if (isAttachment(item)) {
-      // Not a parts-array slot: unexpected shape, fail closed.
-      throw new Error(PROTECT_FAILED_ERROR);
-    }
-    if (applyAttachmentPolicy(item, seen, policy)) changed = true;
-  }
-  return changed;
+  });
+  return found;
+}
+
+/**
+ * Attachment part records in a JSON projection of the event. Masking treats
+ * exactly these as opaque; every other record is scanned like ordinary data.
+ */
+function collectAttachmentParts(event: RecordLike, out: Array<Record<string, unknown>>): void {
+  forEachAttachmentPartArray(event, (parts) => {
+    for (const part of parts) if (isAttachmentPart(part)) out.push(part as Record<string, unknown>);
+  });
 }
 
 /**
@@ -356,25 +410,6 @@ function appendAllowNotice(event: RecordLike, found: boolean): void {
     message.content.push({ type: "text", text: ATTACHMENT_ALLOW_NOTICE_TEXT });
     return;
   }
-}
-
-function hasAttachmentPart(value: unknown, seen: WeakSet<object>): boolean {
-  if (value === null || typeof value !== "object") return false;
-  if (seen.has(value)) return false;
-  seen.add(value);
-  if (Array.isArray(value)) {
-    return value.some(
-      (item) =>
-        (isRecordLike(item) && (item.type === "media" || item.type === "file")) ||
-        hasAttachmentPart(item, seen),
-    );
-  }
-  const record = value as RecordLike;
-  return Object.values(record).some(
-    (item) =>
-      (isRecordLike(item) && (item.type === "media" || item.type === "file")) ||
-      hasAttachmentPart(item, seen),
-  );
 }
 
 /**
@@ -462,7 +497,10 @@ export function createGuardCore(
   dialect: { anthropicThinking?: "refuse" | "mask" } = {},
   hostToolPolicy?: HostToolPolicy,
 ): GuardCore | null {
-  const created = createPseudonymizer(config, TRANSPARENT_LIMITS);
+  const created = createPseudonymizer(config, {
+    ...TRANSPARENT_LIMITS,
+    maxUnitsPerOperation: config.settings.max_operation_units ?? TRANSPARENT_LIMITS.maxUnitsPerOperation,
+  });
   if (!created.ok) return null;
   const pseudonymizer: PseudonymizerService = created;
 
@@ -703,43 +741,15 @@ export function createGuardCore(
     }
     if (detectSensitive(text)) throw new Error(STRUCTURAL_SENSITIVE_ERROR);
   };
-  /** Rejects a snapshot whose numeric values scan as sensitive (never masked). */
-  const assertNumbersSafe = (value: unknown): void => {
-    if (typeof value === "number") {
-      if (detectSensitive(String(value))) throw new Error(PROTECT_FAILED_ERROR);
-      return;
-    }
-    if (value === null || typeof value !== "object") return;
-    if (Array.isArray(value)) {
-      for (const item of value) assertNumbersSafe(item);
-      return;
-    }
-    for (const item of Object.values(value as RecordLike)) assertNumbersSafe(item);
-  };
-
   /**
-   * Field-aware transport exemption for the opt-in URL rule. Transport
-   * positions (request URL, query values, header values) are infrastructure:
-   * masking or refusing an endpoint URL would break every request once the
-   * URL rule is enabled. Neutralizing URL matches BEFORE the strict checks
-   * removes both the direct findings and the percent-decoding hazard windows
-   * that would otherwise re-surface the URL text — while non-URL secrets
-   * (e.g. an API key encoded in a query value outside a URL match) still
-   * refuse. Only active when the URL rule itself is enabled; body-content
-   * URLs are unaffected (they are masked like any other finding).
+   * Rejects sensitive numbers at content positions only (never masked, so
+   * they refuse). Protocol metadata such as message/part timestamps, token
+   * counters, options and tool schemas is not content and is skipped.
    */
-  const urlRule = BUILTIN_RULES.find((rule) => rule.id === "url");
-  const urlRuleId = urlRule?.id;
-  const urlRuleOptIn = urlRule?.optIn === true;
-  const urlRuleActive =
-    urlRuleId !== undefined &&
-    (urlRuleId in (config.settings.rule_overrides ?? {})
-      ? config.settings.rule_overrides?.[urlRuleId] === true
-      : !urlRuleOptIn);
-  const neutralizeTransportUrls = (text: string): string => {
-    if (!urlRuleActive || urlRule === undefined) return text;
-    // Fresh RegExp per call: the shared rule pattern is stateful (/g).
-    return text.replace(new RegExp(urlRule.pattern.source, urlRule.pattern.flags), "url");
+  const assertNumbersSafe = (snapshot: RecordLike): void => {
+    walkContentNumbers([snapshot.system, snapshot.messages], (value) => {
+      if (detectSensitive(String(value))) throw new Error(PROTECT_FAILED_ERROR);
+    });
   };
 
   const transportService: TransportMaskingService = {
@@ -748,11 +758,12 @@ export function createGuardCore(
     restoreTextForDisplay: (sid, text) => pseudonymizer.restoreTextForDisplay(sid, text),
     detectSensitive,
     isStructuralIdentifierSafe: (sid, text) => pseudonymizer.isStructuralIdentifierSafe(sid, text),
-    transportDetectSensitive: (text) => detectSensitive(neutralizeTransportUrls(text)),
+    transportDetectSensitive: (text) => !pseudonymizer.isTextSafe(text, "transport"),
     isTransportIdentifierSafe: (sid, text) =>
-      pseudonymizer.isStructuralIdentifierSafe(sid, neutralizeTransportUrls(text)),
+      pseudonymizer.isStructuralIdentifierSafe(sid, text, "transport"),
     attachmentsPolicy,
     anthropicThinking: dialect.anthropicThinking ?? "refuse",
+    maxBodyBytes: config.settings.max_body_bytes ?? DEFAULT_MAX_BODY_BYTES,
   };
   const webSocket = createResponsesWebSocketAdapter(transportService, wireProtection, hasProtectedContext);
   /** Release only an explicitly deleted session; persisted rows keep their TTL. */
@@ -773,18 +784,29 @@ export function createGuardCore(
    * Publishes protected string leaves back into the live event in place. The
    * host keeps its own (possibly class-instance) option/message objects, so we
    * must mutate them rather than replace them with plain projections.
+   * A real attachment part slot is authoritative — its live value holds the
+   * bytes we promised to pass through, so it is never overwritten from the
+   * projection. That also keeps a masked value from being replaced by the
+   * original when the same object is aliased into a data position (#169).
    */
-  const publishInPlace = (original: unknown, protectedValue: unknown): void => {
+  const publishInPlace = (
+    original: unknown,
+    protectedValue: unknown,
+    path: string,
+    attachmentPaths: ReadonlySet<string>,
+  ): void => {
     if (original === null || typeof original !== "object") return;
     if (Array.isArray(original)) {
       if (!Array.isArray(protectedValue)) return;
       for (let index = 0; index < original.length; index++) {
+        const childPath = `${path}.${index}`;
+        if (attachmentPaths.has(childPath)) continue;
         const current = original[index];
         const next = protectedValue[index];
         if (typeof current === "string") {
           if (typeof next === "string" && next !== current) original[index] = next;
         } else {
-          publishInPlace(current, next);
+          publishInPlace(current, next, childPath, attachmentPaths);
         }
       }
       return;
@@ -799,9 +821,56 @@ export function createGuardCore(
       if (typeof current === "string") {
         if (typeof next === "string" && next !== current) record[key] = next;
       } else {
-        publishInPlace(current, next);
+        publishInPlace(current, next, `${path}.${key}`, attachmentPaths);
       }
     }
+  };
+
+  /**
+   * Puts the live attachment instances back into a protected projection that
+   * must replace its field (masking renamed an object key, so the live
+   * container cannot be mutated in place). Only the attachment part slots of
+   * `system` and `messages` are eligible: the projection holds their JSON form,
+   * and forwarding that would drop host methods the protocol serializer calls.
+   * Everything else — a record shaped like an attachment elsewhere, tool
+   * arguments, tool schemas — keeps the masked projection (issue #164).
+   */
+  const restoreAttachmentParts = (live: unknown, published: unknown): void => {
+    if (!Array.isArray(live) || !Array.isArray(published)) return;
+    for (let index = 0; index < live.length && index < published.length; index++) {
+      if (isAttachmentPart(live[index]) && isAttachmentPart(published[index])) {
+        published[index] = live[index];
+      }
+    }
+  };
+
+  const keepLiveAttachments = (
+    field: "system" | "messages" | "options" | "tools",
+    live: unknown,
+    published: unknown,
+  ): unknown => {
+    if (attachmentsPolicy !== "allow") return published;
+    if (field === "system") {
+      restoreAttachmentParts(live, published);
+      return published;
+    }
+    if (field !== "messages" || !Array.isArray(live) || !Array.isArray(published)) return published;
+    for (let index = 0; index < live.length && index < published.length; index++) {
+      const liveMessage = live[index];
+      const publishedMessage = published[index];
+      if (!isRecordLike(liveMessage) || !isRecordLike(publishedMessage)) continue;
+      restoreAttachmentParts(liveMessage.content, publishedMessage.content);
+      if (!Array.isArray(liveMessage.content) || !Array.isArray(publishedMessage.content)) continue;
+      for (let part = 0; part < liveMessage.content.length && part < publishedMessage.content.length; part++) {
+        const livePart = liveMessage.content[part];
+        const publishedPart = publishedMessage.content[part];
+        if (!isRecordLike(livePart) || !isRecordLike(publishedPart) || livePart.type !== "tool-result") continue;
+        if (!isRecordLike(livePart.result) || livePart.result.type !== "content") continue;
+        if (!isRecordLike(publishedPart.result)) continue;
+        restoreAttachmentParts(livePart.result.value, publishedPart.result.value);
+      }
+    }
+    return published;
   };
 
   /** True when two JSON values have identical key/array structure. */
@@ -831,38 +900,67 @@ export function createGuardCore(
     }
   };
 
-  const assertPublishable = (value: unknown, seen: WeakSet<object>): void => {
+  const assertPublishable = (
+    value: unknown,
+    path: string,
+    attachmentPaths: ReadonlySet<string>,
+    active: WeakSet<object>,
+  ): void => {
     if (value === null || typeof value !== "object") return;
     if (types.isProxy(value)) throw new Error(PROTECT_FAILED_ERROR);
-    if (seen.has(value)) return;
-    seen.add(value);
-    if (Object.isFrozen(value)) throw new Error(PROTECT_FAILED_ERROR);
-    for (let prototype: object | null = value; prototype !== null && prototype !== Object.prototype; prototype = Object.getPrototypeOf(prototype)) {
-      if (Object.getOwnPropertyDescriptor(prototype, "toJSON") !== undefined) {
+    // A cycle cannot be projected as JSON. Refuse it instead of recursing, and
+    // do not memoise across paths: a shared object must be checked again where
+    // it is aliased, since only a real slot path is exempt (issue #164).
+    if (active.has(value)) throw new Error(PROTECT_FAILED_ERROR);
+    active.add(value);
+    try {
+      if (Object.isFrozen(value)) throw new Error(PROTECT_FAILED_ERROR);
+      // A custom serializer would re-emit plaintext that publication cannot
+      // reach (an own toJSON included, not only one on a prototype).
+      if (Object.getOwnPropertyDescriptor(value, "toJSON") !== undefined) {
         throw new Error(PROTECT_FAILED_ERROR);
       }
-    }
-    if (Array.isArray(value)) {
-      for (const key of Object.keys(value)) {
-        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      for (let prototype: object | null = value; prototype !== null && prototype !== Object.prototype; prototype = Object.getPrototypeOf(prototype)) {
+        if (Object.getOwnPropertyDescriptor(prototype, "toJSON") !== undefined) {
+          throw new Error(PROTECT_FAILED_ERROR);
+        }
+      }
+      if (Array.isArray(value)) {
+        for (const key of Object.keys(value)) {
+          const descriptor = Object.getOwnPropertyDescriptor(value, key);
+          if (descriptor === undefined || !("value" in descriptor)) throw new Error(PROTECT_FAILED_ERROR);
+          const item = descriptor.value;
+          const childPath = `${path}.${key}`;
+          // Attachment parts are opaque: block replaces the whole part, allow
+          // passes it unscanned. Nothing inside them is ever published leaf by
+          // leaf, so a host class there (v2 wraps image bytes in a `Media`
+          // instance whose prototype has toJSON) is not a JSON-projection
+          // hazard. Refusing it failed compaction and any turn replaying an
+          // image. Only the path of a real slot is exempt: the same object
+          // aliased into a tool argument or a tool schema — or an aliased array
+          // — is ordinary data and keeps the normal checks (issue #164). Every
+          // supported slot is an array element, so only this branch consults
+          // the set.
+          if (attachmentPaths.has(childPath)) continue;
+          if (typeof item === "string" && descriptor.writable !== true) {
+            throw new Error(PROTECT_FAILED_ERROR);
+          }
+          assertPublishable(item, childPath, attachmentPaths, active);
+        }
+        return;
+      }
+      const record = value as RecordLike;
+      for (const key of Object.keys(record)) {
+        const descriptor = Object.getOwnPropertyDescriptor(record, key);
         if (descriptor === undefined || !("value" in descriptor)) throw new Error(PROTECT_FAILED_ERROR);
         const item = descriptor.value;
         if (typeof item === "string" && descriptor.writable !== true) {
           throw new Error(PROTECT_FAILED_ERROR);
         }
-        assertPublishable(item, seen);
+        assertPublishable(item, `${path}.${key}`, attachmentPaths, active);
       }
-      return;
-    }
-    const record = value as RecordLike;
-    for (const key of Object.keys(record)) {
-      const descriptor = Object.getOwnPropertyDescriptor(record, key);
-      if (descriptor === undefined || !("value" in descriptor)) throw new Error(PROTECT_FAILED_ERROR);
-      const item = descriptor.value;
-      if (typeof item === "string" && descriptor.writable !== true) {
-        throw new Error(PROTECT_FAILED_ERROR);
-      }
-      assertPublishable(item, seen);
+    } finally {
+      active.delete(value);
     }
   };
 
@@ -877,20 +975,33 @@ export function createGuardCore(
     assertTrackable(sessionID);
     ensureSeeded(sessionID);
     if (types.isProxy(event)) throw new Error(PROTECT_FAILED_ERROR);
+    // Only real attachment part slots are exempt from publication checks; a
+    // record shaped like one elsewhere (tool arguments, tool schemas) is
+    // ordinary data and keeps them — even when it is the same object (issue
+    // #164). Paths, not identities: an aliased array gets no exemption either.
+    const attachmentPaths = new Set<string>();
+    forEachAttachmentPartArray(event, (parts, path) => {
+      for (let index = 0; index < parts.length; index++) {
+        if (isAttachmentPart(parts[index])) attachmentPaths.add(`${path}.${index}`);
+      }
+    });
     for (const field of ["system", "messages", "options", "tools"] as const) {
       if (field in event) {
         assertWritableDataProperty(event, field);
-        assertPublishable(event[field], new WeakSet());
+        try {
+          assertPublishable(event[field], field, attachmentPaths, new WeakSet());
+        } catch (error) {
+          // Content-free: the field is enough to tell a host-shape refusal
+          // (class instance/toJSON/frozen) from a masking refusal next time.
+          if (error instanceof Error && error.message === PROTECT_FAILED_ERROR) {
+            warnDegradation(`prepare.publish field=${field}`);
+          }
+          throw error;
+        }
       }
     }
-    const allowFound =
-      attachmentsPolicy === "allow" &&
-      ["system", "messages", "options", "tools"].some((field) => hasAttachmentPart(event[field], new WeakSet()));
-    applyAttachmentPolicy(event.system, new WeakSet(), attachmentsPolicy);
-    applyAttachmentPolicy(event.messages, new WeakSet(), attachmentsPolicy);
-    applyAttachmentPolicy(event.options, new WeakSet(), attachmentsPolicy);
-    applyAttachmentPolicy(event.tools, new WeakSet(), attachmentsPolicy);
-    if (attachmentsPolicy === "allow") appendAllowNotice(event, allowFound);
+    const attachmentsFound = applyAttachmentPolicy(event, attachmentsPolicy);
+    if (attachmentsPolicy === "allow") appendAllowNotice(event, attachmentsFound);
     const snapshot: Record<string, unknown> = {
       system: event.system,
       messages: event.messages,
@@ -911,8 +1022,8 @@ export function createGuardCore(
     // masking: a sensitive one (sensitive-looking id/name) refuses the whole
     // request rather than being silently renamed, while a placeholder-shaped
     // one is judged session-aware — clean markers are preserved literal with
-    // a WARN (P1, 2026-10-06b). Numeric values are never transformed by
-    // masking, so a sensitive one refuses.
+    // a WARN (P1, 2026-10-06b). Numeric content values are never transformed
+    // by masking, so a sensitive one refuses; protocol metadata is skipped.
     const structuralBefore = collectStructuralStrings(plain);
     for (const identifier of structuralBefore) assertStructuralSafe(identifier, sessionID);
     assertNumbersSafe(plain);
@@ -923,13 +1034,22 @@ export function createGuardCore(
     // encoded-content detection.
     const protectTree = (input: RecordLike): RecordLike => {
       const masked = pseudonymizer.protectJsonForModel(sessionID, input);
-      if (!masked.ok) throw new Error(prepareMaskError(masked.reason, config));
+      if (!masked.ok) {
+        warnDegradation(maskFailureDetail(masked, input));
+        throw new Error(prepareMaskError(masked.reason, config));
+      }
       if (!isRecordLike(masked.value)) throw new Error(PROTECT_FAILED_ERROR);
       return masked.value as RecordLike;
     };
     // Provider-authenticated reasoning/compaction state is substituted the
     // same way, so a detector false positive cannot corrupt its bytes.
-    const value = withOpaqueProviderState(plain, (input) => withOpaqueAttachments(attachmentsPolicy, input, protectTree));
+    const opaqueAttachments: Array<Record<string, unknown>> = [];
+    if (attachmentsPolicy === "allow") {
+      collectAttachmentParts(plain, opaqueAttachments);
+    }
+    const value = withOpaqueProviderState(plain, (input) =>
+      withOpaqueAttachments(attachmentsPolicy, input, opaqueAttachments, protectTree),
+    );
     // Defense in depth: no structural identifier may have changed.
     const structuralAfter = collectStructuralStrings(value);
     if (
@@ -947,8 +1067,8 @@ export function createGuardCore(
         if (!(field in snapshot)) continue;
         const before = plain[field];
         const after = value[field];
-        if (sameStructure(before, after)) publishInPlace(event[field], after);
-        else event[field] = after;
+        if (sameStructure(before, after)) publishInPlace(event[field], after, field, attachmentPaths);
+        else event[field] = keepLiveAttachments(field, event[field], after);
       }
     } catch {
       throw new Error(PROTECT_FAILED_ERROR);
@@ -1024,7 +1144,7 @@ export function createGuardCore(
    * and tokens unknown to the session never qualify.
    */
   const textHasNearMiss = (sessionID: string, text: string): boolean => {
-    if (!/sgp2/i.test(text)) return false;
+    if (!HAS_V2_HEAD.test(text)) return false;
     const rest = text.replace(TOKEN_SCAN, " ");
     for (const head of rest.matchAll(NEAR_MISS_V2_HEAD)) {
       const letters = collectNearMissLetters(rest, head.index + head[0].length);
@@ -1032,7 +1152,7 @@ export function createGuardCore(
       for (const [compact, label] of NEAR_MISS_V2_CATEGORIES) {
         if (!upper.startsWith(compact) || letters.length - compact.length < NEAR_MISS_V2_SEGMENT_LETTERS) continue;
         const body = letters.slice(compact.length, compact.length + NEAR_MISS_V2_SEGMENT_LETTERS).toLowerCase();
-        const canonical = `[SGP2:${label}-${body.slice(0, 4)}-${body.slice(4, 8)}-${body.slice(8, 12)}]`;
+        const canonical = canonicalSgp2(label, body);
         ensureSeeded(sessionID);
         if (transportService.restoreText(sessionID, canonical).ok) return true;
       }
@@ -1119,25 +1239,40 @@ export function createGuardCore(
       }
     }
     if (policy === "shell" && containsMappedToken(sessionID, text)) {
-      const argumentsOnly = parseSupportedShellArguments(text);
-      if (argumentsOnly === null) throw new Error(TOOL_SHELL_CONTEXT_ERROR);
+      const parsedShell = parseSupportedShellArguments(text);
+      if (!parsedShell.ok) throw new Error(shellRestoreError(parsedShell.reason));
+      const argumentsOnly = parsedShell.argumentsOnly;
       const embedded = commandAllowsEmbeddedTokens(text);
-      if (isWgetExecuteCommand(text)) throw new Error(TOOL_SHELL_CONTEXT_ERROR);
+      if (isWgetExecuteCommand(text)) throw new Error(shellRestoreError("wget_execute"));
       for (const match of text.matchAll(TOKEN_SCAN)) {
         const end = match.index + match[0].length;
+        // A word before the placeholder that names a shell or interpreter makes
+        // the rest of this command a second parse (`docker exec <ctr> sh -c …`,
+        // `find … -exec sh -c …`), also when the word only reads as an
+        // interpreter after restoration. The placeholder's own word counts too:
+        // it can be the command a forwarder runs.
+        const nestedRefused = argumentsOnly.some((word) => {
+          if (word.redirect) return false;
+          if (word.start > match.index) return false;
+          if (isSecondParseCommandName(word.value)) return true;
+          if (!containsTokenPrefix(word.value)) return false;
+          const restoredWord = transportService.restoreText(sessionID, word.value);
+          return restoredWord.ok && isSecondParseCommandName(restoredWord.text);
+        });
+        if (nestedRefused) throw new Error(shellRestoreError("second_parse"));
         const argument = argumentsOnly.find(
           (word) => (embedded || word.value === match[0]) && word.start <= match.index && word.end >= end,
         );
-        if (argument === undefined) throw new Error(TOOL_SHELL_CONTEXT_ERROR);
+        if (argument === undefined) throw new Error(shellRestoreError("argument_position"));
         // In a word starting with `-`, only `--name=value` may hold a token. Short
         // options cluster, with punctuation flags too (`-#`, `-:`), so restored
         // text could become an option and its value (`-#T/tmp/x` uploads a file).
         const valueStart = argument.start + (argument.quote === "none" ? 0 : 1);
         const before = text.slice(valueStart, match.index);
-        if (before.startsWith("-") && !/^--[A-Za-z0-9-]+=/.test(before)) throw new Error(TOOL_SHELL_CONTEXT_ERROR);
+        if (before.startsWith("-") && !/^--[A-Za-z0-9-]+=/.test(before)) throw new Error(shellRestoreError("option_value"));
         const restoredToken = transportService.restoreText(sessionID, match[0]);
         if (!restoredToken.ok) throw new Error(toolRestoreError(restoredToken.reason));
-        if (!isShellSafeOriginal(restoredToken.text, argument.quote)) throw new Error(TOOL_SHELL_CONTEXT_ERROR);
+        if (!isShellSafeOriginal(restoredToken.text, argument.quote)) throw new Error(shellRestoreError("unsafe_original"));
       }
     }
     const restored = transportService.restoreText(sessionID, text);

@@ -22,6 +22,9 @@
  * other rule still scans the same bytes.
  */
 
+import { issuedPlaceholderAt } from "../core/placeholder-grammar.js";
+import type { Utf16Span } from "../types.js";
+
 const SSH_SCHEMES = new Set(["ssh", "ssh+git", "git+ssh"]);
 
 /** A run ends at whitespace; an authority cannot contain it. */
@@ -38,6 +41,18 @@ const SSH_USER = /^[A-Za-z0-9._-]+$/;
 
 /** First character of an scp path. Excludes whitespace, quotes and brackets. */
 const PATH_START = /[A-Za-z0-9._~\-/]/;
+
+/**
+ * An issued placeholder can open an scp path once the first path character was
+ * masked (`git@host:[SGP2:NDA_KEYWORD-…]/repo`). Recognising it as a path keeps
+ * the remote's `user@host` classified as a transport when the masked output is
+ * rescanned, instead of turning it into a newly reported email.
+ *
+ * The caller's owned token spans are authoritative. When they are absent (a
+ * plain scan of already-masked text), the shape is used only to classify the
+ * run as a transport; the scp branch already exempts every `user@host:path`,
+ * so this adds no wider exemption.
+ */
 
 /** `host:2222` is a port, not an scp path; the lookahead covers `)` or EOL. */
 const PORT_AFTER_COLON = /^\d{1,5}(?![A-Za-z0-9])/;
@@ -100,6 +115,7 @@ export function classifyTransportSpan(
   text: string,
   index: number,
   length: number,
+  tokens: readonly Utf16Span[] = [],
 ): TransportSpan | null {
   const start = runStart(text, index);
   // Unproven run boundary: report. Falling through to scp here would exempt an
@@ -146,5 +162,9 @@ export function classifyTransportSpan(
   const after = text.slice(index + length + 1, index + length + 8);
   if (PORT_AFTER_COLON.test(after)) return null;
   const first = after[0];
-  return first !== undefined && PATH_START.test(first) ? "ssh-authority" : null;
+  if (first === undefined) return null;
+  if (PATH_START.test(first)) return "ssh-authority";
+  const pathStart = index + length + 1;
+  if (tokens.some((token) => token.start === pathStart)) return "ssh-authority";
+  return issuedPlaceholderAt(text, pathStart) ? "ssh-authority" : null;
 }

@@ -43,6 +43,7 @@ import {
   ATTRIBUTION_ERROR,
   createGuardCore,
   INITIALIZATION_ERROR,
+  NO_REASON_HINT,
   PROTECT_FAILED_ERROR,
   requireSessionID,
   UNSUPPORTED_ROUTE_ERROR,
@@ -87,10 +88,17 @@ async function runDisposals(disposals: Array<() => Promise<void>>): Promise<void
  * transport routes (http/ws/aisdk) in wire mode. Hook-only failures refuse
  * content/tool dispatch without introducing new transport registrations.
  */
-export function createFailClosedTransparentGuard(wireProtection = true): TransparentSessionGuard {
+export function createFailClosedTransparentGuard(
+  wireProtection = true,
+  /** Why setup failed, appended to the refusal so the user sees how to fix it.
+   * Must not carry user content: option validation messages or the fixed
+   * config-load notice only. */
+  reason?: string,
+): TransparentSessionGuard {
   const disposals: Array<() => Promise<void>> = [];
+  const message = reason ? `${INITIALIZATION_ERROR} ${reason}` : `${INITIALIZATION_ERROR} ${NO_REASON_HINT}`;
   const refuse = (): never => {
-    throw new Error(INITIALIZATION_ERROR);
+    throw new Error(message);
   };
   return {
     setup: async (ctx: PluginContext) => {
@@ -131,7 +139,7 @@ export function createTransparentSessionGuard(
   wireProtection = true,
   persistence?: GuardPersistenceOptions,
 ): TransparentSessionGuard {
-  const core = createGuardCore(config, attachmentsPolicy, wireProtection, persistence, {}, opencodeToolPolicy);
+  const core = createGuardCore(config, attachmentsPolicy, wireProtection, persistence, { anthropicThinking: "mask" }, opencodeToolPolicy);
   if (core === null) return createFailClosedTransparentGuard(wireProtection);
   const disposals: Array<() => Promise<void>> = [];
   const aiSDK = createAISDKTransportAdmission(wireProtection);

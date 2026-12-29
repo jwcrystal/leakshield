@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 import chalk from "chalk";
 import type { FindingType, Finding, ScanResult } from "../types.js";
-import { loadConfig } from "../config/loader.js";
+import { loadConfig, withEncodingDetection } from "../config/loader.js";
 import { scanText, redactText, appendWarnings } from "../scanner/engine.js";
 import { redactAndVerify } from "../scanner/redaction-verifier.js";
 import { sanitizeRedactResultForExport } from "../decision/redaction.js";
@@ -247,15 +247,7 @@ export async function runCli() {
   const encodingDetection = args.includes("--enable-encoding-detection");
 
   // Override config if flag is provided
-  if (encodingDetection) {
-    config = {
-      ...config,
-      settings: {
-        ...config.settings,
-        encoding_detection: true,
-      },
-    };
-  }
+  if (encodingDetection) config = withEncodingDetection(config);
 
   const format: "text" | "json" = args[fmtIdx + 1] === "json" ? "json" : "text";
   const minSeverity: MinSeverity =

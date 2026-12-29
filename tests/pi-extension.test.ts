@@ -1,12 +1,20 @@
 // Component under test: the pi extension surface (src/adapters/pi/extension.ts).
 // The guard is mocked so the tests cover handler wiring and refusal flow.
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// An empty guard config on disk: LEAKSHIELD_CONFIG must name a file that exists.
+const EMPTY_CONFIG = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "leakshield-pi-")), "guard.config.yaml");
+fs.writeFileSync(EMPTY_CONFIG, "{}\n", "utf8");
 
 const state = vi.hoisted(() => ({
   created: 0,
   installed: 0,
   session: null as string | null,
   model: null as { api: string; provider: string; id: string; baseUrl: string } | null,
+  attachments: null as string | null,
   toolResult: null as unknown,
   toolError: null as Error | null,
 }));
@@ -14,8 +22,9 @@ const state = vi.hoisted(() => ({
 vi.mock("../src/adapters/pi/guard.js", () => ({
   PROTECT_FAILED: "LeakShield could not protect this provider request. [protect]",
   MISSING_SESSION: "LeakShield refused a provider request before a session was active. [session]",
-  createPiGuard: () => {
+  createPiGuard: (options: { attachments?: string }) => {
     state.created += 1;
+    state.attachments = options.attachments ?? null;
     return {
       get core() {
         return {};
@@ -75,17 +84,45 @@ function context(notices: string[], model: { api: string } | undefined = { api: 
 }
 
 beforeEach(() => {
-  process.env.LEAKSHIELD_CONFIG = "/nonexistent/leakshield-guard-test.yaml";
+  process.env.LEAKSHIELD_CONFIG = EMPTY_CONFIG;
+  delete process.env.LEAKSHIELD_PI_ATTACHMENTS;
   delete (globalThis as Record<symbol, unknown>)[Symbol.for("leakshield.pi.guard")];
   state.created = 0;
   state.installed = 0;
   state.session = null;
   state.model = null;
+  state.attachments = null;
   state.toolResult = null;
   state.toolError = null;
 });
 
 describe("pi extension", () => {
+  it("fails to load when LEAKSHIELD_CONFIG names a missing file", () => {
+    process.env.LEAKSHIELD_CONFIG = "/nonexistent/leakshield-guard-test.yaml";
+    // pi reports a throwing extension as "Failed to load extension" and exits
+    // before any request, instead of running with the defaults.
+    expect(() => leakshieldPiExtension(fakePi().api)).toThrow("guard config file not found");
+    expect(state.created).toBe(0);
+  });
+
+  it("passes the env attachment policy to the guard", () => {
+    leakshieldPiExtension(fakePi().api);
+    expect(state.attachments).toBe("block");
+
+    delete (globalThis as Record<symbol, unknown>)[Symbol.for("leakshield.pi.guard")];
+    process.env.LEAKSHIELD_PI_ATTACHMENTS = "allow";
+    leakshieldPiExtension(fakePi().api);
+    expect(state.attachments).toBe("allow");
+  });
+
+  it("fails to load on an invalid attachment policy", () => {
+    process.env.LEAKSHIELD_PI_ATTACHMENTS = "maybe";
+    expect(() => leakshieldPiExtension(fakePi().api)).toThrow(
+      'LEAKSHIELD_PI_ATTACHMENTS must be "block" or "allow"',
+    );
+    expect(state.created).toBe(0);
+  });
+
   it("installs the guard once and binds the session and model", async () => {
     const notices: string[] = [];
     const first = fakePi();

@@ -184,7 +184,15 @@ describe("runDoctor", () => {
     expect(report.checks.find((c) => c.id === "options")?.state).toBe("fail");
   });
 
-  it("reports BROKEN for transparent + envQueries (refinement)", async () => {
+  it("warns for transparent + envQueries without changing the status", async () => {
+    const base = makeFixture({
+      distFiles: true,
+      config: (tmp) => ({
+        plugins: [{ package: distRef(tmp), options: { mode: "transparent" } }],
+      }),
+    });
+    const baseReport = await runDoctor(base.deps);
+
     const { deps } = makeFixture({
       distFiles: true,
       config: (tmp) => ({
@@ -192,8 +200,10 @@ describe("runDoctor", () => {
       }),
     });
     const report = await runDoctor(deps);
-    expect(report.status).toBe("BROKEN");
-    expect(report.checks.find((c) => c.id === "options")?.detail).toContain("envQueries");
+    expect(report.status).not.toBe("BROKEN");
+    expect(report.status).toBe(baseReport.status);
+    expect(report.checks.find((c) => c.id === "env-queries")?.state).toBe("warn");
+    expect(report.checks.find((c) => c.id === "options")?.detail).toContain("+envQueries(ignored)");
   });
 
   it("reports BROKEN when the dist entry point is missing (silent skip)", async () => {
@@ -217,12 +227,86 @@ describe("runDoctor", () => {
     expect(report.checks.find((c) => c.id === "guard-config")?.state).toBe("fail");
   });
 
+  it("reports BROKEN with the path when configPath names a missing file", async () => {
+    const { loadConfig } = await import("../src/config/loader.js");
+    const missing = "/nonexistent/leakshield-doctor.yaml";
+    const { deps } = makeFixture({
+      distFiles: true,
+      config: (tmp) => ({ plugins: [{ package: distRef(tmp), options: { mode: "block", configPath: missing } }] }),
+      options: { loadGuardConfig: (overridePath, workspaceRoot) => loadConfig(overridePath, workspaceRoot) },
+    });
+    const report = await runDoctor(deps);
+    expect(report.status).toBe("BROKEN");
+    const check = report.checks.find((c) => c.id === "guard-config");
+    expect(check?.state).toBe("fail");
+    // The doctor prints to the user's terminal, so naming the path is fine here.
+    expect(check?.detail).toContain(`guard config file not found: ${missing}`);
+  });
+
+  it("names the config source and warns when it is the deprecated config/ path", async () => {
+    const { loadConfig } = await import("../src/config/loader.js");
+    const { deps, tmp } = makeFixture({
+      distFiles: true,
+      config: (t) => ({ plugins: [{ package: distRef(t), options: {} }] }),
+      options: { loadGuardConfig: (overridePath, workspaceRoot) => loadConfig(overridePath, workspaceRoot) },
+    });
+    const legacy = path.join(tmp, "config", "guard.config.yaml");
+    fs.mkdirSync(path.dirname(legacy), { recursive: true });
+    fs.writeFileSync(legacy, "nda_keywords:\n  - DEPRECATED\n", "utf-8");
+    const report = await runDoctor(deps);
+    expect(report.status).toBe("PROTECTED");
+    expect(report.checks.find((c) => c.id === "guard-config")?.detail).toBe(`Loaded ${legacy}.`);
+    const check = report.checks.find((c) => c.id === "guard-config-path");
+    expect(check?.state).toBe("warn");
+    expect(check?.detail).toContain(legacy);
+    expect(check?.fix).toContain(path.join(tmp, ".leakshield", "guard.config.yaml"));
+  });
+
+  it("reports the effective encoding depth and flags the deprecated key", async () => {
+    const { loadConfig } = await import("../src/config/loader.js");
+    const { deps, tmp } = makeFixture({
+      distFiles: true,
+      config: (t) => ({ plugins: [{ package: distRef(t), options: {} }] }),
+      options: { loadGuardConfig: (overridePath, workspaceRoot) => loadConfig(overridePath, workspaceRoot) },
+    });
+    const file = path.join(tmp, ".leakshield", "guard.config.yaml");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "settings:\n  encoding_detection: true\n", "utf-8");
+    const warned = await runDoctor(deps);
+    const legacy = warned.checks.find((c) => c.id === "encoding-depth");
+    expect(legacy?.state).toBe("warn");
+    expect(legacy?.detail).toContain("Encoding depth 1 (one layer)");
+    expect(legacy?.detail).toContain("deprecated");
+    expect(legacy?.fix).toContain("settings.encoding_depth");
+
+    fs.writeFileSync(file, "settings:\n  encoding_depth: 2\n", "utf-8");
+    const nested = await runDoctor(deps);
+    const check = nested.checks.find((c) => c.id === "encoding-depth");
+    expect(check?.state).toBe("ok");
+    expect(check?.detail).toContain("Encoding depth 2 (nested (two layers))");
+    expect(check?.detail).not.toContain("deprecated");
+  });
+
+  it("names the .leakshield/ source without a deprecation warning", async () => {    const { loadConfig } = await import("../src/config/loader.js");
+    const { deps, tmp } = makeFixture({
+      distFiles: true,
+      config: (t) => ({ plugins: [{ package: distRef(t), options: {} }] }),
+      options: { loadGuardConfig: (overridePath, workspaceRoot) => loadConfig(overridePath, workspaceRoot) },
+    });
+    const hidden = path.join(tmp, ".leakshield", "guard.config.yaml");
+    fs.mkdirSync(path.dirname(hidden), { recursive: true });
+    fs.writeFileSync(hidden, "nda_keywords:\n  - HIDDEN\n", "utf-8");
+    const report = await runDoctor(deps);
+    expect(report.checks.find((c) => c.id === "guard-config")?.detail).toBe(`Loaded ${hidden}.`);
+    expect(report.checks.find((c) => c.id === "guard-config-path")).toBeUndefined();
+  });
+
   it("warns about custom rules the scanner skips without failing the install (#33)", async () => {
     const guardConfig = {
       nda_keywords: [],
       private_domains: [],
       custom_rules: [{ description: "employee id", pattern: "[", severity: "HIGH" }],
-      settings: { max_chars: 200000, show_line_numbers: true, preview_length: 60, encoding_detection: false },
+      settings: { max_chars: 200000, show_line_numbers: true, preview_length: 60, encoding_depth: 0 },
     } as GuardConfig;
     const { deps } = makeFixture({
       distFiles: true,
@@ -245,7 +329,7 @@ describe("runDoctor", () => {
       nda_keywords: [],
       private_domains: [],
       custom_rules: [{ description: "timing rule", pattern, severity: "HIGH" }],
-      settings: { max_chars: 200000, show_line_numbers: true, preview_length: 60, encoding_detection: false },
+      settings: { max_chars: 200000, show_line_numbers: true, preview_length: 60, encoding_depth: 0 },
     } as GuardConfig;
     let calls = 0;
     const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => (++calls === 2 ? 250 : 0));

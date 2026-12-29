@@ -11,10 +11,11 @@
  * Load order matters, because an extension loaded earlier can hold the raw
  * fetch; the doctor reports when LeakShield is not first.
  */
-import { loadConfig } from "../../config/loader.js";
+import { loadConfig, withEncodingDetection } from "../../config/loader.js";
 import type { GuardConfig } from "../../types.js";
 import { createPiGuard, PROTECT_FAILED, type PiGuard, type PiGuardModel } from "./guard.js";
 import { piPersistenceOptions } from "./persistence.js";
+import { piAttachmentsPolicy } from "./attachments.js";
 
 const GUARD_KEY = Symbol.for("leakshield.pi.guard");
 
@@ -51,7 +52,7 @@ export interface PiExtensionApi {
 
 function guardConfig(): GuardConfig {
   const config = loadConfig(process.env.LEAKSHIELD_CONFIG, process.cwd());
-  return { ...config, settings: { ...config.settings, encoding_detection: true } };
+  return withEncodingDetection(config);
 }
 
 function notice(ctx: PiContext | undefined, message: string): void {
@@ -67,7 +68,11 @@ function refusalText(error: unknown): string {
 function installGuard(): PiGuard {
   const existing = (globalThis as Record<symbol, unknown>)[GUARD_KEY] as PiGuard | undefined;
   if (existing !== undefined) return existing;
-  const guard = createPiGuard({ config: guardConfig(), persistence: piPersistenceOptions(process.env) });
+  const guard = createPiGuard({
+    config: guardConfig(),
+    persistence: piPersistenceOptions(process.env),
+    attachments: piAttachmentsPolicy(process.env),
+  });
   guard.install();
   Object.defineProperty(globalThis, GUARD_KEY, { value: guard, configurable: true });
   return guard;

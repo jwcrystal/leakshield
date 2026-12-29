@@ -14,7 +14,7 @@
 |---|---|
 | `updatedInput` ＋ `permissionDecision: "allow"` | **執行**，跳過確認 |
 | 只有 `updatedInput` | 要求確認，未執行 |
-| 只有 `updatedInput`，權限規則已允許該指令（`acceptEdits`） | 執行，檔案內容是還原值 |
+| 只有 `updatedInput`，同時設定 `--allowedTools "Bash(printf *)"` 與 `--permission-mode acceptEdits`（未分開測試各自的作用） | 執行，檔案內容是還原值 |
 | `updatedInput` ＋ `"ask"` | 要求確認，未執行 |
 | `"allow"`，另有 deny 規則指向還原後的指令 | 被 deny 規則擋下；給模型的錯誤訊息**含還原值** |
 

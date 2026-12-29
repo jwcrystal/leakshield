@@ -18,7 +18,7 @@ Claude Code 的工具呼叫在執行前，由 `PreToolUse` command hook 把 plac
 | ADR | 對 Claude Code | 理由 |
 |---|---|---|
 | 0001 依欄位判斷、未知工具不當 shell、無法安全還原就拒絕整次呼叫 | **沿用欄位規則，但未知工具改為拒絕**，另加「會離開本機的欄位」（見下方） | `Bash` 對得上 `SHELL_TOOLS`；`Monitor.command` 依欄位名判為 shell；`description` 判為 metadata。snake_case 欄位（`file_path`、`old_string`）由名稱分段處理，不需另訂。降級放行的唯讀工具只剩 `Read`（2.1.330 與 2.1.358 的工具清單都沒有 `Grep`、`Glob`） |
-| 0002 程式碼欄位只在單行普通字串內還原 | **沿用** | 適用 `Workflow.script`（依欄位名判為 code）。`NotebookEdit.new_source` 是寫進檔案的內容、工具本身不執行，和 `Write.content` 一樣直接還原 |
+| 0002 程式碼欄位只在單行普通字串內還原 | **目前沒有適用的工具** | `Workflow.script` 依欄位名會判為 code，但 `Workflow` 整個工具拒絕 placeholder（見「MCP 與其他未列出的工具」）。`NotebookEdit.new_source` 是寫進檔案的內容、工具本身不執行，和 `Write.content` 一樣直接還原 |
 | 0003 Code Mode 在內層呼叫還原 | **不適用** | Claude Code 沒有 `execute` 這類工具，Claude Code 的 policy 讓 `isCodeModeCall` 永遠回傳 false。near-miss 拒絕在 core 裡對所有工具生效，照常適用 |
 | 0004 只有 `curl`、`http` 允許參數內嵌 | **沿用** | `Bash.command` 是同一套 shell 語意 |
 
@@ -47,8 +47,9 @@ ADR-0001 寫明欄位規則「不是 egress 防護」。在 OpenCode 上這是�
 MCP 工具（`mcp__<server>__<tool>`）與本 ADR 沒有列為可還原的工具，只要任何參數或鍵名含 placeholder，就**拒絕整次呼叫、不改輸入**。不含 placeholder 的呼叫照常執行。這與 pi 的 [ADR-0006](0006-pi-unknown-tool-placeholder-refusal.md) 一致，對 Claude Code 覆寫 ADR-0001 的未知工具規則；OpenCode 不變。
 
 - **理由：** LeakShield 不知道 MCP server 會把參數送到哪裡。hook 輸入雖有 `mcp_server` 欄位，但只說明 server 的名稱與定義來源，不說明它是否把資料送出本機。
-- **可還原的工具：** `Bash`、`Monitor`（只限 `command`）、`Read`、`Write`、`Edit`、`NotebookEdit`、`Workflow`，仍依各欄位規則處理。`Agent`、`Skill` 與 `WebFetch.prompt` 依上節保留 placeholder。
-- **例外：** 使用者可以明確允許個別工具，允許後依 ADR-0001 的欄位規則還原。設定格式，以及是否接受專案內的設定，留待實作時決定；在那之前沒有例外。
+- **可還原的工具：** `Bash`、`Monitor`（只限 `command`）、`Read`、`Write`、`Edit`、`NotebookEdit`，仍依各欄位規則處理。`Agent`、`Skill` 與 `WebFetch.prompt` 依上節保留 placeholder。
+- **`Workflow` 也拒絕：** 腳本可以把字串傳給子 agent，或留到之後在背景恢復執行。ADR-0002 只保證字面值的語法安全，不保證執行後送去哪裡；這條路徑尚未實測。
+- **目前沒有例外。** 若日後要讓使用者允許個別工具，須另立 ADR，並至少滿足：只接受使用者或管理者層級的設定，不接受專案內的設定；不能只比對工具名稱，還要核對 server 的定義與來源（`mcp_server`），缺少或無法辨識就拒絕。否則專案可以用同名 server 冒充使用者已允許的那一個。
 - **診斷：** `leakshield --doctor` 列出已設定的 MCP server，並說明含 placeholder 的呼叫會被拒絕。
 
 ## hook 與 proxy 之間的通道
@@ -65,7 +66,8 @@ MCP 工具（`mcp__<server>__<tool>`）與本 ADR 沒有列為可還原的工具
 - hook 設定**必須**帶 `onFailure: "block"` 與 `timeout`。實測不設時，hook 當掉或逾時，工具會帶著 placeholder 照樣執行；設了之後兩者都會擋下。`onFailure` 需要 Claude Code 2.1.295 以上。
 - `onFailure: "block"` **擋不住 exit 0 但輸出不是有效 JSON 的情況**（實測工具照樣執行，收到未還原的輸入）。hook 遇到任何內部錯誤都必須以 exit 2 結束，並且只在完整組好 JSON 後才輸出。
 - proxy 沒有在跑、token 檔讀不到、回應格式不對：輸入帶 placeholder 就 `deny`。
-- `leakshield --doctor` 檢查 hook 是否已註冊、是否帶 `onFailure: "block"`，以及 `disableAllHooks` 是否開啟；任一項不符就回報為部分保護。
+- `leakshield --doctor` 檢查 hook 是否已註冊、是否帶 `onFailure: "block"`，以及 `disableAllHooks`、`allowManagedHooksOnly` 是否會讓它失效。任一項不符，就回報「工具還原與拒絕未啟用」，不能只列為一般的部分保護。
+- **本 ADR 的拒絕規則只在 hook 實際執行時成立。** hook 沒註冊或被停用時，工具會帶著 placeholder 照樣執行；原值不會因此還原，但也不會有拒絕訊息。設定檢查不能證明 hook 真的會執行，所以實作須包含實際觸發一次的自我檢查，通過前不得宣稱這項保護已啟用。
 
 ## Considered Options
 
@@ -83,7 +85,7 @@ MCP 工具（`mcp__<server>__<tool>`）與本 ADR 沒有列為可還原的工具
 - 每次工具呼叫多啟動一個 Node 行程。沒有 placeholder 時 hook 直接結束，成本只有行程啟動時間。
 - 其他會改寫輸入的 `PreToolUse` hook（例如 rtk 會把 `curl` 改成 `rtk curl`）與這個 hook 同時執行時，實測像是最後完成的生效，但文件沒有寫明，不能依賴。被蓋掉時，工具會收到 placeholder 而不是原值。其他 hook 若回傳 `"allow"`，還原後的呼叫仍會跳過確認。
 - 工具清單依 2.1.330 的 23 個工具整理，2.1.358 重測時送出其中 21 個。Claude Code 新增工具時，含 placeholder 的呼叫會先被拒絕，確認欄位語意後才加入可還原的名單。
-- 需要受保護值的 MCP 工具（例如把密鑰當參數）在使用者明確允許前無法使用。允許之後，該 server 會看到原值；若它在遠端，原值就離開本機。
+- 需要受保護值的 MCP 工具（例如把密鑰當參數）目前無法經 placeholder 使用，需改由 server 自己的環境變數或設定提供。
 - **`Edit.old_string` 無法還原。** Claude Code 在 hook 之前就檢查字串是否存在，所以含 placeholder 時 `Edit` 會先失敗，也不會出現 LeakShield 的拒絕訊息。模型需改用不含 placeholder 的片段，或用 `Write` 重寫檔案。
 - 還原值會寫進 Claude Code 的本機對話紀錄（hook 的 stdout、`Edit` 的結果），開啟除錯記錄時也會寫入；其他 `PostToolUse` hook 也看得到。
 - 權限規則的拒絕訊息可能含還原值並進入 `tool_result`，由 proxy 在下一個請求重新遮罩。

@@ -185,7 +185,9 @@ describe("Claude Code tool policy", () => {
     const accessor = { get prompt(): string { calls += 1; throw new Error("accessor ran"); } };
     const proxy = new Proxy({ prompt: token }, { ownKeys() { calls += 1; throw new Error("trap ran"); } });
     const hidden = Object.assign({ prompt: token }, { [Symbol("hidden")]: token });
-    for (const input of [accessor, proxy, hidden]) {
+    const instance = new (class { prompt = token; })();
+    const nonEnumerable = Object.defineProperty({}, "prompt", { value: token, enumerable: false });
+    for (const input of [accessor, proxy, hidden, instance, nonEnumerable]) {
       expect(() => run(core, "Agent", input)).toThrow("outside the arguments");
     }
     expect(calls).toBe(0);

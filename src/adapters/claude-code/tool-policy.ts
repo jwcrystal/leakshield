@@ -43,15 +43,17 @@ function refusal(reason: string): Error {
 
 /**
  * Top-level fields that carry a placeholder, or null when the input is not a
- * plain record of data properties. Reads descriptors only, so no accessor or
+ * plain record of enumerable data properties. Reads descriptors only, so no accessor or
  * proxy trap runs.
  */
 function carryingFields(input: unknown, carriesPlaceholder: (value: unknown) => boolean): string[] | null {
   if (input === null || typeof input !== "object" || types.isProxy(input)) return null;
   if (Array.isArray(input) || Object.getOwnPropertySymbols(input).length > 0) return null;
+  const prototype = Object.getPrototypeOf(input);
+  if (prototype !== Object.prototype && prototype !== null) return null;
   const fields: string[] = [];
   for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(input))) {
-    if (!("value" in descriptor)) return null;
+    if (!("value" in descriptor) || !descriptor.enumerable) return null;
     if (!carriesPlaceholder(key) && !carriesPlaceholder(descriptor.value)) continue;
     fields.push(key);
   }

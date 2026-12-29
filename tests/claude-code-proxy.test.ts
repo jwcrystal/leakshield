@@ -182,6 +182,88 @@ describe("Claude Code proxy: masking", () => {
     proxy.dispose();
   });
 
+  // Body shapes Claude Code 2.1.358 sends outside the main turn, taken from
+  // scripts/e2e/claude-code/background.mjs.
+  const userId = JSON.stringify({ device_id: "d".repeat(64), account_uuid: "", session_id: "sess-1", cc_entrypoint: "sdk-cli" });
+  const history = [
+    { role: "user", content: [{ type: "text", text: `My key is ${CANARY}.` }] },
+    { role: "system", content: [{ type: "text", text: `# Environment\nnote ${CANARY}` }] },
+    { role: "assistant", content: [{ type: "text", text: `noted ${CANARY}` }] },
+  ];
+  const backgroundRequests: Array<[string, Record<string, string>, Record<string, unknown>]> = [
+    ...["manual", "auto", "reactive"].map((kind): [string, Record<string, string>, Record<string, unknown>] => [
+      `${kind} compaction`,
+      { "x-claude-code-request-class": "compaction", "x-claude-code-compaction": kind },
+      {
+        output_config: { effort: "medium" },
+        messages: [...history, { role: "user", content: "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools." }],
+      },
+    ]),
+    [
+      "session naming",
+      { "x-claude-code-request-class": "auxiliary" },
+      {
+        model: "claude-haiku-test",
+        output_config: {
+          effort: "medium",
+          format: {
+            type: "json_schema",
+            schema: { type: "object", properties: { name: { type: "string" } }, required: ["name"], additionalProperties: false },
+          },
+        },
+        messages: [{ role: "user", content: [{ type: "text", text: `<conversation>\nMy key is ${CANARY}.\n</conversation>` }] }],
+      },
+    ],
+    [
+      "recap",
+      { "x-claude-code-request-class": "auxiliary" },
+      {
+        output_config: { effort: "medium" },
+        messages: [...history, { role: "user", content: [
+          { type: "text", text: `<local-command-stdout>Session renamed to: about ${CANARY}</local-command-stdout>\n` },
+          { type: "text", text: "The user stepped away and is coming back. Recap in under 40 words." },
+        ] }],
+      },
+    ],
+    [
+      "subagent",
+      { "x-claude-code-request-class": "subagent", "x-claude-code-agent-type": "general-purpose" },
+      { messages: [{ role: "user", content: [{ type: "text", text: `Report on ${CANARY}` }] }] },
+    ],
+  ];
+
+  it.each(backgroundRequests)("masks a %s request under the main turn's placeholder", async (_name, headers, body) => {
+    const { sent, fetchImpl } = fakeUpstream(echoTokenStream);
+    const proxy = createClaudeCodeProxy({ config, fetch: fetchImpl, log: quiet });
+    await (await proxy.handle(messagesRequest(userTurn(`key ${CANARY}`)))).text();
+    const request = messagesRequest({ ...userTurn(""), metadata: { user_id: userId }, ...body });
+    for (const [name, value] of Object.entries(headers)) request.headers.set(name, value);
+    const response = await proxy.handle(request);
+    expect(response.status).toBe(200);
+    expect(sent).toHaveLength(2);
+    expect(sent[1].body).not.toContain(CANARY);
+    const tokens = new Set(sent[1].body.match(new RegExp(TOKEN, "g")));
+    expect([...tokens]).toEqual([sent[0].body.match(TOKEN)?.[0]]);
+    const forwarded = JSON.parse(sent[1].body);
+    expect(forwarded.metadata).toEqual({ user_id: userId });
+    expect(forwarded.output_config).toEqual(body.output_config);
+    for (const [name, value] of Object.entries(headers)) expect(sent[1].headers.get(name)).toBe(value);
+    expect(await response.text()).toContain(CANARY);
+    proxy.dispose();
+  });
+
+  it("refuses a compaction it cannot mask without forwarding it", async () => {
+    const { sent, fetchImpl } = fakeUpstream(echoTokenStream);
+    const proxy = createClaudeCodeProxy({ config, fetch: fetchImpl, log: quiet });
+    const request = messagesRequest({ ...userTurn(""), messages: [...history, { role: "user", content: [{ type: "unknown_block", text: CANARY }] }] });
+    request.headers.set("x-claude-code-request-class", "compaction");
+    const response = await proxy.handle(request);
+    expect(response.status).toBe(400);
+    expect(await response.text()).not.toContain(CANARY);
+    expect(sent).toHaveLength(0);
+    proxy.dispose();
+  });
+
   it("masks count_tokens and sends it to the count_tokens route", async () => {
     const { sent, fetchImpl } = fakeUpstream(() => new Response(JSON.stringify({ input_tokens: 5 }), {
       status: 200, headers: { "content-type": "application/json" },

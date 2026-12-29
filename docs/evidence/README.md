@@ -17,6 +17,7 @@
 | 官方 `@rehydra/opencode` 的實際行為（原始碼） | [官方發布來源稽核 2026-10-11](2026-10-11-rehydra-current-source-audit.md) |
 | 各 transport 是否支援（Responses WS、AI SDK） | [Responses WS](2026-10-11-responses-ws-verification.md)、[AI SDK HTTP](2026-10-11-aisdk-http-verification.md) |
 | Claude Code 經本機 proxy 是否遮罩與還原 | [Claude Code proxy 驗證 2026-11-21](2026-11-21-claude-code-proxy.md) |
+| Claude Code 的 compaction、輔助請求與 subagent 是否遮罩 | [Claude Code 背景請求 2026-12-29](2026-12-29-claude-code-background-requests.md) |
 | pi 行程內 extension：遮罩、工具還原、session 續用 | [pi extension 驗證 2026-11-23](2026-11-23-pi-extension.md) |
 | pi 套件入口、打包安裝與移除是否可用 | [pi 套件安裝驗證 2026-11-24](2026-11-24-pi-package-install.md) |
 | pi extension 接上真實 provider 時是否真的遮罩與還原 | [pi 真實 provider 驗證 2026-11-24](2026-11-24-pi-real-provider.md) |
@@ -41,6 +42,7 @@
 
 | 日期 | 檔案 | 狀態 |
 |---|---|---|
+| 12-29 | [Claude Code 2.1.358：背景請求經過 proxy（#111）](2026-12-29-claude-code-background-requests.md) | 現行（API key 情境；訂閱登入情境未驗證） |
 | 12-11 | [防護邊界清單驗收：背景請求、初始化失敗、取消重試、compaction、branch／subagent、proxy 旁路](2026-12-11-protection-boundary-checklist.md) | 現行（六項皆 PASS；L1 跨 adapter 契約＋L2 host 專屬） |
 | 11-27 | [Production readiness：三個 host 的 E2E 與 pi 預設 compaction／branch summary／自動 retry／新 session 隔離](2026-11-27-production-readiness.md) | 現行（pi 1.6.0、OpenCode 2.4.1 依清單可上線；Claude Code 2.1.330 仍有未驗證項目，見檔內） |
 | 11-24 | [pi 1.6.0 真實 provider：行程內 extension 的遮罩與還原](2026-11-24-pi-real-provider.md) | 現行（macOS，Command Code／openai-completions） |

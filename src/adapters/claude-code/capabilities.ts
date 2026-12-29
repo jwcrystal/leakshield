@@ -6,15 +6,16 @@
  * that never reaches the base URL (Bedrock, Vertex, Foundry, cloud sessions,
  * WebFetch's domain check) has no interception point: that is `outside`, and
  * the doctor warns about it. Tool-argument restoration does not exist yet,
- * background requests and WebSocket traffic have no transport-level probe, so
- * those rows stay `unknown` rather than claiming a coverage or an absence the
- * evidence does not carry.
+ * WebSocket traffic has no transport-level probe, and the background probe
+ * could not reach the requests that need a subscription login, so those rows
+ * stay `unknown` rather than claiming a coverage or an absence the evidence
+ * does not carry.
  */
 import type { HostCapabilities } from "../../types/capabilities.js";
 
 export const CLAUDE_CODE_CAPABILITIES: HostCapabilities = {
   host: "claude-code",
-  verifiedVersion: "2.1.321",
+  verifiedVersion: "2.1.358",
   interception: "loopback-proxy",
   transports: {
     http: {
@@ -47,8 +48,8 @@ export const CLAUDE_CODE_CAPABILITIES: HostCapabilities = {
     },
     background: {
       state: "unknown",
-      mechanism: "compaction and summaries travel on /v1/messages, the same route the proxy masks",
-      note: "No separate probe has been run (#111), so the row is not claimed as protected.",
+      mechanism: "compaction (manual, auto, reactive), /rename, /recap and subagents were observed masked on /v1/messages",
+      note: "The 2026-12-29 record used an API key. Precomputed compaction needs a subscription login; idle compaction, automatic titles and prompt suggestions did not fire (#111).",
     },
   },
   credentials: "separated",

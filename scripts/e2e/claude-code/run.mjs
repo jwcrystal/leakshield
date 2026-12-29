@@ -31,6 +31,7 @@ if (scenario !== "mask" && scenario !== "refuse") throw new Error("--scenario mu
 const CANARY = "sk-proj-Q7vR2mX9pL4kT8wN3zB6yH1cF5dJ0sGa";
 const STUB_PORT = 18788;
 const PROXY_PORT = 18787;
+const PLAIN_PORT = 18789;
 const log = path.join(dir, "upstream.jsonl");
 writeFileSync(log, "");
 writeFileSync(path.join(dir, "work", "notes.txt"), `deploy key: ${CANARY}\n`);
@@ -55,6 +56,45 @@ async function waitFor(url) {
   throw new Error(`timed out waiting for ${url}`);
 }
 
+async function runClaude(baseUrl, config) {
+  const claude = spawn("claude", [
+    "-p", `My key is ${CANARY}. Check notes.txt and count its bytes.`,
+    "--model", "sonnet",
+    "--allowedTools", "Bash(cat:*)", "Bash(wc:*)",
+    "--max-turns", "5",
+  ], {
+    cwd: path.join(dir, "work"),
+    stdio: ["ignore", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      CLAUDE_CONFIG_DIR: path.join(dir, config),
+      ANTHROPIC_BASE_URL: baseUrl,
+      ANTHROPIC_API_KEY: "sk-ant-api03-synthetic-e2e-key",
+    },
+  });
+  let stdout = "";
+  let stderr = "";
+  claude.stdout.on("data", (d) => (stdout += d));
+  claude.stderr.on("data", (d) => (stderr += d));
+  const code = await new Promise((resolve) => claude.on("close", resolve));
+  return { code, stdout, stderr };
+}
+
+// How often this Claude Code repeats a 400 from a plain upstream, no proxy.
+async function plainAttempts() {
+  const plainLog = path.join(dir, "plain-400.jsonl");
+  writeFileSync(plainLog, "");
+  const plain = start(process.execPath, [path.join(here, "stub-upstream.mjs"), "--port", String(PLAIN_PORT), "--log", plainLog, "--fail-status", "400"], "plain");
+  try {
+    await waitFor(`http://127.0.0.1:${PLAIN_PORT}/`);
+    await runClaude(`http://127.0.0.1:${PLAIN_PORT}`, "config-plain");
+  } finally {
+    plain.child.kill();
+  }
+  return readFileSync(plainLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
+    .filter((r) => r.method === "POST" && r.url.split("?")[0] === "/v1/messages").length;
+}
+
 const cli = path.join(root, "dist", "cli.js");
 if (!existsSync(cli)) throw new Error("dist/cli.js missing: run `npm run build` first");
 const stub = start(process.execPath, [path.join(here, "stub-upstream.mjs"), "--port", String(STUB_PORT), "--log", log], "stub");
@@ -76,39 +116,21 @@ try {
   await waitFor(`http://127.0.0.1:${STUB_PORT}/`);
   await waitFor(`http://127.0.0.1:${PROXY_PORT}/__leakshield/health`);
 
-  const claude = spawn("claude", [
-    "-p", `My key is ${CANARY}. Check notes.txt and count its bytes.`,
-    "--model", "sonnet",
-    "--allowedTools", "Bash(cat:*)", "Bash(wc:*)",
-    "--max-turns", "5",
-  ], {
-    cwd: path.join(dir, "work"),
-    stdio: ["ignore", "pipe", "pipe"],
-    env: {
-      ...process.env,
-      CLAUDE_CONFIG_DIR: path.join(dir, "config"),
-      ANTHROPIC_BASE_URL: `http://127.0.0.1:${PROXY_PORT}`,
-      ANTHROPIC_API_KEY: "sk-ant-api03-synthetic-e2e-key",
-    },
-  });
-  let stdout = "";
-  let stderr = "";
-  claude.stdout.on("data", (d) => (stdout += d));
-  claude.stderr.on("data", (d) => (stderr += d));
-  const code = await new Promise((resolve) => claude.on("close", resolve));
+  const { code, stdout, stderr } = await runClaude(`http://127.0.0.1:${PROXY_PORT}`, "config");
 
   const records = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const posts = records.filter((r) => r.method === "POST");
   const placeholder = /\[SGP2:[A-Z_]+-[a-z]{4}-[a-z]{4}-[a-z]{4}\]/;
-  const blocked = (proxy.output().match(/\[leakshield\] blocked POST/g) ?? []).length;
+  const blocked = (proxy.output().match(/\[leakshield\] blocked POST messages:/g) ?? []).length;
+  const baseline = scenario === "refuse" ? await plainAttempts() : 0;
   const results = scenario === "refuse" ? [
     ["claude exited non-zero", code !== 0],
     ["no Messages request reached the upstream", posts.length === 0],
     ["claude showed the LeakShield refusal", /LeakShield blocked/.test(stdout + stderr)],
-    // Claude Code 2.1.321 itself makes six attempts on any 400 from a plain
-    // upstream (retry-count header 0, varying tool sets); more would mean the
-    // refusal is being retried as a transient error.
-    ["refusals stay within Claude Code's own 400 handling (1-6 attempts)", blocked >= 1 && blocked <= 6],
+    // Claude Code itself repeats a 400 (six attempts on 2.1.311, twelve on
+    // 2.1.358); more than the same version makes without the proxy would mean
+    // the refusal is being retried as a transient error.
+    [`refusals stay within Claude Code's own 400 handling (${blocked} of ${baseline} attempts)`, blocked >= 1 && blocked <= baseline],
   ] : [
     ["claude exited 0", code === 0],
     ["upstream received Messages requests", posts.length >= 3],

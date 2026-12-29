@@ -95,7 +95,7 @@ function hasTopLevelFlag(args: readonly string[], flags: readonly string[]): boo
 export function isClaudeCodeHookRequest(args: readonly string[]): boolean {
   const flag = "--claude-code-hook";
   return topLevelArgs(args).some((arg) => arg.startsWith(flag))
-    || args.some((arg, index) => arg === "--port" && args[index + 1] === flag);
+    || args.some((arg, index) => arg === "--port" && args[index + 1]?.startsWith(flag));
 }
 
 export function isHelpRequest(args: readonly string[]): boolean {

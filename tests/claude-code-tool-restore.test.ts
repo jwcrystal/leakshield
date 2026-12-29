@@ -467,6 +467,8 @@ describe("--claude-code-hook command", () => {
     ["a port not in decimal", [HOOK, "--port", "0x2253"], ls],
     ["a port flag without a value", [HOOK, "--port"], ls],
     ["a port flag that swallows the hook flag", ["--port", HOOK], ls],
+    ["a port flag that swallows a joined hook flag", ["--port", `${HOOK}=8787`], ls],
+    ["the same with a help flag", ["--port", `${HOOK}=8787`, "--help"], ls],
     ["a repeated hook flag", [HOOK, HOOK], ls],
     ["a repeated port", [HOOK, "--port", "8787", "--port", "8788"], ls],
     ["a help flag", [HOOK, "--help"], ls],

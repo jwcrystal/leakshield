@@ -33,6 +33,8 @@
 
 **Q2／Q3。** `PreToolUse` 適用所有工具名（`EndConversation` 除外），包括 MCP（`mcp__.*`）；`updatedInput` 要搭配 `permissionDecision:"allow"`。`PostToolUse` 的 `updatedToolOutput`「Replaces the tool's output … before it is sent to Claude」，值必須符合該工具的 output shape；`updatedMCPToolOutput` 只適用 MCP。[CC-hooks]
 
+> 2026-12-29 更新：在 Claude Code 2.1.358 上，只回傳 `updatedInput` 也有效，不需要搭配 `permissionDecision:"allow"`，見 [2.1.358 重測](2026-12-29-claude-code-pretooluse-2.1.358.md)。
+
 **Q4。** `ANTHROPIC_BASE_URL`「Override the API endpoint to route requests through a proxy or gateway」。[CC-env] Gateway 協定只有 Anthropic Messages（`/v1/messages?beta=true`、可選 `/v1/messages/count_tokens`）、Bedrock InvokeModel（`ANTHROPIC_BEDROCK_BASE_URL`）、Vertex rawPredict（`ANTHROPIC_VERTEX_BASE_URL`）；串流是 SSE（`text/event-stream`，需保留 `ping`），Bedrock 是 binary eventstream。[CC-gw-proto] Proxy 必須原樣轉送 `anthropic-beta`／`anthropic-version`，否則會出現 400 或功能靜默失效。[CC-gw-proto]
 
 **Q6 caveats。**

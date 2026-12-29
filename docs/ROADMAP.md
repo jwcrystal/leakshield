@@ -38,7 +38,7 @@
 | [pi](pi.md) | fetch 邊界、指定本機工具及 Code Mode 內層還原已實作；拒絕不支援的 transport／未知工具，套件載入順序仍有限制 | 沿用已發版能力，持續 session、compaction、安裝與效能回歸；不將未知工具政策改成 OpenCode 的行為 |
 | [Claude Code](claude-code.md) | 實驗性 local proxy 已遮罩支援的模型請求並還原 assistant text；工具參數尚未還原；背景請求已驗證 compaction、輔助請求與 subagent，需訂閱登入的情境與 WS 尚未證實覆蓋 | [#91](https://github.com/jwcrystal/leakshield/issues/91)、[#111](https://github.com/jwcrystal/leakshield/issues/111)、[#113](https://github.com/jwcrystal/leakshield/issues/113) |
 
-Claude Code 工具還原沿用 #91／[PR #101](https://github.com/jwcrystal/leakshield/pull/101) 的工作脈絡；此基底尚未包含該 PR 的 ADR-0005，不當成已交付。工具只在已驗證的執行邊界依欄位還原，不在 proxy 直接把 `tool_use` input 換回原值。
+Claude Code 工具還原沿用 #91 與 [ADR-0005](adr/0005-claude-code-tool-restore-via-pretooluse.md)；目前只有設計決策，尚未實作，不當成已交付。工具只在已驗證的執行邊界依欄位還原，不在 proxy 直接把 `tool_use` input 換回原值。
 
 Managed Proxy／原生 CLI、IDE 體驗依 ADR-0008 另行設計：首次設定後的目標是照常使用原生宿主，但自動啟停、健康檢查、行程所有權、連接埠衝突、多 session、crash／重啟與撤回設定都需驗收。現階段仍需依 Claude Code 文件手動接上 proxy；未宣稱已有自動 `setup`。
 

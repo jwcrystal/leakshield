@@ -9,6 +9,8 @@ Usage:
                                       use --doctor pi, not pi --doctor
   leakshield --doctor=<host>          Same target, inline form
   leakshield --claude-code-proxy      Start the local proxy for Claude Code (see below)
+  leakshield --claude-code-hook       Claude Code PreToolUse hook: restores tool arguments
+                                      through the running proxy (see docs/claude-code.md)
   leakshield --forget --all           Delete all persisted transparent-mode mappings
   leakshield --forget --session <id>  Delete persisted mappings for one session
   leakshield --help                   Show this help

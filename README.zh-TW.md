@@ -25,7 +25,7 @@ MCP Server 模式已移除。它依賴模型在已收到相關 context 後自行
 |------|----------|----------|
 | OpenCode plugin | 在 `opencode.json` 加入 `leakshield` 套件或 `dist` 目錄（OpenCode v2；[說明](docs/opencode.zh-TW.md)） | 自動且 fail-closed 地保護 OpenCode 模型輸入與工具輸出 |
 | pi extension | `pi install npm:leakshield`（0.4.0 起；本機建置可用 `pi install /absolute/path/to/built/leakshield`；[說明](docs/pi.zh-TW.md)） | 遮罩 pi 的 provider 請求並還原 read/write/edit/bash 參數 |
-| Claude Code proxy | `leakshield --claude-code-proxy`，再設定 `ANTHROPIC_BASE_URL=http://127.0.0.1:8787`（[說明](docs/claude-code.zh-TW.md)） | 遮罩 Claude Code 的模型請求並還原助理文字；工具參數尚未還原 |
+| Claude Code proxy | `leakshield --claude-code-proxy`，再設定 `ANTHROPIC_BASE_URL=http://127.0.0.1:8787`（[說明](docs/claude-code.zh-TW.md)） | 遮罩 Claude Code 的模型請求並還原助理文字；工具參數要另加選用的 hook 才會還原（尚未發布） |
 | CLI | `npm run scan -- --file ./path`（全域安裝或 `npm link` 後可用 `leakshield --file ./path`） | 明確的本機或 CI 掃描；不會把內容送到模型 |
 | Web UI | `npm run web` | 在 `http://localhost:3000` 手動以瀏覽器掃描 |
 

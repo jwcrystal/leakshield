@@ -34,6 +34,25 @@ LeakShield 透過本機 proxy 保護 Claude Code。Claude Code 把模型請求�
 
    `Claude Code:` 區段會說明 `ANTHROPIC_BASE_URL` 來自哪裡（設定檔優先於 shell；專案 local 優先於專案，再優先於使用者，依 Claude Code 2.1.321 實測），以及該位址是否有 LeakShield proxy 回應。啟用 Bedrock、Vertex 或 Foundry，或設定了 `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST` 時會警告，因為這時 Claude Code 不會使用設定檔裡的 base URL。OpenCode 的各種結果維持原本的結束碼。沒有 OpenCode 的機器上，只有 Claude Code 指向執行中的 LeakShield proxy、且沒有 provider 或宿主設定繞過它時，結束碼才是 0；base URL 指向沒在執行的 proxy 時結束碼為 1。`leakshield --doctor claude-code` 只跑這一段，且只有 proxy 健康時才 exit 0。
 
+4. 選用、實驗性：讓工具收到原值。尚未包含在任何發布版本。沒有它，工具收到的是 placeholder。需要 Claude Code 2.1.295 以上。在 `~/.claude/settings.json` 加上 hook：
+
+   ```json
+   {
+     "hooks": {
+       "PreToolUse": [
+         {
+           "matcher": "*",
+           "hooks": [
+             { "type": "command", "command": "leakshield --claude-code-hook", "timeout": 30, "onFailure": "block" }
+           ]
+         }
+       ]
+     }
+   }
+   ```
+
+   `leakshield` 必須在 Claude Code 執行 hook 時的 `PATH` 上，否則請寫完整路徑。Proxy 用其他埠時，hook 指令也要加上相同的 `--port <n>`。請保留 `"matcher": "*"` 與 `"onFailure": "block"`：少了後者，hook 當掉或逾時時 Claude Code 會照樣執行工具。Doctor 還不會檢查這個 hook，請自行測試一次。見[工具呼叫](#工具呼叫)。
+
 `ANTHROPIC_BASE_URL` 指向 proxy 但 proxy 沒在執行時，Claude Code 的請求會失敗，不會改成直連 Anthropic，doctor 的結束碼為 1。
 
 由其他程式啟動的 Claude Code（Claude 桌面 app、Agent SDK host，或由另一個 Claude Code session 啟動）可能改用該程式提供的端點：在這種子程序裡，實測是 shell 的 `ANTHROPIC_BASE_URL` 勝過設定檔。在這些情境下請先確認請求實際送往哪裡。
@@ -48,14 +67,30 @@ LeakShield 透過本機 proxy 保護 Claude Code。Claude Code 把模型請求�
 - 沒有 body 的 `GET`／`HEAD`（Claude Code 會送 `HEAD /api/hello`）：URL 以及非憑證 header 的名稱與值都沒有命中時才轉送。
 - 所有路由：請求路徑或 query 有命中就擋下。上游的 redirect 既不跟隨也不轉交，直接回 400，proxy 和 Claude Code 都不會把請求重送到別的主機。
 - 其他一律**擋下，不轉送**：其他路由上帶 body 的請求、遮罩器不認得的 Messages body、無法遮罩的 content block 類型、header 或結構欄位（模型名稱、工具名稱、工具 id）中的敏感值，以及遮罩錯誤。Claude Code 會顯示 `API Error: 400 LeakShield blocked …`，後面附上說明是哪項檢查的代碼。Claude Code 遇到任何 400 都會自行重試（2.1.358 共 12 次、依序換 3 個模型；2.1.311 為 6 次），每次都會被擋。
-- `GET /__leakshield/health` 由 proxy 自己回應，doctor 用它檢查。
+- `GET /__leakshield/health` 由 proxy 自己回應，doctor 用它檢查。`/__leakshield/` 底下的路徑一律不轉送。
+
+## 工具呼叫
+
+模型會把 placeholder 寫進工具參數。加上步驟 4 的 hook 後，Claude Code 在每個工具執行前先詢問 proxy（[ADR-0005](adr/0005-claude-code-tool-restore-via-pretooluse.md)）：
+
+- **還原：** `Read`、`Write`、`Edit`、`NotebookEdit`、`Bash` 與 `Monitor` 的路徑、內容與指令欄位。Shell 指令只在還原後仍是單一普通參數的位置還原。
+- **保留 placeholder：** `Agent.prompt`、`Agent.description`、`Skill.args` 與 `WebFetch.prompt`，因為它們會變成另一個模型請求。
+- **拒絕：** 出現在其他任何地方的 placeholder，包括 `WebFetch.url`、`WebSearch`、所有 MCP 工具，以及 LeakShield 沒有列出的工具。工具不會執行，模型會收到原因。不含 placeholder 的呼叫不受影響。
+
+Hook 從不核准呼叫：Claude Code 依還原後的輸入套用你的權限規則，該詢問的仍會詢問。其他 hook 若回傳 `"allow"`，或改寫同一個呼叫，可能抵銷這一點。
+
+Proxy 無法回答時（沒有執行、埠不同、建立 placeholder 後重啟過），可能含 placeholder 的呼叫會被拒絕。「可能含」的判斷很寬：參數裡有 `SGP1` 或 `SGP2` 字樣就算。
+
+Proxy 每次啟動都把新的隨機 token 寫進 `~/.leakshield/claude-code-proxy-<port>.token`（權限 `0600`），hook 用它驗證身分。它擋得住其他使用者與網頁，擋不住以你的身分執行的程式。在 Windows 上，檔案沿用家目錄的權限。
+
+檔案存的是原值時，`Edit` 的 `old_string` 不能用 placeholder：Claude Code 在執行 hook 前就先尋找該段文字。還原後的值會存進 Claude Code 的本機對話紀錄。
 
 對應關係只存在記憶體。重啟後，Claude Code 歷史中的助理文字（已還原的原值）會以新的 placeholder 再遮罩一次。Thinking 文字與 `tool_use` input 從不還原，所以重啟前的 placeholder 會留在歷史裡：它們原樣通過，模型可能看到同一個值對應兩個 placeholder，舊的也無法再還原。不會外洩，但一個 session 期間請保持 proxy 執行。
 
 ## 不涵蓋的部分
 
 - **尚未觀察到的背景請求。** 已驗證 compaction（手動、自動、被動）、`/rename`、`/recap` 與 subagent。預先計算的 compaction（需訂閱登入）、閒置 compaction、自動標題與提示建議尚未驗證（[#111](https://github.com/jwcrystal/leakshield/issues/111)）。
-- **工具執行。** 目前沒有工具閘門。`tool_use` input 裡的 placeholder 不會還原，所以模型若把 placeholder 寫進 Bash 指令或檔案編輯，工具收到的是 placeholder 而不是原值。你看到的是還原後的助理文字，不是還原後的工具參數。透過 Claude Code hooks 在工具執行時還原是另一張 issue。
+- **沒有 hook 時的工具執行。** 沒有加上選用的 hook，或 hook 被停用（`disableAllHooks`、`allowManagedHooksOnly`）時，工具收到的是 placeholder 而不是原值，也不會有任何拒絕。
 - **不走 base URL 的流量。** WebFetch 的網域安全檢查會把 hostname（不含路徑）直接送到 `api.anthropic.com`；在 Claude Code 設定中設 `skipWebFetchPreflight: true` 可關閉。遙測、功能旗標、啟動設定、fast mode 可用性檢查與更新檢查也會直接連到各自的主機；[2026-12-29 的實測](evidence/2026-12-29-claude-code-background-requests.md)中，這些請求都沒有帶出測試密鑰。錯誤回報、Bedrock／Vertex／Foundry provider、Claude Code 雲端 session 也都不經過 proxy。
 - **Server tools。** Claude Code 的 WebSearch 會把 `server_tool_use` 與 `web_search_tool_result` block 放進歷史。遮罩器不認得這些 block，所以 session 用過 WebSearch 之後，接下來的請求都會被擋。其他不認得的 block 類型也一樣。
 - **圖片**：預設 `block` 會拒絕整個請求（`API Error: 400 … [anthropic-content-block-type]`），不會默默丟掉；以 `--attachments allow` 啟動 proxy 才會原樣、未掃描轉送圖片。**Document block**（例如 PDF）兩種政策都會拒絕。

@@ -100,7 +100,7 @@ Each one caps its host at `PARTIAL` and names the issue that would close it:
 
 - OpenCode `transports.nonFetch`: Bedrock, Vertex and SDK-internal transports are unaudited ([#110](https://github.com/jwcrystal/leakshield/issues/110)).
 - Claude Code `transports.websocket`: no WS traffic has been observed, but no transport-level probe has looked for it ([#113](https://github.com/jwcrystal/leakshield/issues/113)).
-- Claude Code `surfaces.toolArgs`: placeholders are not restored at tool execution ([#91](https://github.com/jwcrystal/leakshield/issues/91)).
+- Claude Code `surfaces.toolArgs`: placeholders are restored at tool execution only through an optional hook, which the doctor does not check yet ([#91](https://github.com/jwcrystal/leakshield/issues/91)).
 - Claude Code `surfaces.background`: compaction, `/rename`, `/recap` and subagents are probed; precomputed and idle compaction, automatic titles and prompt suggestions are not ([#111](https://github.com/jwcrystal/leakshield/issues/111)).
 
 What the table makes visible is the real disagreement: it is not that the adapters work differently, but that **OpenCode's non-fetch egress and Claude Code's tool arguments are currently undeclared**. Those are the rows that will keep recurring when the next adapter is added.

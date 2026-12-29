@@ -1,7 +1,7 @@
 // Component under test: Claude Code's tool restoration policy (ADR-0005),
 // observed through the shared guard core's `onToolBefore`. A real core mints
-// the placeholders. The policy is not wired to the proxy yet, so nothing here
-// says that a running Claude Code session restores tool input.
+// the placeholders. The route and hook that use this policy are tested in
+// claude-code-tool-restore.test.ts.
 import { afterEach, describe, expect, it } from "vitest";
 import { createGuardCore, type GuardCore } from "../src/core/session-guard.js";
 import { PSEUDONYM_TOKEN_PREFIX_V2 } from "../src/decision/pseudonymization.js";

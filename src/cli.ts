@@ -73,6 +73,9 @@ if (isPiMode) {
     session: valueOf("--session"),
     storePath: valueOf("--path") ?? defaultStorePath(),
   });
+} else if (args.includes("--claude-code-hook")) {
+  const { runClaudeCodeHook } = await import("./adapters/claude-code/hook.js");
+  await runClaudeCodeHook(args);
 } else if (args.includes("--claude-code-proxy")) {
   const { runClaudeCodeProxy } = await import("./adapters/claude-code/cli.js");
   process.exitCode = await runClaudeCodeProxy(args);

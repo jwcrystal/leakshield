@@ -1,6 +1,7 @@
 import { loadConfig, withEncodingDetection } from "../../config/loader.js";
 import type { GuardConfig } from "../../types.js";
 import { DEFAULT_PROXY_PORT, DEFAULT_UPSTREAM, startClaudeCodeProxy } from "./proxy.js";
+import { defaultTokenDir } from "./tool-restore.js";
 
 export interface ClaudeCodeProxyArgs {
   port: number;
@@ -37,6 +38,7 @@ export async function runClaudeCodeProxy(args: readonly string[]): Promise<numbe
       port: parsed.port,
       upstream: parsed.upstream,
       attachments: parsed.attachments,
+      tokenDir: defaultTokenDir(),
     });
   } catch (error) {
     console.error(`leakshield: could not start the Claude Code proxy: ${error instanceof Error ? error.message : String(error)}`);

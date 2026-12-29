@@ -10,20 +10,25 @@
  * (Claude Code sends `HEAD /api/hello`) are forwarded when their URL carries
  * no finding.
  *
- * Not covered here: tool-execution restoration (tool_use input stays
- * tokenized, so Claude Code's tools receive placeholders), and anything
- * Claude Code sends outside the base URL.
+ * tool_use input stays tokenized in replies. The PreToolUse hook (hook.ts)
+ * asks the tool-restore route here for the input a tool may run with
+ * (ADR-0005); without that hook, tools receive placeholders.
+ *
+ * Not covered here: anything Claude Code sends outside the base URL.
  */
 
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
 import { createGuardCore, PROTECT_FAILED_ERROR, type GuardCore } from "../../core/session-guard.js";
 import { containsTokenPrefix, createPseudonymizer } from "../../decision/pseudonymization.js";
 import { DEFAULT_MAX_BODY_BYTES, type GuardConfig } from "../../types.js";
+import { DEFAULT_PROXY_HOST, DEFAULT_PROXY_PORT } from "./endpoint.js";
+import { claudeCodeToolPolicy } from "./tool-policy.js";
+import { createToken, LOCAL_PATH_PREFIX, removeToken, tokenFilePath, TOOL_RESTORE_PATH, writeToken } from "./tool-restore.js";
 
-export const DEFAULT_PROXY_HOST = "127.0.0.1";
-export const DEFAULT_PROXY_PORT = 8787;
+export { DEFAULT_PROXY_HOST, DEFAULT_PROXY_PORT } from "./endpoint.js";
 export const DEFAULT_UPSTREAM = "https://api.anthropic.com";
 export const HEALTH_PATH = "/__leakshield/health";
 export const HEALTH_SERVICE = "leakshield-claude-code-proxy";
@@ -56,6 +61,10 @@ const UNSAFE_HEADER =
   "LeakShield blocked a request whose headers carry sensitive content. [proxy-header]";
 const UNREADABLE_BODY =
   "LeakShield blocked the request because its body is unsupported or could not be identified. [proxy-body]";
+const RESTORE_UNAUTHORIZED =
+  "LeakShield refused a tool-restore request without a valid token. [tool-restore-token]";
+const RESTORE_UNREADABLE =
+  "LeakShield could not read the tool-restore request. [tool-restore-body]";
 const UPSTREAM_REDIRECT =
   "LeakShield blocked an upstream redirect; following it would resend the request outside the proxy. [proxy-redirect]";
 const UPSTREAM_UNREACHABLE =
@@ -72,6 +81,8 @@ export interface ClaudeCodeProxyOptions {
   attachments?: "block" | "allow";
   fetch?: typeof fetch;
   log?: (line: string) => void;
+  /** Bearer token for the tool-restore route; without it that route refuses every call. */
+  toolRestoreToken?: string;
 }
 
 export interface ClaudeCodeProxy {
@@ -99,6 +110,20 @@ function anthropicError(status: number, message: string): Response {
     status,
     headers: { "content-type": "application/json" },
   });
+}
+
+/** Never cached: an answer may hold an original value. */
+function restoreAnswer(status: number, answer: { updatedInput: unknown } | { refusal: string }): Response {
+  return new Response(JSON.stringify(answer), {
+    status,
+    headers: { "content-type": "application/json", "cache-control": "no-store" },
+  });
+}
+
+function bearerMatches(header: string | null, token: string | undefined): boolean {
+  if (header === null || !token) return false;
+  const digest = (text: string) => createHash("sha256").update(text).digest();
+  return timingSafeEqual(digest(header), digest(`Bearer ${token}`));
 }
 
 function sessionOf(request: Request): string {
@@ -200,7 +225,7 @@ export function createClaudeCodeProxy(options: ClaudeCodeProxyOptions): ClaudeCo
     !boundary.ok || containsTokenPrefix(text) || !boundary.isTextSafe(text);
   const core: GuardCore | null = createGuardCore(options.config, options.attachments ?? "block", true, undefined, {
     anthropicThinking: "mask",
-  });
+  }, claudeCodeToolPolicy);
 
   const targetOf = (incoming: URL, pathname = incoming.pathname): URL => {
     const target = new URL(upstream);
@@ -233,6 +258,32 @@ export function createClaudeCodeProxy(options: ClaudeCodeProxyOptions): ClaudeCo
     return response;
   };
 
+  const restoreTool = async (request: Request): Promise<Response> => {
+    const refuseRestore = (status: number, message: string): Response => {
+      log(`[leakshield] blocked POST tool-restore: ${message}`);
+      return restoreAnswer(status, { refusal: message });
+    };
+    if (!bearerMatches(request.headers.get("authorization"), options.toolRestoreToken)) {
+      return refuseRestore(401, RESTORE_UNAUTHORIZED);
+    }
+    if (core === null) return refuseRestore(400, PROTECT_FAILED_ERROR);
+    const body = await canonicalJsonBody(request, options.config.settings.max_body_bytes ?? DEFAULT_MAX_BODY_BYTES).catch(() => null);
+    const call: unknown = body === null ? null : JSON.parse(body);
+    if (typeof call !== "object" || call === null) return refuseRestore(400, RESTORE_UNREADABLE);
+    const { session_id: sessionID, tool_name: tool, tool_input: input } = call as Record<string, unknown>;
+    if (typeof sessionID !== "string" || !SESSION_ID_SHAPE.test(sessionID) || typeof tool !== "string"
+      || typeof input !== "object" || input === null || Array.isArray(input)) {
+      return refuseRestore(400, RESTORE_UNREADABLE);
+    }
+    const event: Record<string, unknown> = { sessionID, tool, input };
+    try {
+      core.onToolBefore(event);
+    } catch (error) {
+      return refuseRestore(200, refusalMessage(error));
+    }
+    return restoreAnswer(200, { updatedInput: event.input });
+  };
+
   const handle = async (request: Request, signal?: AbortSignal): Promise<Response> => {
     const incoming = new URL(request.url);
     const method = request.method.toUpperCase();
@@ -244,6 +295,9 @@ export function createClaudeCodeProxy(options: ClaudeCodeProxyOptions): ClaudeCo
         headers: { "content-type": "application/json" },
       });
     }
+    if (path === TOOL_RESTORE_PATH && method === "POST") return restoreTool(request);
+    // Local paths stay local: a forwarded probe would carry the restore token along.
+    if (path.startsWith(LOCAL_PATH_PREFIX)) return refuse(method, "local", UNSUPPORTED_ROUTE);
     const route = method === "POST" && COUNT_TOKENS_PATH.test(path) ? "count_tokens"
       : method === "POST" && MESSAGES_PATH.test(path) ? "messages"
         : (method === "GET" || method === "HEAD") && request.body === null ? "probe"
@@ -323,11 +377,17 @@ export interface RunningClaudeCodeProxy {
 }
 
 export async function startClaudeCodeProxy(
-  options: ClaudeCodeProxyOptions & { port?: number; host?: string },
+  options: Omit<ClaudeCodeProxyOptions, "toolRestoreToken"> & {
+    port?: number;
+    host?: string;
+    /** Where the hook finds the token of this start. Without it, no tool call is restored. */
+    tokenDir?: string;
+  },
 ): Promise<RunningClaudeCodeProxy> {
   const host = options.host ?? DEFAULT_PROXY_HOST;
   if (!isLoopbackHost(host)) throw new Error("the proxy listens on loopback only");
-  const proxy = createClaudeCodeProxy(options);
+  const toolRestoreToken = options.tokenDir === undefined ? undefined : createToken();
+  const proxy = createClaudeCodeProxy({ ...options, toolRestoreToken });
 
   const server = createServer((req, res) => {
     const controller = new AbortController();
@@ -378,11 +438,27 @@ export async function startClaudeCodeProxy(
     });
   });
   const address = server.address() as AddressInfo;
+  let tokenFile: string | undefined;
+  if (options.tokenDir !== undefined && toolRestoreToken !== undefined) {
+    const file = tokenFilePath(options.tokenDir, address.port);
+    try {
+      writeToken(file, toolRestoreToken);
+      tokenFile = file;
+    } catch {
+      // Masking does not depend on the token; the hook denies without it.
+      (options.log ?? console.error)(`[leakshield] tool restoration is off: could not write ${file}`);
+    }
+  }
   return {
     url: `http://${host}:${address.port}`,
     server,
     close: () =>
       new Promise<void>((resolve) => {
+        try {
+          if (tokenFile !== undefined && toolRestoreToken !== undefined) removeToken(tokenFile, toolRestoreToken);
+        } catch {
+          // A leftover token is useless: the next start replaces it.
+        }
         server.close(() => resolve());
         server.closeAllConnections();
         proxy.dispose();

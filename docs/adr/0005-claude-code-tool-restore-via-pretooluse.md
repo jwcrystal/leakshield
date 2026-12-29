@@ -55,11 +55,11 @@ MCP 工具（`mcp__<server>__<tool>`）與本 ADR 沒有列為可還原的工具
 ## hook 與 proxy 之間的通道
 
 - proxy 多一個路由 `POST /__leakshield/tool-restore`，只在 loopback 上，body 是 hook 收到的 `session_id`、`tool_name`、`tool_input`。
-- proxy 每次啟動時產生隨機 token，寫進使用者設定目錄下權限 `0600` 的檔案；hook 讀檔後帶 `Authorization: Bearer …`。token 錯誤或缺少一律拒絕，不回任何對照資訊。
-- 回應是 `{updatedInput}` 或 `{refusal}`。hook 把前者轉成只含 `updatedInput` 的輸出，**不帶 `permissionDecision`**；後者轉成 `permissionDecision: "deny"` ＋ 與 OpenCode 相同的拒絕訊息。實測 `deny` 的訊息不帶 hook 路徑，比 exit 2 乾淨。
+- proxy 每次啟動時產生隨機 token，寫進 `~/.leakshield/claude-code-proxy-<port>.token`（權限 `0600`，每個連接埠一個檔案，正常結束時刪除）；hook 讀檔後帶 `Authorization: Bearer …`。token 錯誤或缺少一律拒絕，不回任何對照資訊。
+- 回應是 `{updatedInput}` 或 `{refusal}`。hook 把前者轉成只含 `updatedInput` 的輸出，**不帶 `permissionDecision`**；兩者相同時（保留 placeholder）不輸出任何內容；`refusal` 轉成 `permissionDecision: "deny"` ＋ 與 OpenCode 相同的拒絕訊息。實測 `deny` 的訊息不帶 hook 路徑，比 exit 2 乾淨。
 - 不回傳 `"allow"`，因為實測它會跳過使用者的權限確認。省略後，LeakShield 本身不授予任何權限，Claude Code 依還原後的輸入套用權限規則；只要沒有其他 hook 回傳 `"allow"`，該確認的仍會確認。也不回傳 `"ask"`，以免使用者已允許的指令每次都要再確認。
 - hook 的 matcher 用 `*`。只寫 `Bash` 時，`Monitor` 的改寫實測無效。
-- `tool_input` 裡沒有 SGP2 前綴、也沒有 near-miss 時，hook 不呼叫 proxy，直接結束、不輸出任何內容，工具照常執行。
+- `tool_input` 裡沒有 SGP2 前綴、也沒有 near-miss 時，hook 不呼叫 proxy（實作採較寬的條件：序列化後的輸入不分大小寫含 `SGP1` 或 `SGP2` 就送出），直接結束、不輸出任何內容，工具照常執行。
 
 ## fail closed
 

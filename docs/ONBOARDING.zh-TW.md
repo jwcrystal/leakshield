@@ -13,7 +13,7 @@
 |------|--------|------|
 | **OpenCode plugin** | 日常用 OpenCode v2 時 | 自動、fail-closed，在 prompt、歷史、工具輸出送出前處理；涵蓋最完整 |
 | **pi extension** | 日常用 pi 時 | 行程內包住 `fetch`，遮罩 provider 請求，並在本機還原 read/write/edit/bash 參數 |
-| **Claude Code proxy**（實驗性） | 日常用 Claude Code 時 | 本機 proxy，遮罩 Messages 請求並還原助理文字；工具參數尚未還原 |
+| **Claude Code proxy**（實驗性） | 日常用 Claude Code 時 | 本機 proxy，遮罩 Messages 請求並還原助理文字；工具參數要另加選用的 hook 才會還原（尚未發布） |
 | **CLI** | 本機 / CI 明確掃描 | 不會把內容送給任何模型 |
 | **Web UI** | 手動貼文掃描 | 本機瀏覽器操作 |
 
@@ -78,7 +78,7 @@ export ANTHROPIC_BASE_URL=http://127.0.0.1:8787  # 在啟動 Claude Code 的 she
 node dist/cli.js --doctor claude-code
 ```
 
-工具呼叫參數尚未還原，繞過 base URL 的流量也不在範圍內，見 [Claude Code](claude-code.zh-TW.md)。
+工具呼叫參數要另加選用的 hook 才會還原（尚未發布），繞過 base URL 的流量也不在範圍內，見 [Claude Code](claude-code.zh-TW.md)。
 
 > `--doctor` 只檢查安裝，看不到執行中的 session。要確認真的有擋，請用 `sk-` 加 20 個英數字的**合成 key** 測（OpenCode 可照 [OpenCode plugin](opencode.zh-TW.md#隔離-smoke-testopencode-v2) 的 smoke test），不要用真實憑證。
 

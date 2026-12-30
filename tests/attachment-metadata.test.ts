@@ -8,6 +8,7 @@ import { Media } from "@opencode/ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPiGuard } from "../src/adapters/pi/guard.js";
 import { createTransparentSessionGuard } from "../src/adapters/opencode/transparent.js";
+import { inspectAttachment } from "../src/core/attachment-fields.js";
 import { loadConfig } from "../src/config/loader.js";
 import type { GuardConfig } from "../src/types.js";
 
@@ -18,6 +19,8 @@ const AWS_ID = ["AKIA", "Q7VR2MX9PL4KT8WN"].join("");
 const EMAIL = ["alice", "corp-example.com"].join("@");
 const TOKEN = /\[SGP2:[^\]]+\]/;
 const BYTES = Buffer.from(`bytes that mention ${WORD}`).toString("base64");
+const CARD_16 = Number(["41111111", "11111111"].join(""));
+const CARD_17 = ["67591234", "567890123"].join("");
 const PNG = `data:image/png;base64,${BYTES}`;
 const PDF = `data:application/pdf;base64,${BYTES}`;
 const SECRET_URL = `https://files.example/${WORD}.png`;
@@ -145,6 +148,12 @@ describe("unmaskable attachment fields refuse under allow", () => {
     ["percent-encoded URL", "chat", { type: "image_url", image_url: { url: `https://files.example/${encoded}.png` } }],
     ["presigned URL", "chat", { type: "image_url", image_url: { url: `https://b.s3.amazonaws.com/x.png?X-Amz-Credential=${AWS_ID}%2F20261230%2Fus-east-1` } }],
     ["card number in a URL", "chat", { type: "image_url", image_url: { url: `https://files.example/${["41111111", "11111111"].join("")}/a.png` } }],
+    // Card-shaped ids outside a Discord path keep the card rule.
+    ["17-digit card number on another host", "chat", { type: "image_url", image_url: { url: `https://files.example/${CARD_17}/a.png` } }],
+    ["card number in a Discord query", "chat", { type: "image_url", image_url: { url: `https://cdn.discordapp.com/a.png?lookup=/${CARD_17}/x` } }],
+    ["card number behind a fake Discord host", "chat", { type: "image_url", image_url: { url: `https://cdn.discordapp.com@files.example/${CARD_17}/a.png` } }],
+    ["numeric card number in metadata", "chat", { type: "image_url", image_url: { url: PNG }, metadata: { nested: [{ card: CARD_16 }] } }],
+    ["numeric card number in provider metadata", "anthropic", { type: "image", source: { type: "base64", media_type: "image/png", data: BYTES }, providerMetadata: { card: CARD_16 } }],
     ["doubly encoded URL", "chat", { type: "image_url", image_url: { url: `https://files.example/${encoded.replaceAll("%", "%25")}.png` } }],
     ["email in a URL", "chat", { type: "image_url", image_url: { url: `https://files.example/${EMAIL}/a.png` } }],
     ["anthropic URL", "anthropic", { type: "image", source: { type: "url", url: SECRET_URL } }],
@@ -171,6 +180,25 @@ describe("unmaskable attachment fields refuse under allow", () => {
       expect(text).not.toContain(EMAIL);
     }
   });
+});
+
+it("keeps timestamps, sizes and Discord ids that pass the card checksum", async () => {
+  // Both numbers and the id satisfy the checksum by chance.
+  const part = { type: "image_url", image_url: { url: PNG }, metadata: { time: 1767052800002, size: 204800 } };
+  const luhn = (text: string): boolean =>
+    [...text].reverse().reduce((sum, char, index) => {
+      const digit = Number(char) * (index % 2 === 1 ? 2 : 1);
+      return sum + (digit > 9 ? digit - 9 : digit);
+    }, 0) % 10 === 0;
+  while (!luhn(String(part.metadata.time))) part.metadata.time++;
+  expect((await send("chat", part)).sent).toEqual(part);
+  const url = `https://media.discordapp.net/attachments/${CARD_17}/a.png`;
+  expect((await send("chat", { type: "image_url", image_url: { url } })).sent).toEqual({ type: "image_url", image_url: { url } });
+});
+
+it("refuses before issuing a mapping when a payload field name is itself a keyword", () => {
+  const checks = { isTransportSafe: () => true, isTransportSafeIgnoringCards: () => true, isTextSafe: (text: string) => text !== "image_url" };
+  expect(inspectAttachment({ type: "input_image", image_url: PNG, title: WORD }, checks)).toBe("attachment-field");
 });
 
 it("still refuses a long numeric id that is itself a configured keyword", async () => {
@@ -255,9 +283,24 @@ describe("OpenCode session layer under allow", () => {
     expect(JSON.stringify(event)).not.toContain(WORD);
   });
 
-  it("omits an attachment whose masked name cannot be written back", async () => {
-    const event = await run([Object.freeze({ type: "media", media: Media.base64(BYTES, "image/png"), filename: `${WORD}.png` })]);
+  it.each<[string, (media: unknown) => Json]>([
+    ["frozen part", (media) => Object.freeze({ type: "media", media, filename: `${WORD}.png` })],
+    ["frozen metadata", (media) => ({ type: "media", media, metadata: Object.freeze({ note: WORD }) })],
+    ["frozen part with a sensitive key", (media) => Object.freeze({ type: "media", media, metadata: { [WORD]: 1 } })],
+  ])("omits an attachment that cannot be rewritten, (%s)", async (_name, make) => {
+    const event = await run([make(Media.base64(BYTES, "image/png"))]);
     expect(JSON.stringify(event)).not.toContain(WORD);
-    expect(event.messages[0].content[0].text).toContain("attachment omitted");
+    expect(event.messages[0].content).toEqual([{ type: "text", text: expect.stringContaining("attachment omitted") }]);
   });
+
+  it("issues no mapping for omitted attachments", async () => {
+    // More distinct values than a session can hold (4096): the later text is
+    // masked only if the omitted names took no capacity.
+    const media = Media.base64(BYTES, "image/png");
+    const frozen = Array.from({ length: 4200 }, (_, index) =>
+      Object.freeze({ type: "media", media, filename: `person-${index}@corp-example.com.png` }));
+    const event = await run([...frozen, { type: "text", text: `write to ${EMAIL}` }]);
+    expect(event.messages[0].content.at(-1).text).toMatch(TOKEN);
+    expect(JSON.stringify(event)).not.toContain("corp-example.com");
+  }, 60_000);
 });

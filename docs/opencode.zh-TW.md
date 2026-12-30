@@ -58,7 +58,7 @@ Doctor 會分開印出 `Configuration status`、`Wire protection` 與宿主整�
 transparent 模式下，`attachments` 決定 media／file part（圖片、PDF、附加檔案）怎麼處理：
 
 - **`"block"`（預設）**：part 會換成可見的省略提示，該輪對話繼續，模型讀不到附件，但請求不會被拒絕。0.5.7 起，compaction 或後續輪次重播圖片時也是如此。殘留風險：若附件在 content hooks 之後才進入 wire，final wire 保護仍會拒絕；見上方 `PARTIAL` 一節。
-- **`"allow"`**：附件**未經掃描**送出，並附加可見通知。這是明確的決定，代表你為附件內容作保；需搭配 `mode: "transparent"`。未掃描的只有內嵌的位元組：檔名、標題等文字會遮罩；連結、檔案 ID 或類型欄位含敏感值時，附件會換成提示，該輪對話繼續。帶有可偵測憑證、電子郵件或 JWT 的簽章連結也算在內，這類檔案請改用內嵌方式傳送。單獨的 Azure SAS 簽章不會被偵測到。寫在位元組裡的名稱（PDF 屬性、EXIF）不會檢查。
+- **`"allow"`**：附件會送出，其位元組**未經掃描**，並附加可見通知。這是明確的決定，代表你為附件內容作保；需搭配 `mode: "transparent"`。未掃描的只有內嵌的位元組：檔名、標題等文字會遮罩；連結、檔案 ID、類型欄位或數字含敏感值時，附件會換成提示，該輪對話繼續。帶有可偵測憑證、電子郵件或 JWT 的簽章連結也算在內，這類檔案請改用內嵌方式傳送。單獨的 Azure SAS 簽章不會被偵測到。寫在位元組裡的名稱（PDF 屬性、EXIF）不會檢查。
 - `block`／`redact` 模式下附件是拒絕，不會替換。
 
 怎麼調整：在 plugin options 加上 `"attachments": "allow"`（複數鍵；`attachment` 不會被辨識）。無法為位元組內容作保時，維持 `"block"`。既有對話可能重播原文，受[重啟限制](plugin/transparent-mode.zh-TW.md#重啟限制)影響；開新對話不能取代驗證復原。此 plugin 僅保護 OpenCode 發出的模型請求，不涵蓋其他 AI client 或本機工具。

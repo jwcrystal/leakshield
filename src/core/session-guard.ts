@@ -26,7 +26,7 @@ import {
   withOpaqueAttachments,
   type TransportMaskingService,
 } from "./wire.js";
-import { inspectAttachment, type InspectedAttachment } from "./attachment-fields.js";
+import { inspectAttachment, type AttachmentChecks, type InspectedAttachment } from "./attachment-fields.js";
 import { createResponsesWebSocketAdapter } from "./ws.js";
 import {
   parseSupportedShellArguments,
@@ -849,6 +849,41 @@ export function createGuardCore(
   };
 
   /**
+   * True when every field of a live attachment that masking would change can
+   * be written back. Checked before masking, so an attachment that has to be
+   * omitted never issues a mapping.
+   */
+  const canPublishAttachment = (live: unknown, plain: RecordLike, inspected: InspectedAttachment, checks: AttachmentChecks): boolean => {
+    const skipped = new Set(inspected.opaque.map((slot) => JSON.stringify(slot)));
+    const writable = (record: unknown, key: string): boolean => {
+      if (record === null || typeof record !== "object") return false;
+      const descriptor = Object.getOwnPropertyDescriptor(record, key);
+      return descriptor !== undefined && "value" in descriptor && descriptor.writable === true;
+    };
+    const hasUnsafeKey = (value: unknown): boolean => {
+      if (value === null || typeof value !== "object") return false;
+      if (Array.isArray(value)) return value.some(hasUnsafeKey);
+      return Object.entries(value).some(([key, item]) => !checks.isTextSafe(key) || hasUnsafeKey(item));
+    };
+    const check = (liveRecord: unknown, record: RecordLike, path: string[]): boolean =>
+      Object.keys(record).every((key) => {
+        const slot = [...path, key];
+        if (skipped.has(JSON.stringify(slot))) return true;
+        const value = record[key];
+        if (path.length === 0) {
+          if (!checks.isTextSafe(key)) return Object.isExtensible(live) && Object.getOwnPropertyDescriptor(live, key)?.configurable === true;
+          // A renamed inner key replaces the whole top-level field.
+          if (hasUnsafeKey(value)) return key !== "media" && writable(live, key);
+        }
+        if (typeof value === "string") return checks.isTextSafe(value) || writable(liveRecord, key);
+        if (value === null || typeof value !== "object") return true;
+        const child = liveRecord !== null && typeof liveRecord === "object" ? (liveRecord as RecordLike)[key] : undefined;
+        return check(child, value as RecordLike, slot);
+      });
+    return check(live, plain, []);
+  };
+
+  /**
    * Writes an attachment's masked fields into the live part, keeping the part
    * and its `media` instance (the protocol serializer calls its methods). An
    * unchanged part is not touched. Returns false when the live part does not
@@ -1014,7 +1049,7 @@ export function createGuardCore(
           if (!isAttachmentPart(live[index])) continue;
           const part = projected[index];
           const inspected = isAttachmentPart(part) ? inspectAttachment(part as RecordLike, checks) : "attachment-payload";
-          if (typeof inspected === "string") omit(index, live, projected);
+          if (typeof inspected === "string" || !canPublishAttachment(live[index], part as RecordLike, inspected, checks)) omit(index, live, projected);
           else kept.push({ arrayPath, index, live, inspected });
         }
       });

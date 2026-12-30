@@ -619,7 +619,7 @@ function responsesAttachmentParts(body: Record<string, unknown>): Array<Record<s
 
 const ATTACHMENT_FIELD_HINTS: Record<AttachmentRefusalCode, string> = {
   "attachment-url": "the attachment link contains a sensitive value; send the file inline as base64 or remove it",
-  "attachment-field": "an attachment type or id field contains a sensitive value; remove the attachment",
+  "attachment-field": "an attachment type, id or number contains a sensitive value; remove the attachment",
   "attachment-payload": "the attachment has no recognizable base64 content, link or file id; send it as base64 or remove it",
 };
 

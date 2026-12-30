@@ -57,11 +57,16 @@ const KEPT_EXTENSION =
   /\.(?:pdf|png|jpe?g|gif|webp|bmp|tiff?|heic|svg|docx?|xlsx?|pptx?|odt|rtf|csv|tsv|txt|json|xml|ya?ml|html?|zip|mp3|wav|m4a|mp4|mov|webm)$/i;
 
 /**
- * A whole path segment that is a Discord/X-style snowflake id. One in ten
- * passes the payment-card checksum by chance. Card numbers in circulation are
- * not 17-18 digits long, and no 19-digit card starts with 1.
+ * Whole path segments that are snowflake ids. One in ten passes the
+ * payment-card checksum by chance. No card number of this length starts with
+ * 1, so those are ids on any host; other leading digits only on Discord's.
  */
-const SNOWFLAKE_SEGMENT = /(?<=\/)(?:\d{17,18}|1\d{18})(?=[/?#]|$)/g;
+const SNOWFLAKE_SEGMENT = /(?<=\/)1\d{16,18}(?=\/|$)/g;
+const DISCORD_SEGMENT = /(?<=\/)\d{17,19}(?=\/|$)/g;
+const DISCORD_HOSTS = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
+
+/** Epoch times in milli-, micro- or nanoseconds; no card number has this form. */
+const EPOCH_NUMBER = /^1(?:\d{12}|\d{15}|\d{18})$/;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -109,14 +114,34 @@ function spellings(text: string): Set<string> {
   return out;
 }
 
+function snowflakePattern(link: string): RegExp {
+  const host = URL.canParse(link) ? new URL(link).hostname : "";
+  return DISCORD_HOSTS.has(host) ? DISCORD_SEGMENT : SNOWFLAKE_SEGMENT;
+}
+
 function isLinkSafe(text: string, checks: AttachmentChecks): boolean {
   for (const spelling of spellings(text)) {
     if (checks.isTransportSafe(spelling)) continue;
-    const withoutIds = spelling.replace(SNOWFLAKE_SEGMENT, "id");
+    const end = spelling.search(/[?#]/);
+    const path = end < 0 ? spelling : spelling.slice(0, end);
+    const withoutIds = path.replace(snowflakePattern(text), "id") + spelling.slice(path.length);
     if (withoutIds === spelling) return false;
     if (!checks.isTransportSafe(withoutIds) || !checks.isTransportSafeIgnoringCards(spelling)) return false;
   }
   return true;
+}
+
+/**
+ * Masking never rewrites numbers, so a sensitive one refuses. This includes
+ * `metadata`, which the general content check skips because of timestamps.
+ */
+function areNumbersSafe(value: unknown, checks: AttachmentChecks): boolean {
+  if (typeof value === "number") {
+    const text = String(value);
+    return checks.isTextSafe(text) || (EPOCH_NUMBER.test(text) && checks.isTransportSafeIgnoringCards(text));
+  }
+  if (value === null || typeof value !== "object") return true;
+  return Object.values(value).every((item) => areNumbersSafe(item, checks));
 }
 
 /** Null when the value may cross verbatim. */
@@ -180,6 +205,8 @@ export function inspectAttachment(
       } else if (CONTAINER_KEYS.has(key) && isRecord(value)) {
         const refused = visit(value, slot);
         if (refused !== null) return refused;
+      } else if (!areNumbersSafe(value, checks)) {
+        return "attachment-field";
       }
     }
     return null;
@@ -187,5 +214,9 @@ export function inspectAttachment(
 
   const refused = visit(part, []);
   if (refused !== null) return refused;
+  // A field name on the way to a slot that would itself be masked makes the
+  // slot unreachable afterwards. Refuse now, before anything is issued.
+  const slotKeys = new Set([...opaque, ...names.map((name) => name.slot)].flat());
+  for (const key of slotKeys) if (!checks.isTextSafe(key)) return "attachment-field";
   return payloads > 0 ? { part, opaque, names } : "attachment-payload";
 }

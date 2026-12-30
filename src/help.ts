@@ -8,6 +8,9 @@ Usage:
   leakshield --doctor [host]          Check one host (opencode, claude-code, pi) or all;
                                       use --doctor pi, not pi --doctor
   leakshield --doctor=<host>          Same target, inline form
+  leakshield --doctor claude-code --live
+                                      Also start Claude Code here, with your settings and
+                                      hooks, to check that the tool hook runs (no model call)
   leakshield --claude-code-proxy      Start the local proxy for Claude Code (see below)
   leakshield --claude-code-hook       Claude Code PreToolUse hook: restores tool arguments
                                       through the running proxy (see docs/claude-code.md)

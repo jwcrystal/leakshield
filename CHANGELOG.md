@@ -6,7 +6,7 @@ All notable changes are listed here.
 
 ### Added
 
-- Claude Code: `leakshield --claude-code-hook`, an optional `PreToolUse` hook that restores placeholders in the arguments of local tools (`Read`, `Write`, `Edit`, `NotebookEdit`, `Bash`, `Monitor`) through the running proxy, and refuses them where the value would leave the machine, including MCP tools. It never approves a call by itself. Experimental: the doctor does not check it yet (#91).
+- Claude Code: `leakshield --claude-code-hook`, an optional `PreToolUse` hook that restores placeholders in the arguments of local tools (`Read`, `Write`, `Edit`, `NotebookEdit`, `Bash`, `Monitor`) through the running proxy, and refuses them where the value would leave the machine, including MCP tools. It never approves a call by itself. Experimental. `leakshield --doctor claude-code` checks its settings and lists configured MCP servers; the new `--live` option starts Claude Code against a local stand-in to prove that the hook runs for the tools it restores (except `Read`) and for an MCP tool; it does not start under managed settings that could redirect the request. A hook that is registered but disabled or misconfigured makes the doctor exit 1 (#91).
 
 ### Fixed
 

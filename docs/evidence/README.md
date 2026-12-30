@@ -43,6 +43,7 @@
 
 | 日期 | 檔案 | 狀態 |
 |---|---|---|
+| 12-30 | [Claude Code lifecycle（#145）](2026-12-30-claude-code-lifecycle.md) | 現行（宿主未驗證） |
 | 12-30 | [Claude Code 2.1.358：工具 hook 與 `--doctor --live` 端對端（#91）](2026-12-30-claude-code-tool-hook-e2e.md) | 現行 |
 | 12-29 | [Claude Code 2.1.358：PreToolUse 改寫行為重測（#91）](2026-12-29-claude-code-pretooluse-2.1.358.md) | 現行 |
 | 12-29 | [Claude Code 2.1.358：背景請求經過 proxy（#111）](2026-12-29-claude-code-background-requests.md) | 現行（API key 情境；訂閱登入情境未驗證） |

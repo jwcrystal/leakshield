@@ -198,6 +198,93 @@ it("keeps timestamps, sizes and Discord ids that pass the card checksum", async 
   expect((await send("chat", { type: "image_url", image_url: { url } })).sent).toEqual({ type: "image_url", image_url: { url } });
 });
 
+/** Increments the last digits until the digits of `text` pass the card checksum. */
+function cardShaped(make: (tail: string) => string, width: number): string {
+  for (let tail = 0; tail < 60; tail++) {
+    const text = make(String(tail).padStart(width, "0"));
+    const digits = [...text.replace(/\D/g, "")].reverse();
+    const sum = digits.reduce((total, char, index) => {
+      const digit = Number(char) * (index % 2 === 1 ? 2 : 1);
+      return total + (digit > 9 ? digit - 9 : digit);
+    }, 0);
+    if (sum % 10 === 0) return text;
+  }
+  throw new Error("no card-shaped value");
+}
+const EPOCH_MS = cardShaped((tail) => `17986161000${tail}`, 2);
+const COMPACT_TIME = cardShaped((tail) => `202612301530${tail}`, 2);
+const SPLIT_TIME = cardShaped((tail) => `20261230-1530${tail}`, 2);
+const WINDOWS_TIME = cardShaped((tail) => `2026-12-30 1530${tail}`, 2);
+const DASHED_TIME = cardShaped((tail) => `2026-12-30-15-30-${tail}`, 2);
+
+describe("everyday names that resemble a card number or an email address", () => {
+  it.each([
+    `https://assets.example.test/thumbnail.png?ts=${EPOCH_MS}`,
+    `https://assets.example.test/photo-${EPOCH_MS}-8f162f1e1131?w=800&q=80`,
+    `https://assets.example.test/${COMPACT_TIME}.png`,
+    `https://assets.example.test/Screenshot_${SPLIT_TIME}.png`,
+    `https://assets.example.test/Screenshot%20${WINDOWS_TIME.replace(" ", "%20")}.png`,
+    `https://assets.example.test/shot-${DASHED_TIME}.png`,
+    `https://assets.example.test/shot%20${EPOCH_MS}.png`,
+    "https://assets.example.test/path/screenshot@2x.png",
+    "https://assets.example.test/path/screenshot%402x.png",
+    "https://assets.example.test/icon@1.5x.webp",
+    "https://assets.example.test/icon@3x-dark.png",
+    "https://assets.example.test/icon@2x.0a1b2c3d.png",
+  ])("sends the link %s unchanged", async (url) => {
+    const part = { type: "image_url", image_url: { url } };
+    expect((await send("chat", part)).sent).toEqual(part);
+  });
+
+  it.each([
+    `Screenshot_${SPLIT_TIME}.png`, `Screenshot ${WINDOWS_TIME}.png`, `${EPOCH_MS}.jpg`, `${COMPACT_TIME}.pdf`,
+    "logo@2x.png", "logo@3x.png", "logo@2x.ab123456.png", "logo@2x.deadbeef.png", "logo@1.5x.ddeeaabbcc1122ff.webp",
+  ])("sends the file name %s unchanged", async (filename) => {
+    const part = { type: "input_file", filename, file_data: PNG };
+    expect((await send("responses", part)).sent).toEqual(part);
+  });
+
+  it.each([
+    ["logo@2x.ab123456.png", "ab[0-9]{6}$", "ab123456"],
+    [`Screenshot ${EPOCH_MS} staff-12345.png`, "staff-[0-9]{5}$", "staff-12345"],
+    [`${EPOCH_MS}-staff-12345@2x.png`, "staff-[0-9]{5}(?=@2x$)", "staff-12345"],
+    [`Screenshot ${EPOCH_MS} logo@2x.ab123456.png`, "ab[0-9]{6}$", "ab123456"],
+    [`shot-${EPOCH_MS}.png`, "[0-9]{13}$", EPOCH_MS],
+    ["staff-12345@2x.ab123456.png", "staff-[0-9]{5}(?=@2x[.][a-f0-9]{8}$)", "staff-12345"],
+    [`Screenshot ${EPOCH_MS} staff-12345@2x.ab123456.png`, "staff-[0-9]{5}(?=@2x[.][a-f0-9]{8}$)", "staff-12345"],
+  ])("still applies a rule that matches only the stem of %s", async (filename, pattern, secret) => {
+    const cfg = { ...config, custom_rules: [{ id: "code", pattern, severity: "HIGH", description: "code" }] as GuardConfig["custom_rules"] };
+    const { sent } = await send("responses", { type: "input_file", filename, file_data: PNG }, cfg);
+    expect(sent!.filename).toMatch(TOKEN);
+    expect(sent!.filename).not.toContain(secret);
+  });
+
+  it("never reads part of a grouped card number as a time", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    // `%20` plus these groups would read as the year 2060.
+    const card = cardShaped((tail) => `6011-1003-2545-52${tail}`, 2);
+    for (const text of [`a%20${card}`, `a ${card}`, `${SPLIT_TIME}_a ${card}`, `${card}%20${EPOCH_MS}`]) {
+      const { sent } = await send("responses", { type: "input_file", filename: `${text}.png`, file_data: PNG });
+      expect(JSON.stringify(sent) ?? "").not.toContain(card);
+      expect((await send("chat", { type: "image_url", image_url: { url: `https://assets.example.test/${text}.png` } })).sent).toBeUndefined();
+    }
+  });
+
+  it("still catches real values next to them", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (const tail of [`${CARD_16}/${EPOCH_MS}.png`, `${EMAIL}/logo@2x.png`, `logo@2x.png-${EMAIL}`, `${AWS_ID}-${SPLIT_TIME}.png`, `${["bob", "2x.com"].join("@")}.png`]) {
+      expect((await send("chat", { type: "image_url", image_url: { url: `https://assets.example.test/${tail}` } })).sent).toBeUndefined();
+    }
+    for (const [filename, secret] of [[`${WORD} ${SPLIT_TIME}.png`, WORD], [`${CARD_16} ${EPOCH_MS}.png`, String(CARD_16)], [`${EMAIL} logo@2x.png`, EMAIL], [`${EMAIL} logo@2x.deadbeef.png`, EMAIL], [`${WORD}@2x.deadbeef.png`, WORD]]) {
+      expect(JSON.stringify((await send("responses", { type: "input_file", filename, file_data: PNG })).sent)).not.toContain(secret);
+    }
+    const { sent } = await send("chat", { type: "image_url", image_url: { url: `https://assets.example.test/${EPOCH_MS}.png` } }, { ...config, nda_keywords: [EPOCH_MS] });
+    expect(sent).toBeUndefined();
+    const named = await send("responses", { type: "input_file", filename: `${EPOCH_MS}.png`, file_data: PNG }, { ...config, nda_keywords: [EPOCH_MS] });
+    expect(JSON.stringify(named.sent)).not.toContain(EPOCH_MS);
+  });
+});
+
 it("refuses before issuing a mapping when a payload field name is itself a keyword", () => {
   const checks = { isTransportSafe: () => true, isTransportSafeIgnoringCards: () => true, isTextSafe: (text: string) => text !== "image_url", isNumberSafe: () => true };
   expect(inspectAttachment({ type: "input_image", image_url: PNG, title: WORD }, checks)).toBe("attachment-field");
@@ -270,6 +357,17 @@ describe("OpenCode session layer under allow", () => {
     expect(event.messages[0].content[0].media).toBe(bytes);
     expect(event.messages[0].content[1]).toBe(frozen);
     expect(event.messages[0].content.at(-1).text).toContain("allowed through unscanned");
+  });
+
+  it.each([true, false])("keeps retina and timestamped attachments (wire=%s)", async (wire) => {
+    const content = [
+      { type: "media", media: Media.bytes(new Uint8Array([137, 80, 78, 71]), "image/png"), filename: "logo@2x.png" },
+      { type: "media", media: Media.base64(BYTES, "image/png"), filename: `Screenshot ${WINDOWS_TIME}.png` },
+      { type: "media", media: Media.url(`https://assets.example.test/a@2x.png?ts=${EPOCH_MS}`, { mediaType: "image/png" }) },
+    ];
+    const before = content.map((part) => ({ ...part }));
+    const event = await run(content, { wire });
+    expect(event.messages[0].content.slice(0, 3)).toEqual(before);
   });
 
   it("keeps tool screenshots and masks their names", async () => {

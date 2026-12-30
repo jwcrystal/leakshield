@@ -298,6 +298,18 @@ function insideUuid(text: string, index: number, length: number): boolean {
   return false;
 }
 
+/** Scale suffix of an image file: `@2x.png`, `@1.5x.webp`, `@2x-dark.png`, `@2x.<hash>.png`. */
+const RETINA_IMAGE = /@\d(?:\.\d{1,2})?x(?:-[a-z0-9-]+|\.[0-9a-f]{8,32})?\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
+/** The same name without its extension, as the last word of the text: `@2x.<hash>`. */
+const RETINA_STEM = /^@\d(?:\.\d{1,2})?x\.[0-9a-f]{8,32}$/i;
+
+/** `logo@2x.png` is not a mailbox: no top-level domain is an image extension or a build hash. */
+function isRetinaImageName(match: string, context: { text: string; index: number }): boolean {
+  if (RETINA_IMAGE.test(match)) return true;
+  const at = context.index + match.indexOf("@");
+  return context.text.length - at <= 48 && RETINA_STEM.test(context.text.slice(at));
+}
+
 /** Luhn plus shape checks: not one repeated digit, not part of a UUID (#49). */
 function creditCardValid(match: string, context: { text: string; index: number }): boolean {
   const digits = match.replace(/[^0-9]/g, "");
@@ -484,6 +496,7 @@ export const BUILTIN_RULES: Rule[] = [
     // those spans; private domains, path keywords and URL credentials keep
     // their own findings.
     validate: (match, context) =>
+      !isRetinaImageName(match, context) &&
       classifyTransportSpan(context.text, context.index, match.length, context.tokens) === null,
   },
   {

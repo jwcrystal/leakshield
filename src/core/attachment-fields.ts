@@ -5,7 +5,8 @@
  *
  * - opaque slots: inline bytes, plus links, ids and protocol values that were
  *   checked and found clean. They cross verbatim — rewriting one would break
- *   the request — so a sensitive one refuses the attachment instead;
+ *   the request — so a sensitive one refuses the attachment instead. A
+ *   file name without a real finding crosses too (see isEverydayName);
  * - everything else (file name, title, metadata, unknown fields and object
  *   keys), which stays in the body and is masked like ordinary text.
  *
@@ -70,6 +71,21 @@ const DISCORD_HOSTS = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
 /** Epoch times in milli-, micro- or nanoseconds; no card number has this form. */
 const EPOCH_NUMBER = /^1(?:\d{12}|\d{15}|\d{18})$/;
 
+/**
+ * Times inside a link or file name: epoch milli- or microseconds, and calendar
+ * times such as `20261230-153045` or `2026-12-30 153045` (optional
+ * milliseconds). One in ten passes the payment-card checksum by chance; no
+ * card number of these lengths starts with 1, 19 or 20. The date is either
+ * eight digits or `dddd-dd-dd`, so it cannot match inside a grouped card
+ * number, and a match never starts inside a percent escape such as `%20`.
+ */
+const TIME_TEXT = new RegExp(
+  String.raw`(?:(?<![\d%])(?<!%[0-9a-f])|(?<=%[0-9a-f]{2}))` +
+    String.raw`(?:1\d{12}(?:\d{3})?|(?:19\d{2}|20[0-4]\d)(-?)(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12]\d|3[01])(?:[- ]|%20)?` +
+    String.raw`(?:[01]\d|2[0-3])(-?)[0-5]\d\2[0-5]\d(?:-?\d{3})?)(?!\d)`,
+  "gi",
+);
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -126,11 +142,24 @@ function isLinkSafe(text: string, checks: AttachmentChecks): boolean {
     if (checks.isTransportSafe(spelling)) continue;
     const end = spelling.search(/[?#]/);
     const path = end < 0 ? spelling : spelling.slice(0, end);
-    const withoutIds = path.replace(snowflakePattern(text), "id") + spelling.slice(path.length);
+    const withoutIds = (path.replace(snowflakePattern(text), "id") + spelling.slice(path.length)).replace(TIME_TEXT, "time");
     if (withoutIds === spelling) return false;
     if (!checks.isTransportSafe(withoutIds) || !checks.isTransportSafeIgnoringCards(spelling)) return false;
   }
   return true;
+}
+
+/**
+ * True when every finding in a file name is a time read as a card number. The
+ * stem is checked as well: a rule may match only without the extension. Every
+ * other rule sees the original text, so its context is intact.
+ */
+function isEverydayName(name: string, stem: string, checks: AttachmentChecks): boolean {
+  return [name, stem].every((text) => {
+    if (text === "" || checks.isTextSafe(text)) return true;
+    const withoutTimes = text.replace(TIME_TEXT, "time");
+    return withoutTimes !== text && checks.isTextSafe(withoutTimes) && checks.isTransportSafeIgnoringCards(text);
+  });
 }
 
 /** Bounds of the preflight, so hostile or odd metadata cannot overflow or stall it. */
@@ -214,10 +243,14 @@ export function inspectAttachment(
           opaque.push(slot);
           if (key === "file_id" || key === "id") payloads++;
         } else if (NAME_KEYS.has(key)) {
-          const extension = KEPT_EXTENSION.exec(value)?.[0];
-          if (extension === undefined) continue;
-          const stem = value.slice(0, -extension.length);
-          if (stem !== "" && !checks.isTextSafe(stem)) names.push({ slot, stem, extension });
+          const extension = KEPT_EXTENSION.exec(value)?.[0] ?? "";
+          const stem = value.slice(0, value.length - extension.length);
+          if (isEverydayName(value, stem, checks)) {
+            // A clean name needs no protection from the masker.
+            if (!checks.isTextSafe(value)) opaque.push(slot);
+          } else if (extension !== "" && stem !== "" && !checks.isTextSafe(stem)) {
+            names.push({ slot, stem, extension });
+          }
         }
         continue;
       }

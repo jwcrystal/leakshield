@@ -648,3 +648,18 @@ describe("checkCustomPattern() / skippedCustomRules()", () => {
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("ReDoS"));
   });
 });
+
+describe("retina image names", () => {
+  const rule = BUILTIN_RULES.find((r) => r.id === "email")!;
+  const hits = (text: string): string[] =>
+    [...text.matchAll(new RegExp(rule.pattern.source, rule.pattern.flags))]
+      .filter((match) => rule.validate!(match[0], { text, index: match.index } as never))
+      .map((match) => match[0]);
+
+  it.each(["logo@2x.png", "a/logo@3x.webp", "logo@1.5x.jpg", "logo@2x-dark.svg", "logo@2x.0a1b2c3d.png", "logo@2x.deadbeef", "logo@2x.ab123456"])("%s is not an email address", (text) => {
+    expect(hits(text)).toEqual([]);
+  });
+  it.each(["2x.com", "2x.de", "2x.cafe", "2x.png.example.com", "2x.example.png", "corp-example.com.png", "x2.png"].map((domain) => ["bob", domain].join("@")))("%s still is", (text) => {
+    expect(hits(text)).toEqual([text]);
+  });
+});

@@ -5,7 +5,8 @@
  *
  * - opaque slots: inline bytes, plus links, ids and protocol values that were
  *   checked and found clean. They cross verbatim — rewriting one would break
- *   the request — so a sensitive one refuses the attachment instead;
+ *   the request — so a sensitive one refuses the attachment instead. A file
+ *   name whose only finding is a time read as a card number crosses too;
  * - everything else (file name, title, metadata, unknown fields and object
  *   keys), which stays in the body and is masked like ordinary text.
  *
@@ -70,6 +71,15 @@ const DISCORD_HOSTS = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
 /** Epoch times in milli-, micro- or nanoseconds; no card number has this form. */
 const EPOCH_NUMBER = /^1(?:\d{12}|\d{15}|\d{18})$/;
 
+/**
+ * Times inside a link or file name: epoch milli- or microseconds, and calendar
+ * times such as `20261230-153045` or `2026-12-30 153045` (optional
+ * milliseconds). One in ten passes the payment-card checksum by chance; no
+ * card number of these lengths starts with 1, 19 or 20.
+ */
+const TIME_TEXT =
+  /(?:(?<!\d)|(?<=%[0-9a-f]{2}))(?:1\d{12}(?:\d{3})?|(?:19|20)\d{2}-?(?:0[1-9]|1[0-2])-?(?:0[1-9]|[12]\d|3[01])(?:[- ]|%20)?(?:[01]\d|2[0-3])-?[0-5]\d-?[0-5]\d(?:-?\d{3})?)(?!\d)/gi;
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -126,11 +136,17 @@ function isLinkSafe(text: string, checks: AttachmentChecks): boolean {
     if (checks.isTransportSafe(spelling)) continue;
     const end = spelling.search(/[?#]/);
     const path = end < 0 ? spelling : spelling.slice(0, end);
-    const withoutIds = path.replace(snowflakePattern(text), "id") + spelling.slice(path.length);
+    const withoutIds = (path.replace(snowflakePattern(text), "id") + spelling.slice(path.length)).replace(TIME_TEXT, "time");
     if (withoutIds === spelling) return false;
     if (!checks.isTransportSafe(withoutIds) || !checks.isTransportSafeIgnoringCards(spelling)) return false;
   }
   return true;
+}
+
+/** A file name whose only finding is a time read as a card number. */
+function isTimestampedName(text: string, checks: AttachmentChecks): boolean {
+  const withoutTimes = text.replace(TIME_TEXT, "time");
+  return withoutTimes !== text && checks.isTextSafe(withoutTimes) && checks.isTransportSafeIgnoringCards(text);
 }
 
 /** Bounds of the preflight, so hostile or odd metadata cannot overflow or stall it. */
@@ -214,6 +230,10 @@ export function inspectAttachment(
           opaque.push(slot);
           if (key === "file_id" || key === "id") payloads++;
         } else if (NAME_KEYS.has(key)) {
+          if (!checks.isTextSafe(value) && isTimestampedName(value, checks)) {
+            opaque.push(slot);
+            continue;
+          }
           const extension = KEPT_EXTENSION.exec(value)?.[0];
           if (extension === undefined) continue;
           const stem = value.slice(0, -extension.length);

@@ -2,11 +2,12 @@
 
 All notable changes are listed here.
 
-## Unreleased
+## 0.5.21 — 2026-12-30
 
 ### Fixed
 
-- With `attachments: "allow"` (OpenCode, pi, Claude Code proxy), only an attachment's inline bytes are now sent unscanned. Its file name, title and other text used to pass unscanned too and are now masked (a common extension such as `.pdf` is kept). A link, file id, type field or number cannot be rewritten, so a sensitive one now refuses the request; in OpenCode the attachment is replaced with a notice and the turn continues. A signed link that contains a detectable credential, email address or JWT is refused; send such a file inline. Inline images, inline PDFs in OpenAI-format requests, uploaded file ids and links without a sensitive value are sent unchanged. The default `block` policy is unchanged (#172).
+- With `attachments: "allow"` (OpenCode, pi, Claude Code proxy), only an attachment's inline bytes are now sent unscanned. Its file name, title and other text used to pass unscanned too and are now masked (a common extension such as `.pdf` is kept). A link, file id, type field or number cannot be rewritten, so a sensitive one now refuses the request; in OpenCode the attachment is replaced with a notice and the turn continues. A signed link that contains a detectable credential, email address or JWT is refused; send such a file inline. Inline images, inline PDFs in OpenAI-format requests, uploaded file ids and links without a sensitive value are sent unchanged. The default `block` policy is unchanged. Until you update, keep the default or avoid sensitive values in attachment names and links (#172, GHSA-46jv-h5m2-w5jq).
+- Retina image names such as `logo@2x.png` are no longer treated as email addresses, in text or in attachments.
 
 ## 0.5.20 — 2026-12-30
 

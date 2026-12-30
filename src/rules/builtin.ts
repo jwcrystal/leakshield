@@ -298,6 +298,9 @@ function insideUuid(text: string, index: number, length: number): boolean {
   return false;
 }
 
+/** Scale suffix of an image file: `@2x.png`, `@1.5x.webp`, `@2x-dark.png`, `@2x.<hash>.png`. */
+const RETINA_IMAGE = /@\d(?:\.\d{1,2})?x(?:-[a-z0-9-]+|\.[0-9a-f]{8,32})?\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
+
 /** Luhn plus shape checks: not one repeated digit, not part of a UUID (#49). */
 function creditCardValid(match: string, context: { text: string; index: number }): boolean {
   const digits = match.replace(/[^0-9]/g, "");
@@ -483,7 +486,9 @@ export const BUILTIN_RULES: Rule[] = [
     // a credential, reported by `url-userinfo` instead. Only this rule skips
     // those spans; private domains, path keywords and URL credentials keep
     // their own findings.
+    // `logo@2x.png` is a retina image; no top-level domain is an image extension.
     validate: (match, context) =>
+      !RETINA_IMAGE.test(match) &&
       classifyTransportSpan(context.text, context.index, match.length, context.tokens) === null,
   },
   {

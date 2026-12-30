@@ -17,6 +17,7 @@
 | 官方 `@rehydra/opencode` 的實際行為（原始碼） | [官方發布來源稽核 2026-10-11](2026-10-11-rehydra-current-source-audit.md) |
 | 各 transport 是否支援（Responses WS、AI SDK） | [Responses WS](2026-10-11-responses-ws-verification.md)、[AI SDK HTTP](2026-10-11-aisdk-http-verification.md) |
 | Claude Code 經本機 proxy 是否遮罩與還原 | [Claude Code 2.1.330 重測 2026-11-22](2026-11-22-claude-code-proxy-2.1.330.md)（方法與細節見 [2026-11-21](2026-11-21-claude-code-proxy.md)） |
+| Claude Code 的工作階段隔離、重試與手動壓縮 | [Linux 宿主驗證 2026-12-30](2026-12-30-claude-code-lifecycle-linux.md) |
 | Claude Code 的 compaction、輔助請求與 subagent 是否遮罩 | [Claude Code 背景請求 2026-12-29](2026-12-29-claude-code-background-requests.md) |
 | Claude Code 工具的輸入格式、PreToolUse hook 實際行為 | [工具格式與 PreToolUse 2026-11-22](2026-11-22-claude-code-tool-shapes-pretooluse.md)、[2.1.358 重測 2026-12-29](2026-12-29-claude-code-pretooluse-2.1.358.md)；逐工具還原與拒絕見[端對端 2026-12-30](2026-12-30-claude-code-tool-hook-e2e.md) |
 | pi 行程內 extension：遮罩、工具還原、session 續用 | [pi extension 驗證 2026-11-23](2026-11-23-pi-extension.md) |
@@ -43,6 +44,8 @@
 
 | 日期 | 檔案 | 狀態 |
 |---|---|---|
+| 12-30 | [Claude Code 2.1.358 lifecycle（#145）](2026-12-30-claude-code-lifecycle-linux.md) | 現行（Linux HTTP proxy） |
+| 12-30 | [Claude Code lifecycle 首次嘗試（#145）](2026-12-30-claude-code-lifecycle.md) | 歷史（macOS 沙箱未啟動宿主） |
 | 12-30 | [Claude Code 2.1.358：工具 hook 與 `--doctor --live` 端對端（#91）](2026-12-30-claude-code-tool-hook-e2e.md) | 現行 |
 | 12-29 | [Claude Code 2.1.358：PreToolUse 改寫行為重測（#91）](2026-12-29-claude-code-pretooluse-2.1.358.md) | 現行 |
 | 12-29 | [Claude Code 2.1.358：背景請求經過 proxy（#111）](2026-12-29-claude-code-background-requests.md) | 現行（API key 情境；訂閱登入情境未驗證） |

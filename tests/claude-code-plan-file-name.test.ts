@@ -167,7 +167,7 @@ describe("Claude Code proxy: review findings", () => {
       ...phrases("Vexo9Q7vR2mX9pL4K"),
       custom_rules: [{ description: "codename", pattern: "(?<=Project codename: )vexo9\\b", severity: "HIGH" }],
     } as unknown as typeof config);
-    const cut = await send(["plans/abcdefghij-abcdefghij-abcdefghijklm-vexo9-cryptic-pine.md", "Vexo9Q7vR2mX9pL4K"]);
+    const cut = await send(["plans/abcdefghij-abcdefghij-abcdefghijkl-vexo9-cryptic-pine.md", "Vexo9Q7vR2mX9pL4K"]);
     expect(cut).not.toContain("vexo9");
     expect(await send(["Project codename: vexo9"])).not.toContain("vexo9");
     expect(await send(["plans/draft-the-plan-vexo9-cryptic-pine.md"])).not.toContain("vexo9");
@@ -178,6 +178,33 @@ describe("Claude Code proxy: review findings", () => {
     const { send, proxy } = harness();
     const name = "plans/abcdefghij-abcdefghij-abcdefghijklm-akia-cryptic-pine-agent-a87177f.md";
     expect(await send([`key ${AWS}`, name])).not.toContain("-akia-");
+    proxy.dispose();
+  });
+
+  it.each([
+    ["my password: Hq7Vr2Mx9pTz", "docs/administrator-postgresql-database-password-reset-instructions.md"],
+    ["my password: Hq7Vr2Mx9pTz", "docs/admin-guide-postgresql-login-password-reset-instructions.md docs/postgresql-database-guide-for-password-reset-instructions.md"],
+    [`aws_secret_access_key = ${"Q7vR2mX9pL4kT8wN3zB6".repeat(2)}`, "docs/aws-secret-access-key-rotation.md docs/aws-secret-access-key-quota.md"],
+  ])("does not mask the label of a value in an ordinary name (%#)", async (prompt, text) => {
+    const { send, proxy } = harness();
+    const body = await send([prompt, text]);
+    expect(body).not.toContain(prompt);
+    expect(body).toContain(text);
+    proxy.dispose();
+  });
+
+  it("still masks a start that is a label for one value and private for another", async () => {
+    const { send, proxy } = harness(phrases("PasswordQ7vR2mX9pL4K"));
+    const body = await send(["my password: Hq7Vr2Mx9pTz and PasswordQ7vR2mX9pL4K", "plans/abcdefghij-abcdefghij-abcdefg-password-cryptic-pine.md"]);
+    expect(body).not.toContain("-password-cryptic");
+    proxy.dispose();
+  });
+
+  it("masks what a cut leaves of the secret after its label", async () => {
+    const { send, proxy } = harness();
+    const prompt = "remember the administrator password=Hq7Vr2Mx9pTz";
+    expect(slug(prompt)).toBe("remember-the-administrator-password-hq7v");
+    expect(await send([reminder(prompt), prompt])).not.toContain("hq7v");
     proxy.dispose();
   });
 

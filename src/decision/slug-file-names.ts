@@ -21,14 +21,18 @@ const MIN_CHARS = 4;
 const LONG_CHARS = 20;
 /** The cut by length is at 40 characters; a few less allow for a dropped "-". */
 const MIN_CUT_POSITION = 36;
+const MAX_CUT_POSITION = 40;
 /** What follows the prompt in a plan file name; a subagent's plan also has its id. */
 const RANDOM_WORDS = /-[a-z]+-[a-z]+(?:-agent-[a-f0-9]{6,})?$/;
 /**
- * How the built-in rules' values begin when they hold more than the secret:
- * cut right there, a value leaves nothing to protect.
+ * How the values of the built-in rules begin when they hold more than the
+ * secret. A name with only this part, or less, says nothing about the secret.
  */
-const LABEL = /^(?:(?:aws.?)?(?:secret|access)[a-z_]*|password|passwd|private_key|client_secret|bearer)\s*[:=]?$|^-----BEGIN/i;
+const LABEL =
+  /^(?:(?:password|passwd|secret|private_key|client_secret|aws_secret_access_key|aws_secret_key|aws.?secret|secretAccessKey|aws.?access)(?=\s*[:=])|bearer(?=\s)|-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----)/i;
 const LABELLED_TYPES: ReadonlySet<FindingType> = new Set<FindingType>(["SECRET", "TOKEN"]);
+/** Longer than the slug of any label with the "-" and one character of the secret. */
+const MAX_LABELLED_CHARS = 32;
 
 export interface SlugMatch {
   start: number;
@@ -67,12 +71,20 @@ export class SlugIndex {
   /** What is left of a value of several words when the name ends between two of them. */
   private readonly wordCuts = new Map<string, FindingType>();
   private readonly starts = new Set<string>();
+  /** The starts, up to `MAX_LABELLED_CHARS`, that hold more of a value than its label. */
+  private readonly telling = new Set<string>();
   /** The keys of `whole`, in code unit order. */
   private readonly sorted: string[] = [];
 
   add(value: string, type: FindingType): void {
     const slug = slugOf(value);
     if (slug.length < MIN_CHARS) return;
+    const label = LABELLED_TYPES.has(type) ? LABEL.exec(value)?.[0] : undefined;
+    const least = label === undefined ? MIN_CHARS : slugOf(label).length + 2;
+    if (slug.length < least) return;
+    for (let size = least; size <= Math.min(slug.length, MAX_LABELLED_CHARS); size += 1) {
+      this.telling.add(slug.slice(0, size));
+    }
     if (!this.whole.has(slug)) {
       this.whole.set(slug, type);
       this.starts.add(slug.slice(0, MIN_CHARS));
@@ -84,10 +96,8 @@ export class SlugIndex {
     for (let count = 0; count < 3; count += 1) {
       const gap = gaps.exec(value.slice(0, 1_024));
       if (gap === null) break;
-      const before = value.slice(0, gap.index);
-      if (LABELLED_TYPES.has(type) && LABEL.test(before)) continue;
-      const part = slugOf(before);
-      if (part.length >= MIN_CHARS && part !== slug && !this.wordCuts.has(part)) this.wordCuts.set(part, type);
+      const part = slugOf(value.slice(0, gap.index));
+      if (part.length >= least && part !== slug && !this.wordCuts.has(part)) this.wordCuts.set(part, type);
     }
   }
 
@@ -137,8 +147,9 @@ export class SlugIndex {
           type = wholeType;
         } else if (end === plan) {
           type = this.wordCuts.get(slug)
-            ?? (nameStart === -1 || end - nameStart >= MIN_CUT_POSITION ? this.typeOfStart(slug) : undefined);
-        } else if (size >= LONG_CHARS && size === shared) {
+            ?? (nameStart === -1 || (end - nameStart >= MIN_CUT_POSITION && end - nameStart <= MAX_CUT_POSITION) ? this.typeOfStart(slug) : undefined);
+        } else if (size >= LONG_CHARS && size === shared && this.isTelling(slug.slice(0, 1 - MIN_CHARS))) {
+          // One character after a label may agree by chance in an ordinary name.
           type = this.typeOfStart(slug);
         }
         if (type !== undefined) length = size;
@@ -170,7 +181,12 @@ export class SlugIndex {
     return longest;
   }
 
+  private isTelling(start: string): boolean {
+    return start.length > MAX_LABELLED_CHARS || this.telling.has(start);
+  }
+
   private typeOfStart(start: string): FindingType | undefined {
+    if (!this.isTelling(start)) return undefined;
     const slug = this.sorted[this.lowerBound(start, 0, start.length)];
     return slug?.startsWith(start) ? this.whole.get(slug) : undefined;
   }

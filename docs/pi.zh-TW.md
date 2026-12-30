@@ -196,7 +196,7 @@ mapping 預設只在行程存活期間有效：resume 後的舊 placeholder 維�
 ## 驗證
 
 - `node scripts/e2e/run-pi-wire.mjs <pi> openai-completions|anthropic-messages|openai-responses`：真實 pi + 錄製 stub，每種格式一個請求，stub 只看到 placeholder，顯示有還原。
-- `node scripts/e2e/run-pi-package.mjs <pi 絕對路徑>`：建置後將 npm 打包產物安裝到隔離目錄，用真實 pi 1.6.0 驗證套件安裝、入口發現、doctor 與移除，涵蓋三種 API。不發布套件、不用真實 provider 金鑰；依賴從 npm 安裝。見[套件安裝驗證](evidence/2026-11-24-pi-package-install.md)。
+- `node scripts/e2e/run-pi-package.mjs <pi 絕對路徑> [--pi-version <版本>]`：建置後將 npm 打包產物安裝到隔離目錄，用真實 pi（預設 1.6.0，可用 `--pi-version` 指定）驗證套件安裝、入口發現、doctor 與移除，涵蓋三種 API。不發布套件、不用真實 provider 金鑰；依賴從 npm 安裝。見[套件安裝驗證](evidence/2026-11-24-pi-package-install.md)。
 - `node scripts/e2e/run-pi-extension.mjs <pi>`：真實 pi，腳本化 read → write → edit → bash → `--continue`，原值只到得了本機工具。
 - `node scripts/e2e/run-pi-codemode.mjs <pi>`：真實 pi 啟用 `codemode`，腳本帶著 placeholder：內層 `read` 拿到還原的路徑、內層自訂工具被拒絕且沒有執行，provider 收不到原值。
 - `node scripts/e2e/run-pi-compaction-refusal.mjs <pi>`：真實 pi，先在受保護模型上建立對話，再切到 `bedrock-converse-stream`；手動 compaction 會被取消，provider 收不到任何請求。

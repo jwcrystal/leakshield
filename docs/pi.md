@@ -196,7 +196,7 @@ The declared coverage, and the residuals that qualify it, are printed by `leaksh
 ## Verification
 
 - `node scripts/e2e/run-pi-wire.mjs <pi> openai-completions|anthropic-messages|openai-responses` — real pi, recording stub, one request per format, placeholder at the stub, restored display.
-- `node scripts/e2e/run-pi-package.mjs <absolute-pi-path>` — after building, packs and installs the npm artifact into an isolated directory, then uses real pi 1.6.0 to install/discover/check/remove that local package on all three APIs. No publishing or live provider credentials; dependencies install from npm. See the [package-install evidence](evidence/2026-11-24-pi-package-install.md).
+- `node scripts/e2e/run-pi-package.mjs <absolute-pi-path> [--pi-version <version>]` — after building, packs and installs the npm artifact into an isolated directory, then uses real pi (1.6.0 unless `--pi-version` says otherwise) to install/discover/check/remove that local package on all three APIs. No publishing or live provider credentials; dependencies install from npm. See the [package-install evidence](evidence/2026-11-24-pi-package-install.md).
 - `node scripts/e2e/run-pi-extension.mjs <pi>` — real pi, scripted read → write → edit → bash → `--continue`, with the original values reaching only the local tools.
 - `node scripts/e2e/run-pi-codemode.mjs <pi>` — real pi with `codemode` enabled, a script carrying a placeholder: the inner `read` gets the restored path, an inner custom tool is refused and never runs, and the provider never sees the original value.
 - `node scripts/e2e/run-pi-compaction-refusal.mjs <pi>` — real pi, a conversation on a guarded model, then a switch to a `bedrock-converse-stream` model: manual compaction is cancelled and nothing reaches the provider.

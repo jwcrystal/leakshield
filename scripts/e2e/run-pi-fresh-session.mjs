@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Fresh-session check for the shipped pi extension on real pi 1.6.0.
+ * Fresh-session check for the shipped pi extension on real pi.
  *
  * A. positive control: a placeholder minted in a session is restored when the
  *    provider echoes it back in that same session.
@@ -26,8 +26,9 @@
  * Every request body is written under `<out>/requests/`. The summary reports
  * booleans and counts only; the canary never leaves the guard config.
  *
- * Usage: node scripts/e2e/run-pi-fresh-session.mjs --runtime <npm-prefix> --out <dir>
- * Requires `npm run build` and pi 1.6.0 installed under `<runtime>`.
+ * Usage: node scripts/e2e/run-pi-fresh-session.mjs --runtime <npm-prefix> --out <dir> [--pi-version <version>]
+ * Requires `npm run build` and pi installed under `<runtime>`.
+ * The runtime must match `--pi-version` (default 1.6.0); a mismatch exits 2.
  */
 import { spawn, spawnSync } from "node:child_process";
 import {
@@ -54,7 +55,7 @@ import {
 } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const PI_VERSION = "1.6.0";
+const DEFAULT_PI_VERSION = "1.6.0";
 const CANARY = "PIFRESH_PRIVATE_VALUE";
 const PERSIST_KEYS = [
   "LEAKSHIELD_PI_PERSIST",
@@ -539,10 +540,11 @@ function spawnChild(config) {
 
 async function runMain() {
   const usage = () =>
-    "usage: node scripts/e2e/run-pi-fresh-session.mjs --runtime <dir> --out <evidence-dir>";
+    "usage: node scripts/e2e/run-pi-fresh-session.mjs --runtime <dir> --out <evidence-dir> [--pi-version <version>]";
   const runtimeArg = option("--runtime");
   const outArg = option("--out");
-  if (!runtimeArg || !outArg) {
+  const piVersion = process.argv.includes("--pi-version") ? option("--pi-version") : DEFAULT_PI_VERSION;
+  if (!runtimeArg || !outArg || !piVersion) {
     console.error(usage());
     process.exit(2);
   }
@@ -555,9 +557,9 @@ async function runMain() {
   const packageInfo = JSON.parse(
     readFileSync(join(packageDir, "package.json"), "utf8"),
   );
-  if (packageInfo.version !== PI_VERSION) {
+  if (packageInfo.version !== piVersion) {
     console.error(
-      `This check is pinned to pi ${PI_VERSION}, received ${packageInfo.version}`,
+      `This check expects pi ${piVersion}, received ${packageInfo.version}`,
     );
     process.exit(2);
   }

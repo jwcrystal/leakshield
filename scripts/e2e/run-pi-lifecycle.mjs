@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Lifecycle check for the shipped pi extension on real pi 1.6.0.
+ * Lifecycle check for the shipped pi extension on real pi.
  *
  * Loads `dist/adapters/pi/extension.js` through pi's own resource loader and
  * drives three background/lifecycle paths against a recording loopback stub,
@@ -13,8 +13,9 @@
  * Every request body is written under `<out>/requests/`. The summary reports
  * canary/placeholder counts only.
  *
- * Usage: node scripts/e2e/run-pi-lifecycle.mjs --runtime <npm-prefix> --out <dir>
- * Requires `npm run build` and pi 1.6.0 installed under `<runtime>`.
+ * Usage: node scripts/e2e/run-pi-lifecycle.mjs --runtime <npm-prefix> --out <dir> [--pi-version <version>]
+ * Requires `npm run build` and pi installed under `<runtime>`.
+ * The runtime must match `--pi-version` (default 1.6.0); a mismatch exits 2.
  */
 import { spawnSync } from "node:child_process";
 import {
@@ -47,10 +48,11 @@ const option = (name) => {
   return value;
 };
 const usage = () =>
-  "usage: node scripts/e2e/run-pi-lifecycle.mjs --runtime <dir> --out <evidence-dir>";
+  "usage: node scripts/e2e/run-pi-lifecycle.mjs --runtime <dir> --out <evidence-dir> [--pi-version <version>]";
 const runtime = option("--runtime");
 const out = option("--out");
-if (!runtime || !out) {
+const piVersion = process.argv.includes("--pi-version") ? option("--pi-version") : "1.6.0";
+if (!runtime || !out || !piVersion) {
   console.error(usage());
   process.exit(2);
 }
@@ -63,9 +65,9 @@ const packageDir = join(
 const packageInfo = JSON.parse(
   readFileSync(join(packageDir, "package.json"), "utf8"),
 );
-if (packageInfo.version !== "1.6.0") {
+if (packageInfo.version !== piVersion) {
   console.error(
-    `This check is pinned to pi 1.6.0, received ${packageInfo.version}`,
+    `This check expects pi ${piVersion}, received ${packageInfo.version}`,
   );
   process.exit(2);
 }

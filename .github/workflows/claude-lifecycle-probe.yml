@@ -1,0 +1,36 @@
+name: Claude lifecycle probe
+on:
+  pull_request:
+    branches: [test/claude-code-lifecycle-145]
+    types: [opened]
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    if: github.head_ref == 'test/isolated-claude-209' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 9e7b777561aef6f4f82fbaf8a8a25146105746f6
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.24.0
+      - name: Build the pinned candidate
+        run: |
+          git rev-parse HEAD
+          npm ci
+          npm run build
+          node scripts/e2e/claude-code/run-lifecycle.mjs --self-test
+      - name: Install the pinned CLI separately
+        run: npm install --prefix "$RUNNER_TEMP/host" --no-audit --no-fund @anthropic-ai/claude-code@2.1.358
+      - name: Run as the runner user with loopback only
+        run: |
+          export PATH="$RUNNER_TEMP/host/node_modules/.bin:$PATH"
+          test -x "$RUNNER_TEMP/host/node_modules/.bin/claude"
+          sudo unshare --net -- /bin/bash -ec '
+            ip link set lo up
+            exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" "$4" scripts/e2e/claude-code/run-lifecycle.mjs --inner
+          ' sh "$(id -un)" "$PATH" "$HOME" "$(command -v node)"

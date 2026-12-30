@@ -161,8 +161,9 @@ export interface PseudonymizerService {
    * registered markers are exempt from interior scanning; unregistered
    * payloads scan as ordinary text. Unsafe only on a scanner finding (the
    * position cannot be masked or renamed) or a scanning failure.
+   * "transport-no-card" is the transport scope without the payment-card rule.
    */
-  isStructuralIdentifierSafe(sessionId: string, text: string, scope?: "transport"): boolean;
+  isStructuralIdentifierSafe(sessionId: string, text: string, scope?: "transport" | "transport-no-card"): boolean;
   /**
    * Rebuilds a session from persisted mappings (W2/B3, decision
    * 2026-10-07-db-over-t2). All-or-nothing: on any failure the registry is
@@ -1670,6 +1671,13 @@ function buildService(config: GuardConfig, limits: PseudonymLimits, options: Pse
       rule_overrides: { ...config.settings.rule_overrides, url: false },
     },
   };
+  const transportNoCardConfig: GuardConfig = {
+    ...transportConfig,
+    settings: {
+      ...transportConfig.settings,
+      rule_overrides: { ...transportConfig.settings.rule_overrides, "credit-card": false },
+    },
+  };
   const registry: RegistryState = {
     sessions: new Map(),
     epochs: new Set(),
@@ -1711,7 +1719,11 @@ function buildService(config: GuardConfig, limits: PseudonymLimits, options: Pse
    * position cannot be protected without breaking the protocol) or a
    * scanning failure — P1, 2026-10-06b.
    */
-  const isStructuralIdentifierSafe = (sessionId: string, text: string, scope?: "transport"): boolean => {
+  const isStructuralIdentifierSafe = (
+    sessionId: string,
+    text: string,
+    scope?: "transport" | "transport-no-card",
+  ): boolean => {
     if (typeof text !== "string" || text.length > limits.maxUnitsPerOperation) return false;
     if (!isValidSessionId(sessionId)) return false;
     try {
@@ -1722,7 +1734,9 @@ function buildService(config: GuardConfig, limits: PseudonymLimits, options: Pse
         true,
       );
       if (!owned.ok) return false;
-      const scanned = scanForModelBoundary(text, scope === "transport" ? transportConfig : config, owned.spans);
+      const scopeConfig =
+        scope === undefined ? config : scope === "transport" ? transportConfig : transportNoCardConfig;
+      const scanned = scanForModelBoundary(text, scopeConfig, owned.spans);
       return scanned.ok && scanned.original.safe;
     } catch {
       return false;

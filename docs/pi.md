@@ -141,11 +141,11 @@ Host-specific, and not a contract difference:
 
 ## Attachments
 
-Media, image and file parts are binary content the masker cannot scan. The default policy, `block`, refuses a provider request that carries one. Set `LEAKSHIELD_PI_ATTACHMENTS=allow` to send attachments through **unscanned** — an explicit decision that you vouch for their content. An invalid value makes the extension throw while pi loads it. The extension reads the variable when it installs the guard, so change it and restart pi; reloading the extension alone keeps the original policy.
+Media, image and file parts are binary content the masker cannot scan. The default policy, `block`, refuses a provider request that carries one. Set `LEAKSHIELD_PI_ATTACHMENTS=allow` to send attachments with their bytes **unscanned** — an explicit decision that you vouch for their content. Only the inline bytes are unscanned: the file name, title and other text are masked, and a link, file id, type field or number that contains a sensitive value refuses the request. This includes signed links with a detectable credential, email address or JWT; send those files inline. An Azure SAS signature alone is not detected. A name written inside the bytes (PDF properties, EXIF) is not checked. An invalid value makes the extension throw while pi loads it. The extension reads the variable when it installs the guard, so change it and restart pi; reloading the extension alone keeps the original policy.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `LEAKSHIELD_PI_ATTACHMENTS` | `block` | `block` refuses attachment parts; `allow` sends them unscanned |
+| `LEAKSHIELD_PI_ATTACHMENTS` | `block` | `block` refuses attachment parts; `allow` sends their bytes unscanned |
 
 ## Sessions and persistence
 
@@ -189,7 +189,7 @@ The declared coverage, and the residuals that qualify it, are printed by `leaksh
 - pi's own requests are guarded regardless of load position. An extension loaded before LeakShield can keep the raw fetch (or a client built from it) and reach the provider unmasked; one loaded after it sees the guard. Loading LeakShield first removes the earlier case.
 - Providers outside the three wire APIs are refused, not guarded.
 - A model switch is applied on `model_select`, re-read at each `before_agent_start`, and re-read again on `input`, the last hook before a run starts. `before_agent_start` cannot cancel a run, so a switch that fired none of those events would rely on the per-request fetch guard; an unsupported API is refused as soon as the model is known, and a non-fetch transport that reached a request unnoticed is not cancellable.
-- Images and attachments are refused under the default `block` policy; `LEAKSHIELD_PI_ATTACHMENTS=allow` sends them unscanned.
+- Images and attachments are refused under the default `block` policy; `LEAKSHIELD_PI_ATTACHMENTS=allow` sends their bytes unscanned.
 - This is a model-boundary control, not an OS egress firewall. Any local process, including a user shell, can still send data directly; the OpenCode plugin has the same scope, so OS-level egress is a deployment concern rather than a host-adapter gap.
 - Interactive TUI rendering was not part of the runtime verification; print mode and the wire scripts cover the transport.
 

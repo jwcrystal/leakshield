@@ -53,6 +53,14 @@ import {
 import { walkSchemaStrings } from "../decision/schema-strings.js";
 import { createRecoveringSseStream } from "./sse-recovery.js";
 import { walkContentNumbers } from "./numeric-content.js";
+import {
+  createNumberCheck,
+  inspectAttachment,
+  type AttachmentChecks,
+  type AttachmentRefusalCode,
+  type AttachmentSlot,
+  type InspectedAttachment,
+} from "./attachment-fields.js";
 
 /** The masking/detection subset of the pseudonymization core this module needs. */
 export interface TransportMaskingService {
@@ -81,11 +89,12 @@ export interface TransportMaskingService {
   transportDetectSensitive(text: string): boolean;
   /** Transport variant of {@link isStructuralIdentifierSafe} (PII_URL exempt). */
   isTransportIdentifierSafe(sessionID: string, text: string): boolean;
+  /** Transport variant without the payment-card rule, for long numeric ids in attachment links. */
+  isTransportIdentifierSafeIgnoringCards(sessionID: string, text: string): boolean;
   /**
    * Attachment policy: "block" (default) refuses media/file parts at the
-   * wire; "allow" tolerates them as opaque leaves that are substituted with a
-   * sentinel around the masking transaction and restored verbatim after it,
-   * so binary payloads are neither scanned nor altered.
+   * wire; "allow" passes their inline bytes unscanned and unaltered. The rest
+   * of the part is still checked (see attachment-fields.ts).
    */
   readonly attachmentsPolicy?: "block" | "allow";
   /**
@@ -519,7 +528,8 @@ const OPAQUE_ATTACHMENT_SENTINEL = "__sg_opaque_attachment";
  * media/file records this includes what the provider serializers actually
  * emit on the wire: image_url (Chat Completions), image (Anthropic
  * Messages), input_image/input_file (Responses). Under the "allow" policy
- * every one of these passes as an opaque, unscanned leaf in all dialects.
+ * the inline bytes of these pass unscanned in all dialects; their other
+ * fields are masked or checked (issue #172).
  */
 const ATTACHMENT_PART_TYPES = new Set([
   "media",
@@ -608,91 +618,142 @@ function responsesAttachmentParts(body: Record<string, unknown>): Array<Record<s
   return out;
 }
 
+const ATTACHMENT_FIELD_HINTS: Record<AttachmentRefusalCode, string> = {
+  "attachment-url": "the attachment link contains a sensitive value; send the file inline as base64 or remove it",
+  "attachment-field": "an attachment type, id or number contains a sensitive value; remove the attachment",
+  "attachment-payload": "the attachment has no recognizable base64 content, link or file id; send it as base64 or remove it",
+};
+
+/** Attachment checks of one request; none of them issues a mapping. */
+export function attachmentChecks(service: TransportMaskingService, sessionID: string): AttachmentChecks {
+  const isTextSafe = (text: string): boolean => service.isStructuralIdentifierSafe(sessionID, text);
+  const isTransportSafeIgnoringCards = (text: string): boolean =>
+    service.isTransportIdentifierSafeIgnoringCards(sessionID, text);
+  return {
+    isTransportSafe: (text) => service.isTransportIdentifierSafe(sessionID, text),
+    isTransportSafeIgnoringCards,
+    isTextSafe,
+    isNumberSafe: createNumberCheck(isTextSafe, isTransportSafeIgnoringCards),
+  };
+}
+
+/** Classifies a request's attachments, refusing it before anything is masked. */
+function inspectWireAttachments(
+  service: TransportMaskingService,
+  sessionID: string,
+  parts: readonly Record<string, unknown>[],
+): InspectedAttachment[] {
+  if (!attachmentsAllowed(service)) return [];
+  const checks = attachmentChecks(service, sessionID);
+  return parts.map((part) => {
+    const inspected = inspectAttachment(part, checks);
+    if (typeof inspected === "string") throw new Error(refusal(inspected, ATTACHMENT_FIELD_HINTS[inspected]));
+    return inspected;
+  });
+}
+
+/** The record holding a path's last key, or undefined when the path is gone. */
+function containerAt(root: unknown, path: readonly string[]): Record<string, unknown> | undefined {
+  let current: unknown = root;
+  for (const key of path.slice(0, -1)) {
+    if (current === null || typeof current !== "object" || !Object.hasOwn(current, key)) return undefined;
+    current = (current as Record<string, unknown>)[key];
+  }
+  return current !== null && typeof current === "object" ? (current as Record<string, unknown>) : undefined;
+}
+
+/** Paths of the given records in a JSON tree, matched by identity. */
+function locateRecords(
+  root: unknown,
+  records: ReadonlySet<Record<string, unknown>>,
+): Map<Record<string, unknown>, string[]> {
+  const found = new Map<Record<string, unknown>, string[]>();
+  const walk = (value: unknown, path: string[]): void => {
+    const record = value as Record<string, unknown>;
+    if (records.has(record)) {
+      found.set(record, path);
+      return;
+    }
+    for (const key of Object.keys(record)) {
+      const item = record[key];
+      if (item !== null && typeof item === "object") walk(item, [...path, key]);
+    }
+  };
+  walk(root, []);
+  return found;
+}
+
 /**
- * In "allow" mode, temporarily substitutes the attachment parts the caller
- * found at validated positions with unique sentinel strings around the masking
- * transaction, then restores the originals into the protected result: binary
- * payloads are neither scanned nor altered, and the structural checks outside
- * this wrapper see identical attachment records before and after. Shared by
- * the wire remaskers and the session-layer request guard so "allow means
- * unscanned" holds at both boundaries — and only there. Callers pass the
- * parsed or JSON-projected body, where a listed record cannot also sit at a
- * data position; substitution matches the listed objects by identity.
+ * Runs the masking transaction `fn` with every opaque slot of the inspected
+ * attachments replaced by a sentinel, then puts the original values back into
+ * both the result and the input. Bytes are thus neither scanned nor altered,
+ * while the rest of the part is masked with the body. A slot is restored only
+ * at its own path and only if it still holds its sentinel; anything else fails
+ * closed. Shared by the wire remaskers and the session-layer request guard.
  */
 export function withOpaqueAttachments<T extends Record<string, unknown>>(
-  policy: "block" | "allow",
   body: T,
-  attachments: readonly Record<string, unknown>[],
+  attachments: readonly InspectedAttachment[],
+  checks: Pick<AttachmentChecks, "isTextSafe">,
   fn: (input: T) => T,
 ): T {
-  if (policy !== "allow" || attachments.length === 0) return fn(body);
-  const opaque = new Set<Record<string, unknown>>(attachments);
-  const isOpaque = (item: unknown): item is Record<string, unknown> =>
-    item !== null && typeof item === "object" && opaque.has(item as Record<string, unknown>);
-  const originals: Array<Record<string, unknown>> = [];
-  let counter = 0;
-  const substitute = (value: unknown): void => {
-    if (value === null || typeof value !== "object") return;
-    if (Array.isArray(value)) {
-      for (let index = 0; index < value.length; index++) {
-        const item = value[index];
-        if (isOpaque(item)) {
-          originals.push(item);
-          value[index] = `${OPAQUE_ATTACHMENT_SENTINEL}_${counter++}`;
-        } else substitute(item);
-      }
-      return;
+  if (attachments.length === 0) return fn(body);
+  const located = locateRecords(body, new Set(attachments.map((attachment) => attachment.part)));
+  const slots: Array<{ path: string[]; original: unknown; sentinel: string }> = [];
+  const names: Array<{ path: string[]; original: unknown; extension: string }> = [];
+  for (const { part, opaque, names: partNames } of attachments) {
+    const base = located.get(part);
+    if (base === undefined) throw new Error(MASK_FAILURE);
+    const replace = (slot: AttachmentSlot, substitute: string): { path: string[]; original: unknown } => {
+      const container = containerAt(part, slot);
+      if (container === undefined) throw new Error(MASK_FAILURE);
+      const key = slot[slot.length - 1]!;
+      const original = container[key];
+      container[key] = substitute;
+      return { path: [...base, ...slot], original };
+    };
+    for (const slot of opaque) {
+      const sentinel = `${OPAQUE_ATTACHMENT_SENTINEL}_${slots.length}`;
+      slots.push({ ...replace(slot, sentinel), sentinel });
     }
-    const record = value as Record<string, unknown>;
-    for (const key of Object.keys(record)) {
-      const item = record[key];
-      if (isOpaque(item)) {
-        originals.push(item);
-        record[key] = `${OPAQUE_ATTACHMENT_SENTINEL}_${counter++}`;
-      } else substitute(item);
-    }
-  };
-  substitute(body);
+    for (const { slot, stem, extension } of partNames) names.push({ ...replace(slot, stem), extension });
+  }
+
   const result = fn(body);
-  const sentinelRe = new RegExp(`^${OPAQUE_ATTACHMENT_SENTINEL}_\\d+$`);
-  let restoreIndex = 0;
-  const restore = (value: unknown): void => {
-    if (value === null || typeof value !== "object") return;
-    if (Array.isArray(value)) {
-      for (let index = 0; index < value.length; index++) {
-        const item = value[index];
-        if (typeof item === "string" && sentinelRe.test(item)) {
-          if (restoreIndex >= originals.length) throw new Error(MASK_FAILURE);
-          value[index] = originals[restoreIndex++];
-        } else restore(item);
-      }
-      return;
+
+  for (const { path, original, sentinel } of slots) {
+    const container = containerAt(result, path);
+    const key = path[path.length - 1]!;
+    if (container === undefined || container[key] !== sentinel) throw new Error(MASK_FAILURE);
+    container[key] = original;
+  }
+  for (const { path, extension } of names) {
+    const container = containerAt(result, path);
+    const key = path[path.length - 1]!;
+    const stem = container?.[key];
+    if (container === undefined || typeof stem !== "string") throw new Error(MASK_FAILURE);
+    let name = stem + extension;
+    // The extension may complete another sensitive value: mask that as well.
+    if (!checks.isTextSafe(name)) {
+      const masked = fn({ name } as unknown as T).name;
+      if (typeof masked !== "string" || !checks.isTextSafe(masked)) throw new Error(MASK_FAILURE);
+      name = masked;
     }
-    const record = value as Record<string, unknown>;
-    for (const key of Object.keys(record)) {
-      const item = record[key];
-      if (typeof item === "string" && sentinelRe.test(item)) {
-        if (restoreIndex >= originals.length) throw new Error(MASK_FAILURE);
-        record[key] = originals[restoreIndex++];
-      } else restore(item);
-    }
-  };
-  restore(result);
-  if (restoreIndex !== originals.length) throw new Error(MASK_FAILURE);
-  // Callers compare the protected result with the pre-protection input to
-  // decide whether the live event can be published in place. Restore the
-  // input too, or a plain attachment (a class instance with methods) would
-  // look structurally different and the field would be replaced by its plain
-  // JSON projection.
+    container[key] = name;
+  }
+  // The session guard compares the result with its input to decide how to
+  // publish, so the input gets its original values back too.
   if (result !== body) {
-    restoreIndex = 0;
-    restore(body);
-    if (restoreIndex !== originals.length) throw new Error(MASK_FAILURE);
+    for (const { path, original } of [...slots, ...names]) {
+      const container = containerAt(body, path);
+      if (container === undefined) throw new Error(MASK_FAILURE);
+      container[path[path.length - 1]!] = original;
+    }
   }
   return result;
 }
 
-/** True when the policy tolerates media/file parts as opaque leaves. */
+/** True when the policy lets media/file parts through. */
 function attachmentsAllowed(service: TransportMaskingService): boolean {
   return service.attachmentsPolicy === "allow";
 }
@@ -706,7 +767,7 @@ const OPAQUE_REASONING_SENTINEL = "__sg_opaque_reasoning";
  * inside base64, say) would corrupt the blob and break the protocol — and
  * it crosses the boundary verbatim while the same item's plaintext
  * summary/content parts are masked normally. Same sentinel contract as
- * withOpaqueAttachments: substitute, protect, restore, verify counts.
+ * withOpaqueAttachments: substitute, protect, restore, fail closed on a loss.
  */
 function withOpaqueReasoningContent(
   body: Record<string, unknown>,
@@ -1006,9 +1067,9 @@ export async function remaskChatCompletionsRequest(
 
   // Atomic protection: one transaction over the whole body.
   const next = withOpaqueAttachments(
-    service.attachmentsPolicy ?? "block",
     body,
-    chatCompletionsAttachmentParts(body),
+    inspectWireAttachments(service, sessionID, chatCompletionsAttachmentParts(body)),
+    attachmentChecks(service, sessionID),
     (input) => {
       const masked = service.protectJsonForModel(sessionID, input);
       if (!masked.ok) throw new Error(MASK_FAILURE);
@@ -1294,9 +1355,9 @@ export async function remaskAnthropicMessagesRequest(
     return value as Record<string, unknown>;
   };
   const next = withOpaqueAttachments(
-    service.attachmentsPolicy ?? "block",
     body,
-    anthropicAttachmentParts(body),
+    inspectWireAttachments(service, sessionID, anthropicAttachmentParts(body)),
+    attachmentChecks(service, sessionID),
     (input) => (allowThinking ? withOpaqueThinkingState(input, protect) : protect(input)),
   );
 
@@ -1586,9 +1647,9 @@ export async function remaskResponsesRequest(
     throw new Error(refusal("number-sensitive"));
   }
 
-  const attachments = responsesAttachmentParts(body);
+  const attachments = inspectWireAttachments(service, sessionID, responsesAttachmentParts(body));
   const next = withOpaqueReasoningContent(body, (stage) =>
-    withOpaqueAttachments(service.attachmentsPolicy ?? "block", stage, attachments, (input) => {
+    withOpaqueAttachments(stage, attachments, attachmentChecks(service, sessionID), (input) => {
       const masked = service.protectJsonForModel(sessionID, input);
       if (!masked.ok) throw new Error(MASK_FAILURE);
       const value = masked.value;

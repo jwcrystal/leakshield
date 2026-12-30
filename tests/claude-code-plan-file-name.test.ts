@@ -20,13 +20,13 @@ const slug = (prompt: string) =>
 const reminder = (prompt: string) =>
   `No plan file exists yet. You should create your plan at /home/u/.claude/plans/${slug(prompt)}-cryptic-pine.md using the Write tool.`;
 
-function harness() {
+function harness(use = config) {
   const sent: string[] = [];
   const fetchImpl = (async (input: Request) => {
     sent.push(await input.text());
     return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
   }) as unknown as typeof fetch;
-  const proxy = createClaudeCodeProxy({ config, fetch: fetchImpl, log: () => {} });
+  const proxy = createClaudeCodeProxy({ config: use, fetch: fetchImpl, log: () => {} });
   const send = async (texts: string[], path = "/v1/messages") => {
     const response = await proxy.handle(new Request(`http://127.0.0.1:8787${path}`, {
       method: "POST",
@@ -107,11 +107,81 @@ describe("Claude Code proxy: ordinary names next to a detected value", () => {
   });
 });
 
+describe("Claude Code proxy: review findings", () => {
+  const phrases = (...nda_keywords: string[]) => ({ ...config, nda_keywords }) as typeof config;
+
+  it.each([[0, 1], [1, 0]])("masks the key next to another masked value in the same name (order %i %i)", async (...order) => {
+    const { send, proxy } = harness(phrases("confidential"));
+    const prompt = `Plan ${AWS} confidential`;
+    const blocks = [reminder(prompt), prompt];
+    expect((await send(order.map((i) => blocks[i]))).toLowerCase()).not.toContain("q7vr2mx9");
+    proxy.dispose();
+  });
+
+  it("masks the key when a placeholder already follows it in the name", async () => {
+    const { send, proxy } = harness();
+    const marker = `${PSEUDONYM_TOKEN_PREFIX_V2}API_KEY-abcd-efgh-ijkl]`;
+    const body = await send([`key ${AWS}`, `plans/key-${AWS.toLowerCase()}-${marker}-cryptic-pine.md`]);
+    expect(body).not.toContain("q7vr2mx9");
+    expect(body).toContain(marker);
+    proxy.dispose();
+  });
+
+  it.each([[0, 1], [1, 0]])("masks the part of a phrase that the fourth word leaves (order %i %i)", async (...order) => {
+    const { send, proxy } = harness(phrases("Fox9 Orange78"));
+    const prompt = "Draft the plan Fox9 Orange78";
+    expect(slug(prompt)).toBe("draft-the-plan-fox9");
+    const blocks = [reminder(prompt), prompt];
+    expect(await send(order.map((i) => blocks[i]))).not.toContain("fox9");
+    proxy.dispose();
+  });
+
+  it("does not take a cut part for a value of its own in later requests", async () => {
+    const { send, proxy } = harness(phrases("ReadQ7vR2mX9pL4K"));
+    const first = await send(["about ReadQ7vR2mX9pL4K", "plans/abcdefghij-abcdefghij-abcdefghijklm-read-cryptic-pine.md"]);
+    expect(first).not.toContain("-read-");
+    const text = "docs/readme.md docs/threading.md docs/breadcrumbs.md docs/reader-guide.mdx docs/read.md";
+    expect(await send([text])).toContain(text);
+    proxy.dispose();
+  });
+
+  it("ignores names with a longer extension", async () => {
+    const { send, proxy } = harness();
+    const text = `docs/${AWS.toLowerCase()}.mdx`;
+    expect(await send([`key ${AWS}`, text])).toContain(text);
+    proxy.dispose();
+  });
+
+  it("does not mask a label in a name that looks like a plan", async () => {
+    const { send, proxy } = harness();
+    const text = "docs/password-reset-guide.md docs/my-password-lazy-fox.md";
+    expect(await send(["my password: Hq7Vr2Mx9pTz", text])).toContain(text);
+    proxy.dispose();
+  });
+});
+
 describe("slug index", () => {
   it("finds the cut although the next random word starts like the value goes on", () => {
     const index = new SlugIndex();
     index.add("Abcd_Efgh_Lmnopq", "SECRET");
-    expect(index.matches("plans/key-abcd-efgh-lazy-fox.md")).toEqual([{ start: 10, end: 19, type: "SECRET" }]);
+    const before = "abcdefghij-abcdefghij-abcdefgh-";
+    expect(index.matches(`${before}abcd-efgh-lazy-fox.md`)).toEqual([{ start: 31, end: 40, type: "SECRET" }]);
+  });
+
+  it("masks a value inside a word of a plan name only", () => {
+    const index = new SlugIndex();
+    index.add("Acme", "NDA_KEYWORD");
+    expect(index.matches("myacmecorp-lazy-fox.md")).toHaveLength(1);
+    expect(index.matches("myacmecorp.md")).toEqual([]);
+  });
+
+  it("does not slow down with many values that share their start", () => {
+    const index = new SlugIndex();
+    for (let i = 0; i < 4_096; i += 1) index.add(`AKIA${i.toString(36).toUpperCase().padStart(4, "0")}MX9PL4KT8WNQ`, "API_KEY");
+    const text = "docs/akia-release-notes.md\n".repeat(300_000); // about 8 MB
+    const started = Date.now();
+    expect(index.matches(text)).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(5_000);
   });
 });
 

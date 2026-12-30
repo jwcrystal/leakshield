@@ -40,7 +40,7 @@ Claude Code proxy options (then set ANTHROPIC_BASE_URL=http://127.0.0.1:<port>):
   --port <n>                     Listen port on 127.0.0.1 (default 8787)
   --upstream <url>               Anthropic API base URL (default https://api.anthropic.com)
   --config <path>                LeakShield config file (default: discovered from the working directory)
-  --attachments block|allow      Refuse (default) or pass images/documents through unscanned
+  --attachments block|allow      Refuse images (default) or forward their bytes unscanned
 
 pi (the LeakShield extension runs inside pi; see docs/pi.md):
   Register node_modules/leakshield/dist/adapters/pi/extension.js as the first entry of

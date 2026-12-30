@@ -141,11 +141,11 @@ pi 保留自己的憑證與設定。extension 跑在 pi 行程內，所以不像
 
 ## 附件
 
-media、image、file part 是遮罩器無法掃描的二進位內容。預設政策 `block` 會拒絕帶有這類 part 的 provider 請求。設 `LEAKSHIELD_PI_ATTACHMENTS=allow` 可讓附件**未經掃描**送出——這是明確的決定，代表你為附件內容作保。設定值不合法時 extension 會在 pi 載入階段拋錯。extension 在安裝 guard 時讀取這個變數，改了之後要重啟 pi；只重新載入 extension 會沿用原本的政策。
+media、image、file part 是遮罩器無法掃描的二進位內容。預設政策 `block` 會拒絕帶有這類 part 的 provider 請求。設 `LEAKSHIELD_PI_ATTACHMENTS=allow` 可讓附件**未經掃描**送出——這是明確的決定，代表你為附件內容作保。未掃描的只有內嵌的位元組：檔名、標題等文字會遮罩；連結、檔案 ID 或類型欄位含敏感值時，會拒絕請求。帶有可偵測憑證、電子郵件或 JWT 的簽章連結也算在內，這類檔案請改用內嵌方式傳送。單獨的 Azure SAS 簽章不會被偵測到。寫在位元組裡的名稱（PDF 屬性、EXIF）不會檢查。設定值不合法時 extension 會在 pi 載入階段拋錯。extension 在安裝 guard 時讀取這個變數，改了之後要重啟 pi；只重新載入 extension 會沿用原本的政策。
 
 | 變數 | 預設 | 意義 |
 |---|---|---|
-| `LEAKSHIELD_PI_ATTACHMENTS` | `block` | `block` 拒絕附件 part；`allow` 原樣、不掃描送出 |
+| `LEAKSHIELD_PI_ATTACHMENTS` | `block` | `block` 拒絕附件 part；`allow` 原樣送出位元組、不掃描 |
 
 ## Session 與持久化
 
@@ -189,7 +189,7 @@ mapping 預設只在行程存活期間有效：resume 後的舊 placeholder 維�
 - pi 自己的請求不管載入順序都會被守到。比 LeakShield 先載入的 extension 可能握有原始 fetch（或用它建立的 client），送出的請求不會被遮罩；比它晚載入的會看到 guard。把 LeakShield 排第一就排除前一種情況。
 - 三種 wire API 以外的 provider 一律拒絕，不嘗試保護。
 - 換模型會在 `model_select` 套用，`before_agent_start` 再讀一次，`input`（run 開始前的最後一個 hook）再讀一次。`before_agent_start` 不能取消 run，所以如果某條路徑三個事件都沒觸發，就只能靠請求當下的 fetch guard；不支援的 API 一旦知道模型就拒絕，而這樣漏掉、又屬於非 fetch 傳輸的請求無法取消。
-- 圖片與附件在預設 `block` 政策下會被拒絕；設 `LEAKSHIELD_PI_ATTACHMENTS=allow` 會原樣、未掃描送出。
+- 圖片與附件在預設 `block` 政策下會被拒絕；設 `LEAKSHIELD_PI_ATTACHMENTS=allow` 會原樣、未掃描送出其位元組。
 - 這是模型邊界控制，不是 OS 出口防火牆。任何本機行程（包含使用者 shell）仍可直接送出資料；OpenCode plugin 的範圍相同，OS 層出口屬於部署問題，不是 host adapter 的缺口。
 - 互動式 TUI 顯示不在這次實機驗證範圍；print mode 與 wire 腳本已涵蓋傳輸。
 

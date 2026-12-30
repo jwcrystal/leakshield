@@ -2,14 +2,15 @@
 
 All notable changes are listed here.
 
-## Unreleased
+## 0.5.20 — 2026-12-30
 
 ### Added
 
-- Claude Code: `leakshield --claude-code-hook`, an optional `PreToolUse` hook that restores placeholders in the arguments of local tools (`Read`, `Write`, `Edit`, `NotebookEdit`, `Bash`, `Monitor`) through the running proxy, and refuses them where the value would leave the machine, including MCP tools. It never approves a call by itself. Experimental. `leakshield --doctor claude-code` checks its settings and lists configured MCP servers; the new `--live` option starts Claude Code against a local stand-in to prove that the hook runs for the tools it restores (except `Read`) and for an MCP tool; it does not start under managed settings that could redirect the request. A hook that is registered but disabled or misconfigured makes the doctor exit 1 (#91).
+- Claude Code: `leakshield --claude-code-hook`, an optional `PreToolUse` hook that restores placeholders in the arguments of local tools (`Read`, `Write`, `Edit`, `NotebookEdit`, `Bash`, `Monitor`) through the running proxy, and refuses them where the value would leave the machine, including MCP tools. It never approves a call by itself. Off unless you add it to your settings. Experimental: tested on Linux with a local stand-in, not yet with a real model, macOS or Windows. `leakshield --doctor claude-code` checks its settings and lists configured MCP servers; the new `--live` option starts Claude Code against a local stand-in to prove that the hook runs for the tools it restores (except `Read`) and for an MCP tool; it does not start under managed settings that could redirect the request. A hook that is registered but disabled or misconfigured makes the doctor exit 1 (#91).
 
 ### Fixed
 
+- Claude Code proxy: a value pasted into the first prompt of plan mode could reach the model in lower case. Claude Code names the plan file after the prompt and sends its path, and the masker did not recognise that spelling. Values detected in a session are now also masked in `.md` file names derived from them. Until you update, do not paste a secret into the first plan-mode prompt; replace a secret you did paste there (GHSA-427v-f55x-5j3f).
 - The Claude Code proxy no longer forwards a body-less request for an unknown path under `/__leakshield/` to the upstream.
 
 ## 0.5.19 — 2026-12-28

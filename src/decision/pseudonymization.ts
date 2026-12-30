@@ -47,6 +47,7 @@ import { decodeSegments, scanTextWithDecoding, type DecodedSegments, type Encode
 import { scanTextInternal, type ScanOptions } from "../scanner/engine.js";
 import type { Finding, FindingType, GuardConfig, ScanResult } from "../types.js";
 import { FINDING_TYPES } from "../types.js";
+import { SlugIndex } from "./slug-file-names.js";
 import { coveredByUnion, createValueSearch, type ValueSearch } from "./value-search.js";
 import {
   PSEUDONYM_TOKEN_PREFIX,
@@ -136,6 +137,12 @@ export interface PseudonymLimits {
    * bounding traversal and restored/output growth. Default 1 Mi units.
    */
   maxUnitsPerOperation: number;
+}
+
+/** Host-specific behaviour, off by default. */
+export interface PseudonymizerOptions {
+  /** Also mask detected values in file names the host derives from user text (see slug-file-names.ts). */
+  slugFileNames?: boolean;
 }
 
 /** Persisted-mapping seed for `seedSession` (W2/B3). */
@@ -341,6 +348,8 @@ interface SessionMaps {
   counter: number;
   forward: Map<string, string>; // exact original -> token
   reverse: Map<string, string>; // token -> exact original
+  /** Originals that are only a value's slug in a file name, not values to look for elsewhere. */
+  slugParts?: Set<string>;
   entries: number;
   units: number; // includes sessionId charge for fresh sessions
 }
@@ -367,6 +376,14 @@ interface Transaction {
   valuesSearch?: ValueSearch;
   originalsSearch?: ValueSearch;
   outputStrings: string[];
+  /** Present only when the host asked for `slugFileNames`. */
+  slugs?: {
+    index: SlugIndex;
+    /** How many of `detectedValues` the index holds. */
+    detected: number;
+    /** Texts with a file name and what was masked there, to check again once every value is known. */
+    seen: Array<{ text: string; markers: readonly Span[]; matches: string }>;
+  };
   /**
    * A finding crossed an owned token in this pass. A JSON walk that meets
    * such a value after the string that detected it can leave an unmasked tail;
@@ -983,6 +1000,45 @@ function repeatOccurrences(
   return spans;
 }
 
+/** Slugs of the session's and this operation's values in the file names of `text`. */
+function slugOccurrences(tx: Transaction, text: string, markers: readonly Span[]): FindingSpan[] {
+  if (tx.slugs === undefined || !text.includes(".md")) return [];
+  const { index } = tx.slugs;
+  // `detectedValues` only grows and keeps insertion order: add the new tail.
+  if (tx.slugs.detected < tx.detectedValues.size) {
+    let position = 0;
+    for (const [value, { type }] of tx.detectedValues) {
+      if (position >= tx.slugs.detected) index.add(value, type);
+      position += 1;
+    }
+    tx.slugs.detected = position;
+  }
+  return index.matches(text, markers).map(({ start, end, type }): FindingSpan => ({
+    start, end, value: text.slice(start, end), type, severity: "HIGH",
+  }));
+}
+
+/** An index over the values the session already knows: a later request may no longer hold them. */
+function sessionSlugs(live: SessionMaps | undefined): NonNullable<Transaction["slugs"]> {
+  const index = new SlugIndex();
+  for (const [value, token] of live?.forward ?? []) {
+    if (live?.slugParts?.has(value) !== true) index.add(value, categoryOfToken(token));
+  }
+  return { index, detected: 0, seen: [] };
+}
+
+function slugKey(matches: readonly Span[]): string {
+  return matches.map(({ start, end }) => `${start}-${end}`).join();
+}
+
+/** The category in an issued token; version 1 tokens carry none. */
+function categoryOfToken(token: string): FindingType {
+  const label = token.startsWith(PSEUDONYM_TOKEN_PREFIX_V2)
+    ? token.slice(PSEUDONYM_TOKEN_PREFIX_V2.length, token.indexOf("-", PSEUDONYM_TOKEN_PREFIX_V2.length))
+    : "";
+  return FINDING_TYPES.find((type) => type === label) ?? "SECRET";
+}
+
 /**
  * The search for a set that only ever grows, reusing `current` while the set
  * has not changed: a request's later strings usually add no new value.
@@ -1092,6 +1148,9 @@ function protectStringTx(
   // fragments are verbatim source text and map back exactly.
   const extraSource: FindingSpan[] = [];
 
+  const slugMarkers = [...owned.spans, ...owned.preserved].sort((a, b) => a.start - b.start);
+  let slugMatches: FindingSpan[] = [];
+
   type TokenSegment = { outStart: number; outEnd: number; srcStart: number; srcEnd: number };
   type BuiltString = { output: string; segments: TokenSegment[] };
 
@@ -1107,10 +1166,12 @@ function protectStringTx(
     const valuesSearch = searchOver(tx.valuesSearch, tx.detectedValues.keys(), tx.detectedValues.size);
     tx.valuesSearch = valuesSearch;
     const repeats = repeatOccurrences(text, tx.detectedValues, valuesSearch);
+    slugMatches = slugOccurrences(tx, text, slugMarkers);
     const merged = mergeFindingSpans(
       [
         ...actionable,
         ...repeats.map((repeat) => extendToPreservedMarkers(repeat, owned.preserved, text)),
+        ...slugMatches,
         ...extra,
       ],
       text,
@@ -1123,8 +1184,14 @@ function protectStringTx(
     for (const span of merged) {
       if (owned.spans.some((tokenSpan) => spansOverlap(span, tokenSpan))) tx.crossTokenDetected = true;
       for (const fragment of splitAroundOwnedTokens(span, owned.spans, text)) {
+        const known = tx.staged?.forward.has(fragment.value) ?? tx.live?.forward.has(fragment.value) ?? false;
         const staged = stageToken(tx, limits, fragment.value, fragment.type);
         if (!staged.ok) return staged;
+        if (tx.staged !== undefined && slugMatches.length > 0) {
+          const slugOnly = !tx.detectedValues.has(fragment.value) &&
+            slugMatches.some((match) => spansOverlap(match, fragment));
+          if (slugOnly && !known) (tx.staged.slugParts ??= new Set()).add(fragment.value);
+        }
         stagedSpans.push({ start: fragment.start, end: fragment.end, token: staged.token });
       }
     }
@@ -1204,6 +1271,9 @@ function protectStringTx(
       tx.originalsSearch = searchOver(tx.originalsSearch, tx.detectedOriginals, tx.detectedOriginals.size);
       if (!tx.originalsSearch.everyOccurrenceCoveredByUnion(built.output, outTokens.spans)) {
         return fail("residual_sensitive_content");
+      }
+      if (tx.slugs !== undefined && text.includes(".md")) {
+        tx.slugs.seen.push({ text, markers: slugMarkers, matches: slugKey(slugMatches) });
       }
       return { ok: true, text: built.output };
     }
@@ -1315,6 +1385,7 @@ function stageToken(
       counter: tx.live?.counter ?? 0,
       forward: new Map(tx.live?.forward),
       reverse: new Map(tx.live?.reverse),
+      slugParts: tx.live?.slugParts && new Set(tx.live.slugParts),
       entries: tx.live?.entries ?? 0,
       units: tx.live?.units ?? 0,
     };
@@ -1354,6 +1425,12 @@ function stageToken(
 
 function commitTransaction(tx: Transaction): void {
   const staged = tx.staged;
+  // A cut part that was now detected on its own is a value like any other, also
+  // when its token already existed and nothing new was staged.
+  const slugParts = (staged ?? tx.live)?.slugParts;
+  for (const part of slugParts ?? []) {
+    if (tx.detectedValues.has(part)) slugParts?.delete(part);
+  }
   if (staged === undefined) return; // safe plaintext never consumes a session
   tx.registry.sessions.set(tx.sessionId, staged);
   tx.registry.epochs.add(staged.epoch);
@@ -1581,7 +1658,7 @@ interface RegistryState {
   totalUnits: number;
 }
 
-function buildService(config: GuardConfig, limits: PseudonymLimits): PseudonymizerService {
+function buildService(config: GuardConfig, limits: PseudonymLimits, options: PseudonymizerOptions): PseudonymizerService {
   // Disable the URL detector instead of removing URL text: a URL can also
   // contain a credential, private domain, keyword or configured exact value.
   // Both scopes use the same registry, so owned-marker exemptions stay local
@@ -1612,6 +1689,7 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
     crossTokenDetected: false,
     remaskDetected: false,
     remaskValues: new Set<string>(),
+    slugs: options.slugFileNames === true ? sessionSlugs(registry.sessions.get(sessionId)) : undefined,
   });
 
   const isTextSafe = (text: string, scope?: "transport"): boolean => {
@@ -1745,7 +1823,12 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
         for (const value of tx.remaskValues) {
           if (seed?.has(value) !== true) return fail("residual_sensitive_content");
         }
-        let residual = false;
+        // A file name walked before the string that revealed its value. The
+        // source is compared, not the output: a placeholder put into the name
+        // changes what the rest of it looks like.
+        let residual = tx.slugs?.seen.some(
+          ({ text, markers, matches }) => slugKey(slugOccurrences(tx, text, markers)) !== matches,
+        ) ?? false;
         for (const outputString of tx.outputStrings) {
           const tokenSpans = scanOwnedTokenSpans(
             outputString,
@@ -1915,6 +1998,7 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
 export function createPseudonymizer(
   config: GuardConfig,
   limits?: Partial<PseudonymLimits>,
+  options: PseudonymizerOptions = {},
 ): CreatePseudonymizerResult {
   if (!isValidConfigShape(config)) return { ok: false, reason: "STATIC_CODE" };
   // Snapshot the caller config so the trusted-caller boundary stays durable
@@ -1927,7 +2011,7 @@ export function createPseudonymizer(
   const resolved = resolveLimits(limits);
   if (resolved === null) return { ok: false, reason: "STATIC_CODE" };
   try {
-    return { ok: true as const, ...buildService(snapshot, resolved) };
+    return { ok: true as const, ...buildService(snapshot, resolved, { ...options }) };
   } catch {
     return { ok: false, reason: "STATIC_CODE" };
   }

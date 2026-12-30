@@ -502,13 +502,13 @@ export function createGuardCore(
   attachmentsPolicy: "block" | "allow" = "block",
   wireProtection = true,
   persistence?: GuardPersistenceOptions,
-  dialect: { anthropicThinking?: "refuse" | "mask" } = {},
+  dialect: { anthropicThinking?: "refuse" | "mask"; slugFileNames?: boolean } = {},
   hostToolPolicy?: HostToolPolicy,
 ): GuardCore | null {
   const created = createPseudonymizer(config, {
     ...TRANSPARENT_LIMITS,
     maxUnitsPerOperation: config.settings.max_operation_units ?? TRANSPARENT_LIMITS.maxUnitsPerOperation,
-  });
+  }, { slugFileNames: dialect.slugFileNames });
   if (!created.ok) return null;
   const pseudonymizer: PseudonymizerService = created;
 

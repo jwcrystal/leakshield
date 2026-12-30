@@ -34,7 +34,7 @@ Status: experimental. Verified with Claude Code 2.1.358 against a loopback stub 
 
    The `Claude Code:` section says where `ANTHROPIC_BASE_URL` comes from (settings files win over the shell; project-local over project over user, as observed with Claude Code 2.1.321) and whether the LeakShield proxy answers there. It also warns when Bedrock, Vertex or Foundry is enabled, or when `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST` is set, because then Claude Code does not use the base URL from settings. Every OpenCode result keeps its exit code. On a machine without OpenCode, the doctor exits 0 only when Claude Code points at a running LeakShield proxy and no provider or host setting bypasses it; a base URL pointing at a proxy that is not running exits 1. `leakshield --doctor claude-code` runs only this section and exits 0 only behind a healthy proxy.
 
-4. Optional, experimental: let tools receive the original values. This is not in a release yet. Without it, tools receive placeholders. It needs Claude Code 2.1.295 or later. Add the hook to `~/.claude/settings.json`:
+4. Optional, experimental: let tools receive the original values. It needs LeakShield 0.5.20 or later. Without it, tools receive placeholders. The hook also needs Claude Code 2.1.295 or later. Add the hook to `~/.claude/settings.json`:
 
    ```json
    {
@@ -120,6 +120,7 @@ The proxy keeps mappings in memory only. After a restart, assistant text in Clau
 - **Images.** The default `block` policy refuses the request (`API Error: 400 … [anthropic-content-block-type]`); the image is not silently dropped. Start the proxy with `--attachments allow` to forward images unscanned. **Document blocks** (for example PDFs) are refused under both policies.
 - **Large sessions.** A request body over the configured cap (default 8 MiB, `settings.max_body_bytes`) is blocked.
 - **Long-running proxy.** One proxy process tracks at most 4096 Claude Code sessions and never releases them, because Claude Code sends no session-end signal. After that every new session is blocked until the proxy is restarted.
+- **Plan file names.** Claude Code names a plan file after the first words of the prompt, in lower case and cut short, and sends the path to the model. The proxy masks values it has detected in the session in such `.md` names. It cannot do so for a value it has not seen, for example when the proxy was restarted and the prompt is no longer in the history. When the name cuts a value short, a remainder under 4 characters stays visible, as does one under 20 characters in a name that does not end the way plan names do. An ordinary `.md` name that holds a value, or ends like a plan name right after the start of one, is masked too; without the hook, a tool call with that path does not find the file.
 - **Your disk.** Claude Code's transcripts, logs and files keep the originals. The proxy protects the model boundary only.
 - **Signed thinking after a new detection.** If an earlier thinking block holds a value LeakShield now detects (for example after you add a rule), masking changes the signed text and Anthropic rejects the request.
 - Detection gaps listed in the [README](../README.md#what-this-protects--and-what-it-does-not) apply here too.

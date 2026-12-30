@@ -34,7 +34,7 @@ Status: experimental. Verified with Claude Code 2.1.358 against a loopback stub 
 
    The `Claude Code:` section says where `ANTHROPIC_BASE_URL` comes from (settings files win over the shell; project-local over project over user, as observed with Claude Code 2.1.321) and whether the LeakShield proxy answers there. It also warns when Bedrock, Vertex or Foundry is enabled, or when `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST` is set, because then Claude Code does not use the base URL from settings. Every OpenCode result keeps its exit code. On a machine without OpenCode, the doctor exits 0 only when Claude Code points at a running LeakShield proxy and no provider or host setting bypasses it; a base URL pointing at a proxy that is not running exits 1. `leakshield --doctor claude-code` runs only this section and exits 0 only behind a healthy proxy.
 
-4. Optional, experimental: let tools receive the original values. This is not in a release yet. Without it, tools receive placeholders. It needs Claude Code 2.1.295 or later. Add the hook to `~/.claude/settings.json`:
+4. Optional, experimental: let tools receive the original values. It needs LeakShield 0.5.20 or later. Without it, tools receive placeholders. The hook also needs Claude Code 2.1.295 or later. Add the hook to `~/.claude/settings.json`:
 
    ```json
    {

@@ -6,8 +6,8 @@
  * Claude Code adds, because LeakShield cannot tell where those send their
  * input. Field names come from the Claude Code 2.1.358 tool schemas.
  *
- * Not wired to the proxy yet: a running session does not use this policy until
- * the PreToolUse hook exists (#91).
+ * The proxy's tool-restore route applies it; a session uses it only when the
+ * PreToolUse hook (hook.ts) is registered.
  */
 import { types } from "node:util";
 import type { HostToolPolicy, RecordLike } from "../../core/session-guard.js";

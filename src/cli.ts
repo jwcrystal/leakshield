@@ -8,7 +8,7 @@
 import { initWindowsEncoding } from "./utils/win-encoding.js";
 import { runCli } from "./transports/cli.js";
 import { runWeb } from "./transports/web.js";
-import { HELP_TEXT, isHelpRequest, isVersionRequest } from "./help.js";
+import { HELP_TEXT, isClaudeCodeHookRequest, isHelpRequest, isVersionRequest } from "./help.js";
 import { packageVersion } from "./version.js";
 
 // Re-export for tests and external consumers
@@ -55,7 +55,12 @@ const valueOf = (flag: string): string | undefined => {
   return index !== -1 && index + 1 < args.length ? args[index + 1] : undefined;
 };
 
-if (isPiMode) {
+if (isClaudeCodeHookRequest(args)) {
+  // First and alone: Claude Code runs the tool when a hook exits 0 with other
+  // output, so no other mode may answer in the hook's place.
+  const { runClaudeCodeHook } = await import("./adapters/claude-code/hook.js");
+  await runClaudeCodeHook(args.slice(2));
+} else if (isPiMode) {
   console.error("leakshield: `leakshield pi` was removed. pi now runs directly with the LeakShield extension loaded in-process.");
   console.error("leakshield: add node_modules/leakshield/dist/adapters/pi/extension.js as the first entry of pi settings.extensions, or start pi with -e <path>.");
   console.error("leakshield: check the setup with `leakshield --doctor pi`.");

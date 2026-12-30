@@ -2,6 +2,16 @@
 
 All notable changes are listed here.
 
+## Unreleased
+
+### Added
+
+- Claude Code: `leakshield --claude-code-hook`, an optional `PreToolUse` hook that restores placeholders in the arguments of local tools (`Read`, `Write`, `Edit`, `NotebookEdit`, `Bash`, `Monitor`) through the running proxy, and refuses them where the value would leave the machine, including MCP tools. It never approves a call by itself. Experimental: the doctor does not check it yet (#91).
+
+### Fixed
+
+- The Claude Code proxy no longer forwards a body-less request for an unknown path under `/__leakshield/` to the upstream.
+
 ## 0.5.19 — 2026-12-28
 
 ### Fixed

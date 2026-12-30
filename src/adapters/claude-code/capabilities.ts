@@ -5,7 +5,8 @@
  * ANTHROPIC_BASE_URL is masked regardless of why Claude Code sent it. Traffic
  * that never reaches the base URL (Bedrock, Vertex, Foundry, cloud sessions,
  * WebFetch's domain check) has no interception point: that is `outside`, and
- * the doctor warns about it. Tool-argument restoration does not exist yet,
+ * the doctor warns about it. Tool-argument restoration needs a hook the doctor
+ * cannot verify yet,
  * WebSocket traffic has no transport-level probe, and the background probe
  * could not reach the requests that need a subscription login, so those rows
  * stay `unknown` rather than claiming a coverage or an absence the evidence
@@ -38,8 +39,8 @@ export const CLAUDE_CODE_CAPABILITIES: HostCapabilities = {
   surfaces: {
     toolArgs: {
       state: "unknown",
-      mechanism: "no tool gate yet: tool_use input keeps placeholders, and a tool receives the placeholder",
-      note: "Restoration at tool execution through Claude Code hooks is issue #91.",
+      mechanism: "optional PreToolUse hook (leakshield --claude-code-hook); without it a tool receives the placeholder",
+      note: "The doctor does not check yet whether the hook is registered or runs (#91).",
     },
     replyDisplay: {
       state: "protected",

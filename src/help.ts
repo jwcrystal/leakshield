@@ -9,6 +9,8 @@ Usage:
                                       use --doctor pi, not pi --doctor
   leakshield --doctor=<host>          Same target, inline form
   leakshield --claude-code-proxy      Start the local proxy for Claude Code (see below)
+  leakshield --claude-code-hook       Claude Code PreToolUse hook: restores tool arguments
+                                      through the running proxy (see docs/claude-code.md)
   leakshield --forget --all           Delete all persisted transparent-mode mappings
   leakshield --forget --session <id>  Delete persisted mappings for one session
   leakshield --help                   Show this help
@@ -72,16 +74,28 @@ const VALUE_OPTIONS = new Set([
   "--attachments",
 ]);
 
-function hasTopLevelFlag(args: readonly string[], flags: readonly string[]): boolean {
+/** The arguments that are not the value of an option before them. */
+function topLevelArgs(args: readonly string[]): string[] {
+  const found: string[] = [];
   for (let index = 2; index < args.length; index += 1) {
-    const arg = args[index];
-    if (VALUE_OPTIONS.has(arg)) {
-      index += 1;
-      continue;
-    }
-    if (flags.includes(arg)) return true;
+    found.push(args[index]);
+    if (VALUE_OPTIONS.has(args[index])) index += 1;
   }
-  return false;
+  return found;
+}
+
+function hasTopLevelFlag(args: readonly string[], flags: readonly string[]): boolean {
+  return topLevelArgs(args).some((arg) => flags.includes(arg));
+}
+
+/**
+ * Wider than an exact match: a mistyped hook command must reach the hook and
+ * be refused there. A `--port` without its number would otherwise hide the flag.
+ */
+export function isClaudeCodeHookRequest(args: readonly string[]): boolean {
+  const flag = "--claude-code-hook";
+  return topLevelArgs(args).some((arg) => arg.startsWith(flag))
+    || args.some((arg, index) => arg === "--port" && args[index + 1]?.startsWith(flag));
 }
 
 export function isHelpRequest(args: readonly string[]): boolean {

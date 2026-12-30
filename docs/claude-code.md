@@ -34,6 +34,25 @@ Status: experimental. Verified with Claude Code 2.1.358 against a loopback stub 
 
    The `Claude Code:` section says where `ANTHROPIC_BASE_URL` comes from (settings files win over the shell; project-local over project over user, as observed with Claude Code 2.1.321) and whether the LeakShield proxy answers there. It also warns when Bedrock, Vertex or Foundry is enabled, or when `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST` is set, because then Claude Code does not use the base URL from settings. Every OpenCode result keeps its exit code. On a machine without OpenCode, the doctor exits 0 only when Claude Code points at a running LeakShield proxy and no provider or host setting bypasses it; a base URL pointing at a proxy that is not running exits 1. `leakshield --doctor claude-code` runs only this section and exits 0 only behind a healthy proxy.
 
+4. Optional, experimental: let tools receive the original values. This is not in a release yet. Without it, tools receive placeholders. It needs Claude Code 2.1.295 or later. Add the hook to `~/.claude/settings.json`:
+
+   ```json
+   {
+     "hooks": {
+       "PreToolUse": [
+         {
+           "matcher": "*",
+           "hooks": [
+             { "type": "command", "command": "leakshield --claude-code-hook", "timeout": 30, "onFailure": "block" }
+           ]
+         }
+       ]
+     }
+   }
+   ```
+
+   `leakshield` must be on the `PATH` Claude Code runs hooks with; otherwise give the full path. With another proxy port, add the same `--port <n>` to the hook command. Keep `"matcher": "*"` and `"onFailure": "block"`: without the second, Claude Code runs the tool when the hook crashes or times out. The doctor does not check this hook yet, so test it once yourself. See [Tool calls](#tool-calls).
+
 If the proxy is not running while `ANTHROPIC_BASE_URL` points at it, Claude Code's requests fail instead of going to Anthropic directly, and the doctor exits 1.
 
 Claude Code started by another app (the Claude desktop app, an Agent SDK host, or a Claude Code session launching another) may take its endpoint from that app instead: in such a child process the shell's `ANTHROPIC_BASE_URL` won over the settings files. Check where requests actually go before relying on it there.
@@ -48,14 +67,32 @@ Claude Code started by another app (the Claude desktop app, an Agent SDK host, o
 - Bodyless `GET`/`HEAD` (Claude Code sends `HEAD /api/hello`): forwarded when neither the URL nor the name or value of a non-credential header carries a finding.
 - Every route: a finding in the request path or query blocks the request. An upstream redirect is neither followed nor relayed: it is answered with a 400, so neither the proxy nor Claude Code resends the request to another host.
 - Anything else is **blocked, not forwarded**: a body on another route, a Messages body the masker does not recognise, a content block type it cannot mask, a sensitive value in a header or a structural field (model name, tool name, tool id), or a masking error. Claude Code shows `API Error: 400 LeakShield blocked …` with a code naming the check. Claude Code repeats any 400 by itself (twelve attempts across three models on 2.1.358, six on 2.1.311); each one is blocked.
-- `GET /__leakshield/health` is answered by the proxy itself; the doctor uses it.
+- `GET /__leakshield/health` is answered by the proxy itself; the doctor uses it. No path under `/__leakshield/` is ever forwarded.
+
+## Tool calls
+
+The model writes placeholders into tool arguments. With the hook from step 4, Claude Code runs the hook before each tool, and the hook asks the proxy about every call that may hold a placeholder ([ADR-0005](adr/0005-claude-code-tool-restore-via-pretooluse.md)):
+
+- **Restored:** the path, content and command fields of `Read`, `Write`, `Edit`, `NotebookEdit`, `Bash` and `Monitor`. Shell commands are restored only where the value stays one plain argument.
+- **Placeholder kept:** `Agent.prompt`, `Agent.description`, `Skill.args` and `WebFetch.prompt`. All but the description, which is only shown, become another model request.
+- **Refused:** a placeholder anywhere else, including `WebFetch.url`, `WebSearch`, every MCP tool and any tool LeakShield does not list. The tool does not run and the model gets the reason. Calls without a placeholder are not affected.
+
+The hook never approves a call: Claude Code applies your permission rules to the restored input and still asks where it would ask. Another hook that returns `"allow"`, or that rewrites the same call, can undo this.
+
+If the proxy gives no usable answer (not running, another port, another program on its port), a call that may hold a placeholder is denied. The check for "may hold" is broad: any argument with the text `SGP1` or `SGP2` counts.
+
+If the proxy was restarted since the placeholder was made, it answers but no longer knows the value. `Write`, `Edit`, `NotebookEdit`, `Bash` and `Monitor` calls are then denied. Two kinds of call still run with the old placeholder in them: the fields listed above where it is kept anyway, and `Read`, where the path matches no file.
+
+The proxy writes a new random key to `~/.leakshield/claude-code-proxy-<port>.key` (mode `0600`) on every start. The hook and the proxy encrypt and authenticate what they send each other with it (AES-256-GCM) and never send the key, so another program that takes the port after a crash learns nothing from the hook and cannot answer for the proxy. The key keeps other users and web pages out, not programs running as you. On Windows the file has the permissions of your home directory instead.
+
+`Edit` cannot use a placeholder in `old_string` when the file holds the original: Claude Code looks for the text before it runs the hook. Restored values are stored in Claude Code's local transcripts.
 
 The proxy keeps mappings in memory only. After a restart, assistant text in Claude Code's history (restored originals) is masked again under new placeholders. Thinking text and `tool_use` input are never restored, so placeholders from before the restart stay in the history: they pass through unchanged, the model may see two placeholders for one value, and the old ones can no longer be restored. Nothing leaks, but keep the proxy running for the length of a session.
 
 ## What it does not cover
 
 - **Background requests not yet observed.** Compaction (manual, automatic, reactive), `/rename`, `/recap` and subagents are verified. Precomputed compaction (subscription login only), idle compaction, automatic titles and prompt suggestions are not ([#111](https://github.com/jwcrystal/leakshield/issues/111)).
-- **Tool execution.** There is no tool gate yet. Placeholders inside `tool_use` input are not restored, so if the model writes a placeholder into a Bash command or a file edit, the tool receives the placeholder, not the original. You see restored assistant text, not restored tool arguments. Restoration at tool execution through Claude Code hooks is a separate issue.
+- **Tool execution without the hook.** Unless you add the optional hook, or if it is disabled (`disableAllHooks`, `allowManagedHooksOnly`), a tool receives the placeholder, not the original, and nothing is refused.
 - **Traffic that does not use the base URL.** WebFetch's domain safety check sends the hostname (without the path) straight to `api.anthropic.com`; set `skipWebFetchPreflight: true` in Claude Code settings to turn it off. Telemetry, feature flags, startup settings, the fast-mode availability check and update checks also go straight to their hosts; in the [2026-12-29 run](evidence/2026-12-29-claude-code-background-requests.md) none of them carried the test secret. Error reporting, Bedrock/Vertex/Foundry providers, and Claude Code cloud sessions do not go through the proxy either.
 - **Server tools.** Claude Code's WebSearch puts `server_tool_use` and `web_search_tool_result` blocks into the history. The masker does not recognise them, so once a session has used WebSearch, its next requests are blocked. Other unrecognised block types are blocked the same way.
 - **Images.** The default `block` policy refuses the request (`API Error: 400 … [anthropic-content-block-type]`); the image is not silently dropped. Start the proxy with `--attachments allow` to forward images unscanned. **Document blocks** (for example PDFs) are refused under both policies.

@@ -149,6 +149,9 @@ function isTimestampedName(text: string, checks: AttachmentChecks): boolean {
   return withoutTimes !== text && checks.isTextSafe(withoutTimes) && checks.isTransportSafeIgnoringCards(text);
 }
 
+/** Build hash after a scale suffix, at the end of a file stem. */
+const RETINA_HASH = /(@\d(?:\.\d{1,2})?x)\.[0-9a-f]{8,32}$/i;
+
 /** Bounds of the preflight, so hostile or odd metadata cannot overflow or stall it. */
 const MAX_DEPTH = 64;
 const MAX_DISTINCT_NUMBERS = 20_000;
@@ -237,7 +240,9 @@ export function inspectAttachment(
           const extension = KEPT_EXTENSION.exec(value)?.[0];
           if (extension === undefined) continue;
           const stem = value.slice(0, -extension.length);
-          if (stem !== "" && !checks.isTextSafe(stem)) names.push({ slot, stem, extension });
+          // Without its extension, `logo@2x.deadbeef` reads as an email address.
+          const plain = stem.replace(RETINA_HASH, "$1");
+          if (stem !== "" && !checks.isTextSafe(checks.isTextSafe(value) ? plain : stem)) names.push({ slot, stem, extension });
         }
         continue;
       }

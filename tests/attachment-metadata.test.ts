@@ -238,7 +238,7 @@ describe("everyday names that resemble a card number or an email address", () =>
 
   it.each([
     `Screenshot_${SPLIT_TIME}.png`, `Screenshot ${WINDOWS_TIME}.png`, `${EPOCH_MS}.jpg`, `${COMPACT_TIME}.pdf`,
-    "logo@2x.png", "logo@3x.png",
+    "logo@2x.png", "logo@3x.png", "logo@2x.ab123456.png", "logo@2x.deadbeef.png", "logo@1.5x.ddeeaabbcc1122ff.webp",
   ])("sends the file name %s unchanged", async (filename) => {
     const part = { type: "input_file", filename, file_data: PNG };
     expect((await send("responses", part)).sent).toEqual(part);
@@ -249,7 +249,7 @@ describe("everyday names that resemble a card number or an email address", () =>
     for (const tail of [`${CARD_16}/${EPOCH_MS}.png`, `${EMAIL}/logo@2x.png`, `logo@2x.png-${EMAIL}`, `${AWS_ID}-${SPLIT_TIME}.png`, `${["bob", "2x.com"].join("@")}.png`]) {
       expect((await send("chat", { type: "image_url", image_url: { url: `https://assets.example.test/${tail}` } })).sent).toBeUndefined();
     }
-    for (const [filename, secret] of [[`${WORD} ${SPLIT_TIME}.png`, WORD], [`${CARD_16} ${EPOCH_MS}.png`, String(CARD_16)], [`${EMAIL} logo@2x.png`, EMAIL]]) {
+    for (const [filename, secret] of [[`${WORD} ${SPLIT_TIME}.png`, WORD], [`${CARD_16} ${EPOCH_MS}.png`, String(CARD_16)], [`${EMAIL} logo@2x.png`, EMAIL], [`${EMAIL} logo@2x.deadbeef.png`, EMAIL], [`${WORD}@2x.deadbeef.png`, WORD]]) {
       expect(JSON.stringify((await send("responses", { type: "input_file", filename, file_data: PNG })).sent)).not.toContain(secret);
     }
     const { sent } = await send("chat", { type: "image_url", image_url: { url: `https://assets.example.test/${EPOCH_MS}.png` } }, { ...config, nda_keywords: [EPOCH_MS] });

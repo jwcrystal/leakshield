@@ -109,7 +109,7 @@ The proxy keeps mappings in memory only. After a restart, assistant text in Clau
 - Managed settings win over the address of the stand-in and could send the test request, with your `CLAUDE.md` and a managed key, to another server. So Claude Code is not started, and the result stays "not verified", when a managed file sets `env`, `policyHelper` or `wslInheritsWindowsSettings` or cannot be read, and when policy exists that the doctor does not read: the server cache `remote-settings.json`, a macOS configuration profile, or the Windows registry (also under WSL).
 - It vouches only for the tools it names. For others the doctor only knows the entry in the settings files, and it cannot tell whether that entry or another one answered. `Read` is one of these: it lets an unknown placeholder pass, because such a path matches no file. Another hook that rewrites the same call can still undo a restoration.
 
-`claude-code-mcp` lists the MCP servers in `.mcp.json` and `.claude.json` and says whether calls to them with a placeholder are refused. Servers from plugins or your account are not listed.
+`claude-code-mcp` lists the MCP servers in `.mcp.json` and `.claude.json` and warns that calls to them are not tested, also after a passed `--live`, which calls only its own test server. Servers from plugins or your account are not listed.
 
 ## What it does not cover
 

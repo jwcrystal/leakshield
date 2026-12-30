@@ -108,6 +108,7 @@ function check(name, ok, detail = "") {
 }
 
 let extraEnv = {};
+let switches = 0;
 const environment = () => ({
   ...extraEnv,
   PATH: process.env.PATH, HOME: home, TERM: "xterm-256color",
@@ -366,6 +367,35 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     records = [];
     const managed = await inPolicy(process.execPath, ...live);
     check("managed variables keep Claude Code from starting", managed.code === 0 && managed.out.includes("Claude Code was not started") && records.length === 0, managed.out);
+
+    // Managed switches as this Claude Code really reads them: the static
+    // verdict and whether a user's hook answers must agree.
+    for (const [base, dropIn, off] of [
+      [{ allowManagedHooksOnly: true }, { allowManagedHooksOnly: null }, true],
+      [{ allowManagedHooksOnly: true }, { allowManagedHooksOnly: false }, false],
+      [{ allowManagedHooksOnly: "false" }, {}, false],
+      [{ strictPluginOnlyCustomization: ["hooks"] }, { strictPluginOnlyCustomization: null }, true],
+      [{ strictPluginOnlyCustomization: "false" }, {}, true],
+      [{ strictPluginOnlyCustomization: ["hooks"] }, { strictPluginOnlyCustomization: false }, false],
+    ]) {
+      const name = `${JSON.stringify(base)} then ${JSON.stringify(dropIn)}`;
+      begin(`doctor-switch-${++switches}`, on);
+      writeFileSync(path.join(home, "base.json"), JSON.stringify(base));
+      writeFileSync(path.join(home, "90.json"), JSON.stringify(dropIn));
+      const place = `set -e; mkdir "$1/etc"; mount --rbind /etc "$1/etc"; mount -t tmpfs none /etc
+        cp -a "$1/etc/." /etc/ 2>/dev/null || true; mkdir -p /etc/claude-code/managed-settings.d
+        cp "$1/base.json" /etc/claude-code/managed-settings.json; cp "$1/90.json" /etc/claude-code/managed-settings.d/; shift; exec "$@"`;
+      const probe = `import { runHookProbe } from ${JSON.stringify(path.join(path.dirname(cli), "adapters/claude-code/hook-probe.js"))};
+        console.log("OUTCOME", (await runHookProbe({ cwd: process.cwd(), env: process.env })).outcome);`;
+      const inPlace = (...command) => run("unshare", ["-rm", "sh", "-c", place, "sh", home, ...command]);
+      const [doctor, real] = await withProxy(async () => {
+        const first = await inPlace(process.execPath, ...live.slice(0, 3));
+        rmdirSync(path.join(home, "etc"));
+        return [first, await inPlace(process.execPath, "--input-type=module", "-e", probe)];
+      });
+      check(`${name}: hooks are ${off ? "off" : "on"}, and the doctor says so`,
+        real.out.includes(off ? "OUTCOME not-refused" : "OUTCOME active") && doctor.code === (off ? 1 : 0), `${real.out}\n${doctor.out.slice(-500)}`);
+    }
 
     // Only a live run can tell these: the settings are correct, but another
     // setting source that the doctor does not read turns hooks off.

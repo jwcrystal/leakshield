@@ -66,14 +66,6 @@ function handlerProblems(handler: Record<string, unknown>, matcher: unknown, pro
   return problems;
 }
 
-/**
- * A managed switch as Claude Code reads it: null removes it, a quoted Boolean
- * counts, and any other value it cannot read is the restrictive one.
- */
-function managedSwitch(value: unknown): boolean {
-  return value !== null && value !== false && value !== "false";
-}
-
 /** Why Claude Code would leave this file's hooks out, or null. */
 function disabledBy(files: readonly SettingsFile[], hook: SettingsFile): string | null {
   const switched = [...files].reverse().find(({ value }) => typeof value.disableAllHooks === "boolean");
@@ -81,20 +73,22 @@ function disabledBy(files: readonly SettingsFile[], hook: SettingsFile): string 
     return `disableAllHooks is set in ${switched.file}`;
   }
   if (hook.managed) return null;
-  // Managed files merge in order: a later value replaces, and lists add up.
+  // Managed files merge in order: a later value replaces, lists add up, and
+  // null changes nothing. A value Claude Code cannot read is the restrictive
+  // one; only allowManagedHooksOnly takes a quoted "false" (observed with 2.1.358).
   let only: { file: string; value: unknown } | null = null;
   let strictFile = "";
   let strict: unknown = false;
   for (const { file, managed, value } of files) {
     if (!managed) continue;
-    if (value.allowManagedHooksOnly !== undefined) only = { file, value: value.allowManagedHooksOnly };
+    if (value.allowManagedHooksOnly !== undefined && value.allowManagedHooksOnly !== null) only = { file, value: value.allowManagedHooksOnly };
     const next = value.strictPluginOnlyCustomization;
-    if (next === undefined) continue;
+    if (next === undefined || next === null) continue;
     strict = Array.isArray(next) && Array.isArray(strict) ? [...(strict as unknown[]), ...(next as unknown[])] : next;
     strictFile = file;
   }
-  if (only !== null && managedSwitch(only.value)) return `allowManagedHooksOnly is set in ${only.file}`;
-  if (managedSwitch(strict) && !(Array.isArray(strict) && !strict.includes("hooks"))) {
+  if (only !== null && only.value !== false && only.value !== "false") return `allowManagedHooksOnly is set in ${only.file}`;
+  if (strict !== false && !(Array.isArray(strict) && !strict.includes("hooks"))) {
     return `strictPluginOnlyCustomization covers hooks in ${strictFile}`;
   }
   return null;

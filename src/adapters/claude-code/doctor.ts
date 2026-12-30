@@ -310,7 +310,7 @@ function mcpCheck(deps: ClaudeCodeDoctorDeps, hookActive: boolean): DoctorCheck 
   if (names.size === 0) return null;
   const list = `MCP servers in the configuration files: ${[...names].sort().join(", ")}.`;
   return hookActive
-    ? { id: "claude-code-mcp", state: "ok", detail: `${list} Calls that hold a placeholder are refused; other calls pass.` }
+    ? { id: "claude-code-mcp", state: "warn", detail: `${list} Calls to them were not tested: the live check calls only a server of its own. An entry that covers every tool refuses a call that holds a placeholder.` }
     : { id: "claude-code-mcp", state: "warn", detail: `${list} Without a hook verified to run, a call may send placeholders to them.` };
 }
 

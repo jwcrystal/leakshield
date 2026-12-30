@@ -116,6 +116,9 @@ describe("tool hook settings", () => {
     ["strictPluginOnlyCustomization", { files: { [user]: hooks(), [DROP_IN]: { strictPluginOnlyCustomization: ["hooks"] } } }, "strictPluginOnlyCustomization"],
     ["a quoted allowManagedHooksOnly", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: "true" } } }, "allowManagedHooksOnly"],
     ["an allowManagedHooksOnly that cannot be read as a Boolean", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: 0 } } }, "allowManagedHooksOnly"],
+    ["a later null, which does not remove allowManagedHooksOnly", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: true }, [DROP_IN]: { allowManagedHooksOnly: null } } }, "allowManagedHooksOnly"],
+    ["a later null, which does not remove strictPluginOnlyCustomization", { files: { [user]: hooks(), [MANAGED]: { strictPluginOnlyCustomization: ["hooks"] }, [DROP_IN]: { strictPluginOnlyCustomization: null } } }, "strictPluginOnlyCustomization"],
+    ["a quoted strictPluginOnlyCustomization, which is not repaired", { files: { [user]: hooks(), [MANAGED]: { strictPluginOnlyCustomization: "false" } } }, "strictPluginOnlyCustomization"],
     ["strictPluginOnlyCustomization lists that add up", { files: { [user]: hooks(), [MANAGED]: { strictPluginOnlyCustomization: ["hooks"] }, [DROP_IN]: { strictPluginOnlyCustomization: ["skills"] } } }, "strictPluginOnlyCustomization"],
     ["a Claude Code without onFailure", { version: "2.1.294 (Claude Code)" }, "2.1.295"],
     ["an unreadable version", { version: "dev" }, "2.1.295"],
@@ -133,8 +136,9 @@ describe("tool hook settings", () => {
     ["a managed hook when only the user disables hooks", { files: { [MANAGED]: hooks(), [user]: { disableAllHooks: true } } }],
     ["a managed hook under allowManagedHooksOnly", { files: { [DROP_IN]: hooks(), [MANAGED]: { allowManagedHooksOnly: true } } }],
     ["allowManagedHooksOnly turned off by a later file", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: true }, [DROP_IN]: { allowManagedHooksOnly: false } } }],
-    ["a quoted false allowManagedHooksOnly", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: "false", strictPluginOnlyCustomization: "false" } } }],
-    ["an allowManagedHooksOnly removed by a later file", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: true }, [DROP_IN]: { allowManagedHooksOnly: null } } }],
+    ["a quoted false allowManagedHooksOnly", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: "false" } } }],
+    ["managed switches that are only null", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: null, strictPluginOnlyCustomization: null } } }],
+    ["strictPluginOnlyCustomization turned off", { files: { [user]: hooks(), [MANAGED]: { strictPluginOnlyCustomization: ["hooks"] }, [DROP_IN]: { strictPluginOnlyCustomization: false } } }],
     ["allowManagedHooksOnly where it has no effect", { files: { [user]: { ...hooks(), allowManagedHooksOnly: true } } }],
     ["one correct registration beside a broken one", { files: { [user]: hooks({ ...HOOK, onFailure: undefined }), [project]: hooks() } }],
     ["the first version with onFailure", { version: "2.1.295 (Claude Code)" }],
@@ -288,9 +292,11 @@ describe("MCP servers", () => {
   };
   it("lists configured servers by name and says what happens to placeholders", async () => {
     const live = await doctor({ files, live: true });
-    expect(live.mcp?.state).toBe("ok");
+    // The live check calls a server of its own, not these.
+    expect(live.mcp?.state).toBe("warn");
     expect(live.mcp?.detail).toContain("al?pha, team, zeta");
-    expect(live.mcp?.detail).toContain("refused");
+    expect(live.mcp?.detail).toContain("not tested");
+    expect(live.mcp?.detail).not.toContain("are refused");
     expect(live.mcp?.detail).not.toMatch(/elsewhere|private-value/);
     const unverified = await doctor({ files });
     expect(unverified.mcp?.state).toBe("warn");

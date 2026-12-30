@@ -109,7 +109,7 @@ Proxy 每次啟動都把新的隨機金鑰寫進 `~/.leakshield/claude-code-prox
 - 受管理的設定優先於替身的位址，可能把測試請求連同你的 `CLAUDE.md` 與受管理的金鑰送往其他伺服器。因此下列情況不會啟動 Claude Code，結果維持「尚未確認」：受管理的檔案設定了 `env`、`policyHelper` 或 `wslInheritsWindowsSettings`，或無法讀取；或存在 doctor 不讀取的政策，也就是伺服器快取 `remote-settings.json`、macOS 設定描述檔或 Windows 登錄檔（包括在 WSL 下）。
 - 只對結果中列出的工具負責。其他工具只能依設定檔判斷，也無法得知回應的是該設定還是另一個設定。`Read` 也屬於這類：路徑含未知 placeholder 時對不到檔案，所以會放行。改寫同一個呼叫的其他 hook 仍可能抵銷還原。
 
-`claude-code-mcp` 列出 `.mcp.json` 與 `.claude.json` 裡的 MCP server，並說明含 placeholder 的呼叫是否會被拒絕。外掛或帳號提供的 server 不會列出。
+`claude-code-mcp` 列出 `.mcp.json` 與 `.claude.json` 裡的 MCP server，並警告對它們的呼叫未經測試；即使 `--live` 通過也一樣，因為它只呼叫自己的測試 server。外掛或帳號提供的 server 不會列出。
 
 ## 不涵蓋的部分
 

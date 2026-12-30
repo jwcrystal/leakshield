@@ -6,8 +6,9 @@ Every push to a branch with an open PR gets a blocking-only review of the diff s
 the last reviewed commit.
 
 - Reviewer, fixed by PR type, not chosen per conversation:
-  - Security fix (stops a sensitive value from leaking, or gets an advisory):
-    `openai/gpt-6.3-astra#high`.
+  - Security fix (stops a sensitive value from leaking, or gets an advisory) or
+    release: `openai/gpt-6.3-astra#high`. A release review covers everything since
+    the last published tag.
   - Any other PR: `openai/gpt-6.2-sol#high`.
 - Scope: blocking only — wrong behaviour, unsafe masking, regressions, unmet issue
   acceptance criteria. Nits are listed separately and never block.

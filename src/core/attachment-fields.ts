@@ -75,10 +75,16 @@ const EPOCH_NUMBER = /^1(?:\d{12}|\d{15}|\d{18})$/;
  * Times inside a link or file name: epoch milli- or microseconds, and calendar
  * times such as `20261230-153045` or `2026-12-30 153045` (optional
  * milliseconds). One in ten passes the payment-card checksum by chance; no
- * card number of these lengths starts with 1, 19 or 20.
+ * card number of these lengths starts with 1, 19 or 20. The date is either
+ * eight digits or `dddd-dd-dd`, so it cannot match inside a grouped card
+ * number, and a match never starts inside a percent escape such as `%20`.
  */
-const TIME_TEXT =
-  /(?:(?<!\d)|(?<=%[0-9a-f]{2}))(?:1\d{12}(?:\d{3})?|(?:19|20)\d{2}-?(?:0[1-9]|1[0-2])-?(?:0[1-9]|[12]\d|3[01])(?:[- ]|%20)?(?:[01]\d|2[0-3])-?[0-5]\d-?[0-5]\d(?:-?\d{3})?)(?!\d)/gi;
+const TIME_TEXT = new RegExp(
+  String.raw`(?:(?<![\d%])(?<!%[0-9a-f])|(?<=%[0-9a-f]{2}))` +
+    String.raw`(?:1\d{12}(?:\d{3})?|(?:19\d{2}|20[0-4]\d)(-?)(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12]\d|3[01])(?:[- ]|%20)?` +
+    String.raw`(?:[01]\d|2[0-3])(-?)[0-5]\d\2[0-5]\d(?:-?\d{3})?)(?!\d)`,
+  "gi",
+);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -143,17 +149,13 @@ function isLinkSafe(text: string, checks: AttachmentChecks): boolean {
   return true;
 }
 
-/** `@` of a scale suffix before a build hash, at the end of a file stem. */
-const RETINA_HASH_AT = /@(?=\d(?:\.\d{1,2})?x\.[0-9a-f]{8,32}$)/i;
-
 /**
- * True when every finding in a file name is a time read as a card number or a
- * scale suffix read as an email address. The stem is checked as well: a rule
- * may match only without the extension. Everything but the `@` stays in the
- * stem, so its other findings still count.
+ * True when every finding in a file name is a time read as a card number. The
+ * stem is checked as well: a rule may match only without the extension. Every
+ * other rule sees the original text, so its context is intact.
  */
 function isEverydayName(name: string, stem: string, checks: AttachmentChecks): boolean {
-  return [name, stem.replace(RETINA_HASH_AT, "-")].every((text) => {
+  return [name, stem].every((text) => {
     if (text === "" || checks.isTextSafe(text)) return true;
     const withoutTimes = text.replace(TIME_TEXT, "time");
     return withoutTimes !== text && checks.isTextSafe(withoutTimes) && checks.isTransportSafeIgnoringCards(text);

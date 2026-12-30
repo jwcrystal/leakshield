@@ -250,11 +250,24 @@ describe("everyday names that resemble a card number or an email address", () =>
     [`${EPOCH_MS}-staff-12345@2x.png`, "staff-[0-9]{5}(?=@2x$)", "staff-12345"],
     [`Screenshot ${EPOCH_MS} logo@2x.ab123456.png`, "ab[0-9]{6}$", "ab123456"],
     [`shot-${EPOCH_MS}.png`, "[0-9]{13}$", EPOCH_MS],
+    ["staff-12345@2x.ab123456.png", "staff-[0-9]{5}(?=@2x[.][a-f0-9]{8}$)", "staff-12345"],
+    [`Screenshot ${EPOCH_MS} staff-12345@2x.ab123456.png`, "staff-[0-9]{5}(?=@2x[.][a-f0-9]{8}$)", "staff-12345"],
   ])("still applies a rule that matches only the stem of %s", async (filename, pattern, secret) => {
     const cfg = { ...config, custom_rules: [{ id: "code", pattern, severity: "HIGH", description: "code" }] as GuardConfig["custom_rules"] };
     const { sent } = await send("responses", { type: "input_file", filename, file_data: PNG }, cfg);
     expect(sent!.filename).toMatch(TOKEN);
     expect(sent!.filename).not.toContain(secret);
+  });
+
+  it("never reads part of a grouped card number as a time", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    // `%20` plus these groups would read as the year 2060.
+    const card = cardShaped((tail) => `6011-1003-2545-52${tail}`, 2);
+    for (const text of [`a%20${card}`, `a ${card}`, `${SPLIT_TIME}_a ${card}`, `${card}%20${EPOCH_MS}`]) {
+      const { sent } = await send("responses", { type: "input_file", filename: `${text}.png`, file_data: PNG });
+      expect(JSON.stringify(sent) ?? "").not.toContain(card);
+      expect((await send("chat", { type: "image_url", image_url: { url: `https://assets.example.test/${text}.png` } })).sent).toBeUndefined();
+    }
   });
 
   it("still catches real values next to them", async () => {

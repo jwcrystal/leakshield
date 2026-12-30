@@ -207,13 +207,13 @@ const PROBE_FINDINGS: Readonly<Record<Exclude<HookProbeOutcome, "active">, { sta
   },
   "not-every-tool": {
     state: "fail",
-    text: "the hook refused a Bash call but not a call to a test MCP tool, so it does not run for every tool.",
+    text: "the hook refused a Bash call but not a call to another tool, so it does not run for every tool.",
     fix: `Run /hooks inside Claude Code to see which entry answers, and compare it with ${HOOK_GUIDE}.`,
   },
-  "bash-only": {
+  incomplete: {
     state: "warn",
-    text: "a Bash call was refused, but Claude Code did not make the test call to an MCP tool.",
-    fix: "Check that no policy or setting blocks MCP servers, then try again.",
+    text: "a Bash call was refused, but not every other test call reached the hook.",
+    fix: "Check that no policy or setting blocks MCP servers or the file tools, then try again.",
   },
   "no-tool-call": {
     state: "warn",
@@ -254,10 +254,10 @@ async function toolHookCheck(
     };
   }
   if (live === "on" && policy.length === 0 && deps.probeHook !== undefined) {
-    const { outcome } = await deps.probeHook();
-    if (outcome === "active" || (found.state === "absent" && (outcome === "not-every-tool" || outcome === "bash-only"))) {
+    const { outcome, tools = [] } = await deps.probeHook();
+    if (outcome === "active" || (found.state === "absent" && (outcome === "not-every-tool" || outcome === "incomplete"))) {
       if (found.state === "registered") {
-        return { id, state: "ok", detail: `Claude Code ran the hook from ${found.file}, and LeakShield refused a Bash call and an MCP call with an unknown placeholder.` };
+        return { id, state: "ok", detail: `LeakShield refused a test call to each of ${tools.join(", ")}. The entry in ${found.file} is correct, but the test does not show which entry answered.` };
       }
       return {
         id,
@@ -269,8 +269,9 @@ async function toolHookCheck(
     // The hook is optional, so a missing one only warns, below.
     if (found.state === "registered") {
       const { state, text, fix } = PROBE_FINDINGS[outcome];
+      const missed = outcome === "not-every-tool" ? ` Not refused: ${tools.join(", ")}.` : "";
       const lead = state === "fail" ? TOOL_HOOK_NOT_ACTIVE : `The hook in ${found.file} is not verified to run`;
-      return { id, state, detail: `${lead}: ${text}`, fix };
+      return { id, state, detail: `${lead}: ${text}${missed}`, fix };
     }
   }
   if (found.state === "absent") {

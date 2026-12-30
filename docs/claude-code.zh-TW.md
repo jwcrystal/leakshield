@@ -103,11 +103,11 @@ Proxy 每次啟動都把新的隨機金鑰寫進 `~/.leakshield/claude-code-prox
 - Hook 被停用，或設定方式會讓工具繞過它：失敗，結束碼 1。檢查項目有 matcher、`onFailure`、`timeout`、埠號、`if`、`async`、`disableAllHooks`、`allowManagedHooksOnly`、`strictPluginOnlyCustomization` 與 Claude Code 版本。
 - 設定正確：警告尚未確認會執行。設定檔證明不了這件事，因為伺服器或裝置管理下發的政策，以及外掛的 hook，都不在這些檔案裡。
 
-`--live` 才能證明。Doctor 會用你的設定啟動你的 Claude Code（`claude -p`），但把請求導向 doctor 內的替身，並使用合成金鑰。替身要求執行一次 `echo`，內容是沒有任何 session 認得的 placeholder，再要求呼叫一個由 doctor 自己提供、名稱隨機的測試 MCP 工具；兩者都被 LeakShield 拒絕才算通過。過程不呼叫模型，也不儲存 session。請注意：
+`--live` 才能證明。Doctor 會用你的設定啟動你的 Claude Code（`claude -p`），但把請求導向 doctor 內的替身，並使用合成金鑰。替身要求執行一次 `echo`，內容是沒有任何 session 認得的 placeholder，再要求呼叫一個由 doctor 自己提供的測試 MCP 工具，以及 `Write`、`Edit`、`NotebookEdit`、`Monitor`（檔案都在暫存目錄）。全部被 LeakShield 拒絕才算通過；你的環境未提供的工具會略過，也不會列在結果裡。測試期間會關閉 Claude Code 的遙測匯出。過程不呼叫模型，也不儲存 session。請注意：
 
 - 你的其他 hook 也會執行，而且 `claude -p` 不會詢問是否信任該目錄。只在你信任的目錄使用。
 - 受管理的設定優先於替身的位址，可能把測試請求連同你的 `CLAUDE.md` 與受管理的金鑰送往其他伺服器。因此下列情況不會啟動 Claude Code，結果維持「尚未確認」：受管理的檔案設定了 `env`、`policyHelper` 或 `wslInheritsWindowsSettings`，或無法讀取；或存在 doctor 不讀取的政策，也就是伺服器快取 `remote-settings.json`、macOS 設定描述檔或 Windows 登錄檔（包括在 WSL 下）。
-- 只測試 `Bash` 與一個 MCP 工具。其他工具是否涵蓋由 matcher 推得；改寫同一個呼叫的其他 hook 仍可能抵銷還原。
+- 只對結果中列出的工具負責。其他工具只能依設定檔判斷，也無法得知回應的是該設定還是另一個設定。`Read` 也屬於這類：路徑含未知 placeholder 時對不到檔案，所以會放行。改寫同一個呼叫的其他 hook 仍可能抵銷還原。
 
 `claude-code-mcp` 列出 `.mcp.json` 與 `.claude.json` 裡的 MCP server，並說明含 placeholder 的呼叫是否會被拒絕。外掛或帳號提供的 server 不會列出。
 

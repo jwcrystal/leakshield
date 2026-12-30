@@ -72,9 +72,9 @@ export function claudeCodeCapabilities(checks: readonly DoctorCheck[]): HostCapa
       ...CLAUDE_CODE_CAPABILITIES.surfaces,
       toolArgs: {
         state: "protected",
-        mechanism: "PreToolUse hook (leakshield --claude-code-hook), checked live in this run with a Bash call and an MCP call",
+        mechanism: "PreToolUse hook (leakshield --claude-code-hook), checked live in this run with one call to each tool named in the hook check",
         evidence: "docs/evidence/2026-12-30-claude-code-tool-hook-e2e.md",
-        note: "Only the listed local fields are restored. Prompt fields of Agent, Skill and WebFetch keep the placeholder; every other field or tool that holds one is refused, MCP tools included. Another PreToolUse hook that rewrites the same call can undo the restoration.",
+        note: "Covers the tools named in the hook check; for others the doctor only knows the entry in the settings files. Only the listed local fields are restored. Prompt fields of Agent, Skill and WebFetch keep the placeholder; every other field or tool that holds one is refused, MCP tools included. Another PreToolUse hook that rewrites the same call can undo the restoration.",
       },
     },
   };

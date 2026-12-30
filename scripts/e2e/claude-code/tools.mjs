@@ -107,7 +107,9 @@ function check(name, ok, detail = "") {
   console.log(`${ok ? "PASS" : "FAIL"} [${current}] ${name}${ok || !detail ? "" : `\n     ${String(detail).slice(0, 700)}`}`);
 }
 
+let extraEnv = {};
 const environment = () => ({
+  ...extraEnv,
   PATH: process.env.PATH, HOME: home, TERM: "xterm-256color",
   CLAUDE_CONFIG_DIR: path.join(home, "config"),
   ANTHROPIC_BASE_URL: `http://127.0.0.1:${PROXY_PORT}`,
@@ -298,7 +300,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   async doctor() {
     const on = hookEntry();
     const cases = [
-      ["active", on, 0, "[OK]   claude-code-tool-hook", "Verdict: PARTIAL — coverage is partial"],
+      ["active", on, 0, "[OK]   claude-code-tool-hook: LeakShield refused a test call to each of Bash, an MCP tool, Write, Edit, NotebookEdit, Monitor", "Verdict: PARTIAL — coverage is partial"],
       ["absent", {}, 0, "[WARN] claude-code-tool-hook: Tool restoration and refusal are not active", "Verdict: PARTIAL — tool restoration and refusal are not active"],
       ["disabled", { ...on, disableAllHooks: true }, 1, "disableAllHooks", "Verdict: BROKEN"],
       ["wrong-port", hookEntry(DEAD_PORT), 1, `it asks port ${DEAD_PORT}`, "Verdict: BROKEN"],
@@ -312,6 +314,31 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       check("no session is saved", transcript().length === 0);
     }
     const live = [cli, "--doctor", "claude-code", "--live"];
+    // Telemetry goes to its own collector and can hold the whole request.
+    const collected = [];
+    const collector = createServer((req, res) => {
+      collected.push(req.url);
+      req.resume().on("end", () => res.writeHead(200, { "content-type": "application/json" }).end("{}"));
+    });
+    await new Promise((resolve) => collector.listen(0, "127.0.0.1", resolve));
+    const telemetry = {
+      CLAUDE_CODE_ENABLE_TELEMETRY: "1", CLAUDE_CODE_ENHANCED_TELEMETRY_BETA: "1",
+      OTEL_LOGS_EXPORTER: "otlp", OTEL_METRICS_EXPORTER: "otlp", OTEL_TRACES_EXPORTER: "otlp",
+      OTEL_EXPORTER_OTLP_PROTOCOL: "http/json", OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collector.address().port}`, OTEL_LOG_RAW_API_BODIES: "1",
+    };
+    for (const where of ["settings", "shell"]) {
+      begin(`doctor-telemetry-${where}`, where === "settings" ? { ...on, env: telemetry } : on);
+      if (where === "shell") extraEnv = telemetry;
+      await withProxy(() => run("claude", ["-p", "hi"]));
+      check("control: a normal run exports telemetry", collected.length > 0);
+      collected.length = 0;
+      records = [];
+      const quiet = await withProxy(() => run(process.execPath, live));
+      extraEnv = {};
+      check("the live check passes and exports nothing", quiet.code === 0 && quiet.out.includes("[OK]   claude-code-tool-hook") && collected.length === 0, `${collected} ${quiet.out}`);
+    }
+    collector.close();
+
     // Local settings of a subdirectory come from the repository root.
     begin("doctor-repository-root", on);
     const top = work;
@@ -354,13 +381,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     // The visible entry covers every tool, but the one in force covers Bash.
     const other = path.join(home, "other-config");
     mkdirSync(other);
-    const narrow = hookEntry();
-    narrow.hooks.PreToolUse[0].matcher = "Bash";
-    writeFileSync(path.join(other, "settings.json"), JSON.stringify(narrow));
     writeFileSync(path.join(bin, "claude"), `#!/bin/sh\nCLAUDE_CONFIG_DIR="${other}" exec "${real}" "$@"\n`, { mode: 0o755 });
-    const partial = await withProxy(() => run(process.execPath, live));
+    for (const matcher of ["Bash", "^(Bash|mcp__.*)$", "^(?!Write$).*$"]) {
+      const narrow = hookEntry();
+      narrow.hooks.PreToolUse[0].matcher = matcher;
+      writeFileSync(path.join(other, "settings.json"), JSON.stringify(narrow));
+      const partial = await withProxy(() => run(process.execPath, live));
+      check(`a hook in force for ${matcher} only fails`, partial.code === 1 && partial.out.includes("does not run for every tool"), partial.out);
+    }
     process.env.PATH = before;
-    check("a hook that covers only Bash fails", partial.code === 1 && partial.out.includes("does not run for every tool"), partial.out);
   },
 };
 

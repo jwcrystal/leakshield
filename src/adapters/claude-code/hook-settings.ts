@@ -66,6 +66,14 @@ function handlerProblems(handler: Record<string, unknown>, matcher: unknown, pro
   return problems;
 }
 
+/**
+ * A managed switch as Claude Code reads it: null removes it, a quoted Boolean
+ * counts, and any other value it cannot read is the restrictive one.
+ */
+function managedSwitch(value: unknown): boolean {
+  return value !== null && value !== false && value !== "false";
+}
+
 /** Why Claude Code would leave this file's hooks out, or null. */
 function disabledBy(files: readonly SettingsFile[], hook: SettingsFile): string | null {
   const switched = [...files].reverse().find(({ value }) => typeof value.disableAllHooks === "boolean");
@@ -85,9 +93,8 @@ function disabledBy(files: readonly SettingsFile[], hook: SettingsFile): string 
     strict = Array.isArray(next) && Array.isArray(strict) ? [...(strict as unknown[]), ...(next as unknown[])] : next;
     strictFile = file;
   }
-  // Claude Code reads a value it does not understand as the restrictive one.
-  if (only !== null && only.value !== false) return `allowManagedHooksOnly is set in ${only.file}`;
-  if (strict !== false && !(Array.isArray(strict) && !strict.includes("hooks"))) {
+  if (only !== null && managedSwitch(only.value)) return `allowManagedHooksOnly is set in ${only.file}`;
+  if (managedSwitch(strict) && !(Array.isArray(strict) && !strict.includes("hooks"))) {
     return `strictPluginOnlyCustomization covers hooks in ${strictFile}`;
   }
   return null;

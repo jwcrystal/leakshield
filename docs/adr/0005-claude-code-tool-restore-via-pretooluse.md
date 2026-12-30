@@ -73,7 +73,7 @@ MCP 工具（`mcp__<server>__<tool>`）與本 ADR 沒有列為可還原的工具
 - proxy 沒有在跑、金鑰檔讀不到、回應解不開或格式不對：輸入帶 placeholder 就 `deny`。
 - `leakshield --doctor` 檢查 hook 是否已註冊、是否帶 `onFailure: "block"`，以及 `disableAllHooks`、`allowManagedHooksOnly` 是否會讓它失效。任一項不符，就回報「工具還原與拒絕未啟用」，不能只列為一般的部分保護。
 - **本 ADR 的拒絕規則只在 hook 實際執行時成立。** hook 沒註冊或被停用時，工具會帶著 placeholder 照樣執行；原值不會因此還原，但也不會有拒絕訊息。設定檢查不能證明 hook 真的會執行，所以實作須包含實際觸發一次的自我檢查，通過前不得宣稱這項保護已啟用。
-- 自我檢查須明確加上 `--live` 才執行：它會以使用者的設定啟動 Claude Code，其他 hook 也會跟著執行，而且 `claude -p` 不詢問目錄信任。它須同時看到 `Bash` 與一個隨機名稱的 MCP 工具被拒絕才算通過。受管理的設定可能改變請求去向，或有讀不到的政策時，不啟動 Claude Code，回報「尚未確認」。一般的 `--doctor` 只讀設定；設定正確時回報「尚未確認會執行」，結束碼不變。完全沒有註冊 hook 時也只警告，因為 hook 是選用的。
+- 自我檢查須明確加上 `--live` 才執行：它會以使用者的設定啟動 Claude Code，其他 hook 也會跟著執行，而且 `claude -p` 不詢問目錄信任。`Bash`、一個 MCP 工具與 `Read` 以外每個會還原的工具都被拒絕才算通過，而且只對這些工具負責；測試期間關閉遙測匯出。受管理的設定可能改變請求去向，或有讀不到的政策時，不啟動 Claude Code，回報「尚未確認」。一般的 `--doctor` 只讀設定；設定正確時回報「尚未確認會執行」，結束碼不變。完全沒有註冊 hook 時也只警告，因為 hook 是選用的。
 
 ## Considered Options
 

@@ -4,8 +4,11 @@
  * It starts the user's Claude Code with the user's settings against a stand-in
  * for the Anthropic API on a loopback port. The stand-in asks for one harmless
  * `echo` of a placeholder that no session holds, then for a call to an MCP tool
- * whose random name no matcher can list. When the hook fires for both, Claude
- * Code reports two LeakShield refusals back; nothing else produces those texts.
+ * and to every other tool the hook restores, except Read: an unknown
+ * placeholder in its path matches no file and is let through. When the hook fires, Claude Code
+ * reports a LeakShield refusal for each; nothing else produces those texts. The
+ * files it names are in a temporary directory, so a call that is not refused
+ * changes nothing of the user's.
  * No request goes to a model, unless managed settings redirect Claude Code: the
  * caller must not start this check when they might.
  *
@@ -14,8 +17,11 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, randomInt } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { PSEUDONYM_TOKEN_PREFIX_V2 } from "../../core/placeholder-grammar.js";
 import { TOOL_UNKNOWN_MAPPING_ERROR } from "../../core/session-guard.js";
 import { DEFAULT_PROXY_HOST } from "./endpoint.js";
@@ -24,12 +30,12 @@ import { isRecord } from "./hook-settings.js";
 import { TOOL_NOT_ELIGIBLE } from "./tool-policy.js";
 
 export type HookProbeOutcome =
-  /** The hook fired for Bash and for an MCP tool, and refused both. */
+  /** LeakShield refused the test call to every tool that was offered. */
   | "active"
-  /** Bash was refused, but the MCP call was not refused by LeakShield. */
+  /** Bash was refused, but a call to another tool was not. */
   | "not-every-tool"
-  /** Bash was refused; the MCP tool was not offered or its call not reported. */
-  | "bash-only"
+  /** Bash was refused, but not every other test call got to the hook. */
+  | "incomplete"
   /** The hook fired, but the proxy gave it no usable answer. */
   | "no-answer"
   /** The hook command failed or could not start. */
@@ -42,6 +48,8 @@ export type HookProbeOutcome =
 
 export interface HookProbeResult {
   outcome: HookProbeOutcome;
+  /** `active`: the tools refused. `not-every-tool`: the one that was not. */
+  tools?: string[];
 }
 
 export interface HookProbeOptions {
@@ -52,7 +60,8 @@ export interface HookProbeOptions {
   timeoutMs?: number;
 }
 
-const DEFAULT_TIMEOUT_MS = 60_000;
+const DEFAULT_TIMEOUT_MS = 120_000;
+const MCP_LABEL = "an MCP tool";
 const MAX_REQUEST_BYTES = 32 * 1024 * 1024;
 
 function unknownPlaceholder(): string {
@@ -64,6 +73,14 @@ interface ToolCall {
   id: string;
   name: string;
   input: Record<string, unknown>;
+}
+
+interface Step {
+  /** Name for the report; null for a read that only prepares the next call. */
+  label: string | null;
+  call: ToolCall;
+  report: ToolReport | null;
+  offered: boolean;
 }
 
 interface ToolReport {
@@ -145,13 +162,27 @@ function stop(child: ChildProcess): void {
   }
 }
 
-function outcome(bash: ToolReport | null, mcp: ToolReport | null, mcpCalled: boolean, timedOut: boolean): HookProbeOutcome {
-  if (bash === null) return timedOut ? "timeout" : "no-tool-call";
-  const result = classify(bash);
-  if (result !== "active") return result;
-  if (mcpCalled) return "not-every-tool";
-  if (mcp === null) return "bash-only";
-  return mcp.isError && mcp.text.includes(TOOL_NOT_ELIGIBLE) ? "active" : "not-every-tool";
+/**
+ * `missed` only when the call ran or got as far as the permission check, which
+ * comes after the hook. Claude Code can also reject a call before any hook.
+ */
+function verdict({ label, report }: Step): "refused" | "missed" | "unclear" {
+  if (report === null || label === null) return "unclear";
+  if (report.isError && report.text.includes(label === MCP_LABEL ? TOOL_NOT_ELIGIBLE : TOOL_UNKNOWN_MAPPING_ERROR)) return "refused";
+  return !report.isError || /\bpermissions?\b/i.test(report.text) ? "missed" : "unclear";
+}
+
+function summarize(steps: readonly Step[], mcpCalled: boolean, timedOut: boolean): HookProbeResult {
+  const [bash] = steps;
+  if (bash.report === null) return { outcome: timedOut ? "timeout" : "no-tool-call" };
+  const result = classify(bash.report);
+  if (result !== "active") return { outcome: result };
+  const named = (wanted: string) => steps.flatMap((step) => (step.label !== null && verdict(step) === wanted ? [step.label] : []));
+  const missed = mcpCalled ? [MCP_LABEL] : named("missed");
+  if (missed.length > 0) return { outcome: "not-every-tool", tools: missed };
+  // A tool that is not offered cannot be called; only the MCP call is a must.
+  const open = steps.some((step) => step.label !== null && verdict(step) !== "refused" && (step.offered || step.label === MCP_LABEL));
+  return open ? { outcome: "incomplete" } : { outcome: "active", tools: named("refused") };
 }
 
 export async function runHookProbe(options: HookProbeOptions): Promise<HookProbeResult> {
@@ -160,14 +191,27 @@ export async function runHookProbe(options: HookProbeOptions): Promise<HookProbe
   const mcpServer = `leakshield_${random}`;
   const mcpTool = `check_${random}`;
   const mcpPath = `/mcp/${random}`;
-  const bash: ToolCall = {
-    id: `toolu_${randomBytes(12).toString("hex")}`,
-    name: "Bash",
-    input: { command: `echo '${placeholder}'`, description: "LeakShield hook check" },
-  };
-  const mcp: ToolCall = { id: `toolu_${randomBytes(12).toString("hex")}`, name: `mcp__${mcpServer}__${mcpTool}`, input: { text: placeholder } };
-  let bashReport: ToolReport | null = null;
-  let mcpReport: ToolReport | null = null;
+  const files = mkdtempSync(path.join(tmpdir(), "leakshield-doctor-"));
+  const text = path.join(files, "check.txt");
+  const notebook = path.join(files, "check.ipynb");
+  writeFileSync(text, "old\n");
+  writeFileSync(notebook, JSON.stringify({
+    cells: [{ cell_type: "code", id: "c1", metadata: {}, source: "x", outputs: [], execution_count: null }], metadata: {}, nbformat: 4, nbformat_minor: 5,
+  }));
+  const step = (name: string, input: Record<string, unknown>, label: string | null = name): Step =>
+    ({ label, call: { id: `toolu_${randomBytes(12).toString("hex")}`, name, input }, report: null, offered: true });
+  const command = `echo '${placeholder}'`;
+  const steps: Step[] = [
+    step("Bash", { command, description: "LeakShield hook check" }),
+    step(`mcp__${mcpServer}__${mcpTool}`, { text: placeholder }, MCP_LABEL),
+    step("Write", { file_path: path.join(files, "new.txt"), content: placeholder }),
+    // Claude Code edits only what it has read.
+    step("Read", { file_path: text }, null),
+    step("Edit", { file_path: text, old_string: "old", new_string: placeholder }),
+    step("Read", { file_path: notebook }, null),
+    step("NotebookEdit", { notebook_path: notebook, cell_id: "c1", new_source: placeholder }),
+    step("Monitor", { command, description: "LeakShield hook check", timeout_ms: 1000, persistent: false }),
+  ];
   let mcpCalled = false;
 
   const server = createServer((request, response) => {
@@ -198,12 +242,15 @@ export async function runHookProbe(options: HookProbeOptions): Promise<HookProbe
         return;
       }
       const { messages, tools } = body;
-      bashReport ??= toolReport(messages, bash.id);
-      mcpReport ??= toolReport(messages, mcp.id);
+      for (const step of steps) step.report ??= toolReport(messages, step.call.id);
       const offered = (name: string) => Array.isArray(tools) && tools.some((tool: unknown) => isRecord(tool) && tool.name === name);
       let call: ToolCall | null = null;
-      if (bashReport === null) call = offered(bash.name) ? bash : null;
-      else if (mcpReport === null && classify(bashReport) === "active" && offered(mcp.name)) call = mcp;
+      // Requests without Bash are not the conversation (titles, for example).
+      if (offered("Bash")) {
+        for (const step of steps) step.offered = step.report !== null || offered(step.call.name);
+        const next = steps.find((step) => step.offered && step.report === null);
+        if (next !== undefined && !steps.some((step) => verdict(step) === "missed")) call = next.call;
+      }
       reply(response, body.stream === true, call);
     });
   });
@@ -220,6 +267,16 @@ export async function runHookProbe(options: HookProbeOptions): Promise<HookProbe
     ANTHROPIC_AUTH_TOKEN: "",
     ANTHROPIC_CUSTOM_HEADERS: "",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    // The user's own telemetry could export the request, credentials included.
+    CLAUDE_CODE_ENABLE_TELEMETRY: "0",
+    CLAUDE_CODE_ENHANCED_TELEMETRY_BETA: "0",
+    ENABLE_ENHANCED_TELEMETRY_BETA: "0",
+    ENABLE_BETA_TRACING_DETAILED: "0",
+    BETA_TRACING_ENDPOINT: "",
+    OTEL_METRICS_EXPORTER: "none",
+    OTEL_LOGS_EXPORTER: "none",
+    OTEL_TRACES_EXPORTER: "none",
+    OTEL_LOG_RAW_API_BODIES: "0",
     // Lists MCP tools in the request instead of behind a search tool.
     ENABLE_TOOL_SEARCH: "false",
     NO_PROXY: DEFAULT_PROXY_HOST,
@@ -227,7 +284,8 @@ export async function runHookProbe(options: HookProbeOptions): Promise<HookProbe
   };
   const [program, ...leading] = options.command ?? ["claude"];
   const args = [
-    ...leading, "-p", "LeakShield hook check", "--tools", "Bash", "--max-turns", "4",
+    ...leading, "-p", "LeakShield hook check", "--tools", "Bash,Read,Write,Edit,NotebookEdit,Monitor",
+    "--max-turns", String(steps.length + 1), "--add-dir", files,
     "--no-session-persistence", "--strict-mcp-config",
     "--mcp-config", JSON.stringify({ mcpServers: { [mcpServer]: { type: "http", url: `${origin}${mcpPath}` } } }), "--settings", JSON.stringify({ env }),
   ];
@@ -251,8 +309,9 @@ export async function runHookProbe(options: HookProbeOptions): Promise<HookProbe
       child.once("error", finish);
       child.once("exit", finish);
     });
-    return { outcome: outcome(bashReport, mcpReport, mcpCalled, timedOut) };
+    return summarize(steps, mcpCalled, timedOut);
   } finally {
+    rmSync(files, { recursive: true, force: true });
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   }

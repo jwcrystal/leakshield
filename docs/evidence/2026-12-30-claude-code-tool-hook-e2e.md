@@ -4,7 +4,7 @@
 
 ## 方法
 
-腳本：[`scripts/e2e/claude-code/tools.mjs`](../../scripts/e2e/claude-code/tools.mjs)，先 `npm run build` 再執行，結果 **120 項全部通過**。CI 不執行它。
+腳本：[`scripts/e2e/claude-code/tools.mjs`](../../scripts/e2e/claude-code/tools.mjs)，先 `npm run build` 再執行，結果 **126 項全部通過**。CI 不執行它。
 
 真實的 `claude -p` 經過 `dist/cli.js --claude-code-proxy`，工具經過 `dist/cli.js --claude-code-hook`。上游是本機替身，依腳本要求每個工具，參數放它收到的 placeholder。金鑰與密鑰都是合成值，設定目錄獨立，網路只有 loopback。**沒有使用真實模型。** 每個情境都檢查：Claude Code 確實提供該工具、模型收到每個工具結果、送往上游的內容都不含原值。
 
@@ -32,13 +32,13 @@
 | hook 程式不存在 | 由 `onFailure: "block"` 擋下 | 失敗，結束碼 1（**只有實際執行才能發現**） |
 | `disableAllHooks` | 本次未測 | 失敗，結束碼 1（由設定判定） |
 | 設定正確，但環境變數 `CLAUDE_CODE_SIMPLE=1` 關閉 hook | 本次未測 | 失敗，結束碼 1（**只有實際執行才能發現**） |
-| 設定正確，但實際生效的 hook 只涵蓋 `Bash` | 本次未測 | 失敗，結束碼 1（**只有實際執行才能發現**） |
+| 設定正確，但實際生效的 hook 只涵蓋部分工具（`Bash`；`Bash` 與 MCP；`Write` 以外） | 本次未測 | 失敗，結束碼 1（**只有實際執行才能發現**） |
 | 從子目錄執行，儲存庫根目錄的 `settings.local.json` 停用 hook | 本次未測 | 失敗，結束碼 1（由設定判定） |
 | `/etc/claude-code` 的受管理設定指定 `env` | 本次未測 | 警告「尚未確認」，結束碼 0，未啟動 Claude Code |
 
 最後一項有對照組：同一份受管理設定下直接執行 `claude -p --settings …`，請求確實送往受管理的位址，而不是 `--settings` 指定的位址。
 
-「通過」表示一次 `Bash` 與一次隨機名稱的 MCP 呼叫都被拒絕。另以手動實測確認：子目錄與根目錄都有 `settings.local.json` 時兩者都會讀取，衝突時以根目錄為準。
+「通過」表示 `Bash`、一個 MCP 工具、`Write`、`Edit`、`NotebookEdit` 與 `Monitor` 的測試呼叫都被拒絕。`Read` 不在其中：路徑含未知 placeholder 時依規則放行。使用者設定或 shell 啟用 OTLP 遙測（含 `OTEL_LOG_RAW_API_BODIES=1`）時，一般執行會送到收集端，`--live` 則沒有送出任何資料。另以手動實測確認：子目錄與根目錄都有 `settings.local.json` 時兩者都會讀取，衝突時以根目錄為準。
 
 `--live` 執行後，上游沒有收到任何請求，輸出不含 API key，也沒有留下 session 紀錄。
 

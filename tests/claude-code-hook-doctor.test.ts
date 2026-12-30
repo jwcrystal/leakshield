@@ -51,7 +51,7 @@ async function doctor(setup: Setup = {}) {
     managedSettingsFiles: () => [MANAGED, DROP_IN],
     hiddenPolicySources: () => setup.hiddenPolicy ?? [],
     localSettingsDir: () => setup.localDir ?? CWD,
-    probeHook: async () => { probes += 1; return { outcome: setup.probe ?? "active" }; },
+    probeHook: async () => { probes += 1; return { outcome: setup.probe ?? "active", tools: ["Bash", "Write"] }; },
     env: { ANTHROPIC_BASE_URL: setup.baseUrl ?? "http://127.0.0.1:8787", ...setup.env },
     cwd: CWD,
     home: HOME,
@@ -114,6 +114,8 @@ describe("tool hook settings", () => {
     ["allowManagedHooksOnly turned on by a later file", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: false }, [DROP_IN]: { allowManagedHooksOnly: true } } }, "allowManagedHooksOnly"],
     ["disableAllHooks in the repository root's local settings", { localDir: "/work", files: { [user]: hooks(), "/work/.claude/settings.local.json": { disableAllHooks: true } } }, "disableAllHooks"],
     ["strictPluginOnlyCustomization", { files: { [user]: hooks(), [DROP_IN]: { strictPluginOnlyCustomization: ["hooks"] } } }, "strictPluginOnlyCustomization"],
+    ["a quoted allowManagedHooksOnly", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: "true" } } }, "allowManagedHooksOnly"],
+    ["an allowManagedHooksOnly that cannot be read as a Boolean", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: 0 } } }, "allowManagedHooksOnly"],
     ["strictPluginOnlyCustomization lists that add up", { files: { [user]: hooks(), [MANAGED]: { strictPluginOnlyCustomization: ["hooks"] }, [DROP_IN]: { strictPluginOnlyCustomization: ["skills"] } } }, "strictPluginOnlyCustomization"],
     ["a Claude Code without onFailure", { version: "2.1.294 (Claude Code)" }, "2.1.295"],
     ["an unreadable version", { version: "dev" }, "2.1.295"],
@@ -131,6 +133,8 @@ describe("tool hook settings", () => {
     ["a managed hook when only the user disables hooks", { files: { [MANAGED]: hooks(), [user]: { disableAllHooks: true } } }],
     ["a managed hook under allowManagedHooksOnly", { files: { [DROP_IN]: hooks(), [MANAGED]: { allowManagedHooksOnly: true } } }],
     ["allowManagedHooksOnly turned off by a later file", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: true }, [DROP_IN]: { allowManagedHooksOnly: false } } }],
+    ["a quoted false allowManagedHooksOnly", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: "false", strictPluginOnlyCustomization: "false" } } }],
+    ["an allowManagedHooksOnly removed by a later file", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: true }, [DROP_IN]: { allowManagedHooksOnly: null } } }],
     ["allowManagedHooksOnly where it has no effect", { files: { [user]: { ...hooks(), allowManagedHooksOnly: true } } }],
     ["one correct registration beside a broken one", { files: { [user]: hooks({ ...HOOK, onFailure: undefined }), [project]: hooks() } }],
     ["the first version with onFailure", { version: "2.1.295 (Claude Code)" }],
@@ -148,6 +152,9 @@ describe("live hook check in the doctor", () => {
   it("reports the hook as working only after the live check", async () => {
     const { hook, checks, probes } = await doctor({ live: true });
     expect(hook?.state).toBe("ok");
+    // It names what was tested, and does not credit the entry it found.
+    expect(hook?.detail).toContain("Bash, Write");
+    expect(hook?.detail).toContain("does not show which entry answered");
     expect(probes()).toBe(1);
     const verdict = claudeCodeVerdict(checks, claudeCodeCapabilities(checks));
     expect(verdict.exit).toBe(0);
@@ -156,7 +163,7 @@ describe("live hook check in the doctor", () => {
   });
 
   it.each<[HookProbeResult["outcome"], "fail" | "warn"]>([
-    ["no-answer", "fail"], ["hook-failed", "fail"], ["not-refused", "fail"], ["not-every-tool", "fail"], ["bash-only", "warn"], ["no-tool-call", "warn"], ["timeout", "warn"],
+    ["no-answer", "fail"], ["hook-failed", "fail"], ["not-refused", "fail"], ["not-every-tool", "fail"], ["incomplete", "warn"], ["no-tool-call", "warn"], ["timeout", "warn"],
   ])("never reports %s as working", async (probe, state) => {
     const { hook, checks } = await doctor({ live: true, probe });
     expect(hook?.state).toBe(state);
@@ -322,7 +329,7 @@ const [server, mcp] = Object.entries(JSON.parse(at("--mcp-config")).mcpServers)[
 const rpc = async (method, params) => (await (await fetch(mcp.url, { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) })).json()).result;
 await rpc("initialize", { protocolVersion: "2025-06-18" });
 const listed = (await rpc("tools/list", {})).tools.map((t) => ({ name: "mcp__" + server + "__" + t.name }));
-const tools = [{ name: "Bash" }, ...(fake.mcp === false ? [] : listed)];
+const tools = [...["Bash", "Read", "Write", "Edit", "NotebookEdit", "Monitor"].filter((n) => n !== fake.without).map((name) => ({ name })), ...(fake.mcp === false ? [] : listed)];
 const ask = async (body) => {
   const text = await (await fetch(base + "/v1/messages?beta=true", { method: "POST", body: JSON.stringify(body) })).text();
   if (!body.stream) return JSON.parse(text).content[0];
@@ -336,12 +343,14 @@ if (title.type !== "text") throw new Error("a request without tools got a tool c
 for (;;) {
 const call = await ask({ messages, tools, stream: fake.stream });
 if (call.type === "text") break;
-const hook = fake.hook && (call.name === "Bash" || !fake.bashOnly) && spawnSync(fake.hook[0], fake.hook.slice(1), {
+const hook = fake.hook && new RegExp(fake.matcher ?? "").test(call.name) && spawnSync(fake.hook[0], fake.hook.slice(1), {
   input: JSON.stringify({ hook_event_name: "PreToolUse", session_id: "s-1", tool_name: call.name, tool_input: call.input }), encoding: "utf8",
 });
 let content = fake.result ?? "echoed " + JSON.stringify(call.input);
-if (hook) content = hook.status === 2 ? hook.stderr : JSON.parse(hook.stdout).hookSpecificOutput.permissionDecisionReason;
-messages.push({ role: "assistant", content: [call] }, { role: "user", content: [{ type: "tool_result", tool_use_id: call.id, is_error: fake.hook !== undefined || fake.result !== undefined, content: fake.blocks ? [{ type: "text", text: content }] : content }] });
+if (hook) content = hook.status === 2 ? hook.stderr : JSON.parse(hook.stdout || "{}").hookSpecificOutput?.permissionDecisionReason ?? "ran";
+if (call.name === fake.invalid) content = "File has not been read yet.";
+if (call.name === fake.asks) content = "Claude requested permissions to write to x, but you haven't granted it yet.";
+messages.push({ role: "assistant", content: [call] }, { role: "user", content: [{ type: "tool_result", tool_use_id: call.id, is_error: Boolean(hook) || fake.result !== undefined || call.name === fake.invalid || call.name === fake.asks, content: fake.blocks ? [{ type: "text", text: content }] : content }] });
 }
 `;
 
@@ -375,13 +384,23 @@ describe("live hook check", () => {
     });
     cleanups.push(() => proxy.close());
     const port = String((proxy.server.address() as AddressInfo).port);
-    expect((await run({ hook: hook("--port", port), home, stream, blocks })).result).toEqual({ outcome: "active" });
+    expect((await run({ hook: hook("--port", port), home, stream, blocks })).result)
+      .toEqual({ outcome: "active", tools: ["Bash", "an MCP tool", "Write", "Edit", "NotebookEdit", "Monitor"] });
     // A hook that answers for Bash alone, or an MCP tool that was not offered,
     // does not show that every tool is covered.
-    expect((await run({ hook: hook("--port", port), home, stream, bashOnly: true })).result).toEqual({ outcome: "not-every-tool" });
-    expect((await run({ hook: hook("--port", port), home, stream, mcp: false })).result).toEqual({ outcome: "bash-only" });
+    // Neither does a matcher for some tools and every MCP server.
+    const outcomeOf = async (fake: object) => (await run({ hook: hook("--port", port), home, stream, ...fake })).result;
+    expect(await outcomeOf({ matcher: "^Bash$" })).toEqual({ outcome: "not-every-tool", tools: ["an MCP tool"] });
+    expect(await outcomeOf({ matcher: "^(Bash|mcp__.*)$" })).toEqual({ outcome: "not-every-tool", tools: ["Write"] });
+    expect(await outcomeOf({ matcher: "^(?!Edit$)" })).toEqual({ outcome: "not-every-tool", tools: ["Edit"] });
+    expect(await outcomeOf({ asks: "Write" })).toEqual({ outcome: "not-every-tool", tools: ["Write"] });
+    expect((await outcomeOf({ mcp: false })).outcome).toBe("incomplete");
+    // Claude Code rejected the call itself, before any hook.
+    expect((await outcomeOf({ invalid: "Edit" })).outcome).toBe("incomplete");
+    // A tool that is not offered cannot be called, and is not named as tested.
+    expect((await outcomeOf({ without: "Monitor" })).tools).not.toContain("Monitor");
     expect(upstream).toBe(0);
-  }, 20_000);
+  }, 60_000);
 
   it("tells an unreachable proxy, a failing hook and a missing hook apart", async () => {
     expect((await run({ hook: hook("--port", "1") })).result).toEqual({ outcome: "no-answer" });
@@ -412,5 +431,9 @@ describe("live hook check", () => {
     expect(JSON.stringify([argv, settings, env.ANTHROPIC_API_KEY])).not.toContain("synthetic-user-key");
     expect(argv).toEqual(expect.arrayContaining(["-p", "--no-session-persistence", "--strict-mcp-config"]));
     expect(settings.disableAllHooks).toBeUndefined();
+    // Telemetry can export the whole request to a collector of its own.
+    for (const source of [settings.env, env]) {
+      expect(source).toMatchObject({ CLAUDE_CODE_ENABLE_TELEMETRY: "0", OTEL_LOGS_EXPORTER: "none", OTEL_TRACES_EXPORTER: "none", OTEL_METRICS_EXPORTER: "none", OTEL_LOG_RAW_API_BODIES: "0", BETA_TRACING_ENDPOINT: "" });
+    }
   });
 });

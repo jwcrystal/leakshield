@@ -11,9 +11,14 @@ import {
   runDoctor,
 } from "./adapters/opencode/doctor.js";
 import { doctorExitCode, formatDoctorReport, type DoctorCheck } from "./doctor-report.js";
-import { createClaudeCodeDoctorDeps, runClaudeCodeDoctor } from "./adapters/claude-code/doctor.js";
+import {
+  createClaudeCodeDoctorDeps,
+  runClaudeCodeDoctor,
+  TOOL_HOOK_CHECK,
+  TOOL_HOOK_NOT_ACTIVE,
+} from "./adapters/claude-code/doctor.js";
 import { createPiDoctorDeps, runPiDoctor } from "./adapters/pi/doctor.js";
-import { CLAUDE_CODE_CAPABILITIES } from "./adapters/claude-code/capabilities.js";
+import { claudeCodeCapabilities, CLAUDE_CODE_CAPABILITIES } from "./adapters/claude-code/capabilities.js";
 import { PI_CAPABILITIES } from "./adapters/pi/capabilities.js";
 import { OPENCODE_CAPABILITIES } from "./adapters/opencode/capabilities.js";
 import { capabilityCapText, capabilitySection } from "./doctor-capabilities.js";
@@ -86,7 +91,13 @@ export function claudeCodeVerdict(
   checks: readonly DoctorCheck[],
   capabilities?: HostCapabilities,
 ): { exit: number; verdict: string } {
-  return withCoverage(claudeCodeInstallVerdict(checks), capabilities);
+  const result = withCoverage(claudeCodeInstallVerdict(checks), capabilities);
+  const hook = checks.find((check) => check.id === TOOL_HOOK_CHECK);
+  if (hook === undefined || hook.state === "ok" || !result.verdict.startsWith("PARTIAL — ")) return result;
+  const gap = hook.detail.startsWith(TOOL_HOOK_NOT_ACTIVE)
+    ? "tool restoration and refusal are not active"
+    : "the tool hook is not verified to run";
+  return { exit: result.exit, verdict: result.verdict.replace("PARTIAL — ", `PARTIAL — ${gap}; `) };
 }
 
 function claudeCodeInstallVerdict(checks: readonly DoctorCheck[]): { exit: number; verdict: string } {
@@ -132,6 +143,11 @@ export async function runDoctorCommand(args: readonly string[]): Promise<number>
     console.error(`leakshield: ${target.error}`);
     return 2;
   }
+  const live = args.includes("--live");
+  if (live && target !== "claude-code") {
+    console.error("leakshield: --live only works with --doctor claude-code");
+    return 2;
+  }
   if (target === "all") {
     const report = await runDoctor(createDoctorDeps());
     report.claudeCode = await runClaudeCodeDoctor(createClaudeCodeDoctorDeps());
@@ -149,9 +165,11 @@ export async function runDoctorCommand(args: readonly string[]): Promise<number>
     return report.status === "PROTECTED" || report.status === "PARTIAL" ? 0 : 1;
   }
   if (target === "claude-code") {
-    const checks = await runClaudeCodeDoctor(createClaudeCodeDoctorDeps());
-    const { exit, verdict } = claudeCodeVerdict(checks, CLAUDE_CODE_CAPABILITIES);
-    printSection("Claude Code", checks, verdict, CLAUDE_CODE_CAPABILITIES);
+    if (live) console.error("leakshield: starting Claude Code in this directory with your settings and hooks; no model is called.");
+    const checks = await runClaudeCodeDoctor(createClaudeCodeDoctorDeps(), { live });
+    const capabilities = claudeCodeCapabilities(checks);
+    const { exit, verdict } = claudeCodeVerdict(checks, capabilities);
+    printSection("Claude Code", checks, verdict, capabilities);
     return exit;
   }
   const checks = await runPiDoctor(createPiDoctorDeps());

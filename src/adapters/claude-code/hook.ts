@@ -20,8 +20,10 @@ const MAX_ANSWER_BYTES = 64 * 1024 * 1024;
 /** Wider than the core's own checks: whatever they could act on goes to the proxy. */
 const MAY_HOLD_PLACEHOLDER = /SGP[12]/i;
 
-const HOOK_FLAG = "--claude-code-hook";
-const HOOK_FAILED = "LeakShield blocked this tool call because its Claude Code hook failed; the tool did not run. Tell the user.";
+export const HOOK_FLAG = "--claude-code-hook";
+/** Fixed parts of the messages below, by which the doctor recognizes them. */
+export const HOOK_NO_ANSWER = "gave no usable answer";
+export const HOOK_FAILED = "LeakShield blocked this tool call because its Claude Code hook failed; the tool did not run. Tell the user.";
 
 export interface HookResult {
   exitCode: 0 | 2;
@@ -51,7 +53,7 @@ function failed(): HookResult {
 }
 
 function unreachable(port: number): string {
-  return `LeakShield blocked this tool call; the tool did not run.\n- Reason: its arguments may hold a placeholder, and the LeakShield proxy on port ${port} gave no usable answer.\n- Tell the user to check that the proxy is running and that the hook names the same port. Do not ask for or write the real value.`;
+  return `LeakShield blocked this tool call; the tool did not run.\n- Reason: its arguments may hold a placeholder, and the LeakShield proxy on port ${port} ${HOOK_NO_ANSWER}.\n- Tell the user to check that the proxy is running and that the hook names the same port. Do not ask for or write the real value.`;
 }
 
 /** Null for anything but one complete, well-formed answer from the holder of the key. */
@@ -121,7 +123,7 @@ export async function runToolRestoreHook(stdin: string, options: HookOptions): P
 }
 
 /** Null unless the arguments are the hook flag alone or with one valid port. */
-function hookPort(args: readonly string[]): number | null {
+export function hookPort(args: readonly string[]): number | null {
   const rest = args.filter((arg) => arg !== HOOK_FLAG);
   if (args.length - rest.length !== 1) return null;
   if (rest.length === 0) return DEFAULT_PROXY_PORT;
@@ -137,7 +139,7 @@ export async function runClaudeCodeHook(args: readonly string[]): Promise<void> 
   process.stdout.on("error", () => { process.exitCode = 2; });
   const port = hookPort(args);
   if (port === null) {
-    process.stderr.write("LeakShield blocked this tool call: the hook command must be exactly `leakshield --claude-code-hook`, optionally with `--port <1-65535>`. Tell the user.\n");
+    process.stderr.write(`LeakShield blocked this tool call: the hook command must be exactly \`leakshield ${HOOK_FLAG}\`, optionally with \`--port <1-65535>\`. Tell the user.\n`);
     return;
   }
   const chunks: Buffer[] = [];

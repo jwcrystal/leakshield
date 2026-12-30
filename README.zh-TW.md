@@ -125,7 +125,7 @@ npm install -g leakshield
    leakshield --doctor claude-code
    ```
 
-工具呼叫參數尚未還原，繞過 base URL 的流量也不在保護範圍內，詳見 [Claude Code](docs/claude-code.zh-TW.md)。
+工具呼叫參數要另加選用的 hook 才會還原（尚未發布），繞過 base URL 的流量也不在保護範圍內，詳見 [Claude Code](docs/claude-code.zh-TW.md)。
 
 ### 只用 CLI
 

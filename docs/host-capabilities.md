@@ -79,7 +79,7 @@ This is what `leakshield --doctor` prints, generated from the adapter constants 
 | Host | Interception | HTTP | WebSocket | Non-fetch | Tool args | Reply | Background | Credentials |
 |---|---|---|---|---|---|---|---|---|
 | OpenCode | host hook | protected ¹ | protected ¹ ² | unknown (probe pending) | protected ⁶ | protected | protected (payload hooks) | in-process |
-| Claude Code | proxy | protected (Anthropic) | unknown (no probe) | outside (Bedrock/Vertex bypass the proxy) | unknown (not restored yet) | protected | unknown ³ | separated ⁴ |
+| Claude Code | proxy | protected (Anthropic) | unknown (no probe) | outside (Bedrock/Vertex bypass the proxy) | unknown ⁷ | protected | unknown ³ | separated ⁴ |
 | pi | fetch | protected | refused (Codex) | refused | protected ⁵ | protected | protected (same fetch) | in-process |
 
 ¹ OpenCode's HTTP and WebSocket rows hold only in transparent mode with wire protection on (`wireProtection` omitted or `true`, the v2 default). The [hook-first configuration](plugin/wire-protection.md) sets `wireProtection: false`: LeakShield registers no outbound HTTP or WS send hooks, the doctor reports `PARTIAL`, and later-added content can leave unmasked. Transports are not uniform either: Commandcode's `/alpha/generate`, including its Go/403 fallback, is untouched with wire protection off and refused with it on.
@@ -94,16 +94,18 @@ This is what `leakshield --doctor` prints, generated from the adapter constants 
 
 ⁶ OpenCode restores an unknown or custom tool's arguments by field instead of refusing, because those tools run inside the host process and the core can classify the field. A tool that holds a placeholder can therefore send it, and `curl`/`http` values restore inside an argument by design (ADR-0001, ADR-0006).
 
+⁷ Optional `PreToolUse` hook. Every listed tool was driven through it on [Claude Code 2.1.358](evidence/2026-12-30-claude-code-tool-hook-e2e.md); see Unknown rows below.
+
 ### Unknown rows
 
 Each one caps its host at `PARTIAL` and names the issue that would close it:
 
 - OpenCode `transports.nonFetch`: Bedrock, Vertex and SDK-internal transports are unaudited ([#110](https://github.com/jwcrystal/leakshield/issues/110)).
 - Claude Code `transports.websocket`: no WS traffic has been observed, but no transport-level probe has looked for it ([#113](https://github.com/jwcrystal/leakshield/issues/113)).
-- Claude Code `surfaces.toolArgs`: placeholders are restored at tool execution only through an optional hook, which the doctor does not check yet ([#91](https://github.com/jwcrystal/leakshield/issues/91)).
+- Claude Code `surfaces.toolArgs`: placeholders are restored at tool execution only through an optional hook, so the declaration cannot claim it for every setup. `--doctor claude-code --live` raises the row to `protected` for the setup it just tested ([#91](https://github.com/jwcrystal/leakshield/issues/91)).
 - Claude Code `surfaces.background`: compaction, `/rename`, `/recap` and subagents are probed; precomputed and idle compaction, automatic titles and prompt suggestions are not ([#111](https://github.com/jwcrystal/leakshield/issues/111)).
 
-What the table makes visible is the real disagreement: it is not that the adapters work differently, but that **OpenCode's non-fetch egress and Claude Code's tool arguments are currently undeclared**. Those are the rows that will keep recurring when the next adapter is added.
+What the table makes visible is the real disagreement: it is not that the adapters work differently, but that **OpenCode's non-fetch egress and Claude Code's tool arguments are currently not declared as covered**. Those are the rows that will keep recurring when the next adapter is added.
 
 ## Adding a host
 

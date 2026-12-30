@@ -51,7 +51,13 @@ LeakShield 透過本機 proxy 保護 Claude Code。Claude Code 把模型請求�
    }
    ```
 
-   `leakshield` 必須在 Claude Code 執行 hook 時的 `PATH` 上，否則請寫完整路徑。Proxy 用其他埠時，hook 指令也要加上相同的 `--port <n>`。請保留 `"matcher": "*"` 與 `"onFailure": "block"`：少了後者，hook 當掉或逾時時 Claude Code 會照樣執行工具。Doctor 還不會檢查這個 hook，請自行測試一次。見[工具呼叫](#工具呼叫)。
+   `leakshield` 必須在 Claude Code 執行 hook 時的 `PATH` 上，否則請寫完整路徑。Proxy 用其他埠時，hook 指令也要加上相同的 `--port <n>`。請保留 `"matcher": "*"` 與 `"onFailure": "block"`：少了後者，hook 當掉或逾時時 Claude Code 會照樣執行工具。接著在 proxy 執行中、且你信任的目錄裡，檢查它真的會執行：
+
+   ```bash
+   leakshield --doctor claude-code --live
+   ```
+
+   見[工具呼叫](#工具呼叫)與[檢查 hook](#檢查-hook)。
 
 `ANTHROPIC_BASE_URL` 指向 proxy 但 proxy 沒在執行時，Claude Code 的請求會失敗，不會改成直連 Anthropic，doctor 的結束碼為 1。
 
@@ -88,6 +94,22 @@ Proxy 每次啟動都把新的隨機金鑰寫進 `~/.leakshield/claude-code-prox
 檔案存的是原值時，`Edit` 的 `old_string` 不能用 placeholder：Claude Code 在執行 hook 前就先尋找該段文字。還原後的值會存進 Claude Code 的本機對話紀錄。
 
 對應關係只存在記憶體。重啟後，Claude Code 歷史中的助理文字（已還原的原值）會以新的 placeholder 再遮罩一次。Thinking 文字與 `tool_use` input 從不還原，所以重啟前的 placeholder 會留在歷史裡：它們原樣通過，模型可能看到同一個值對應兩個 placeholder，舊的也無法再還原。不會外洩，但一個 session 期間請保持 proxy 執行。
+
+## 檢查 hook
+
+`leakshield --doctor claude-code` 只讀設定檔，除了 `claude --version` 之外不啟動任何程式。`claude-code-tool-hook` 會回報其中一種結果：
+
+- 找不到 hook：警告工具還原與拒絕未啟用。Hook 是選用的，所以結束碼不變。
+- Hook 被停用，或設定方式會讓工具繞過它：失敗，結束碼 1。檢查項目有 matcher、`onFailure`、`timeout`、埠號、`if`、`async`、`disableAllHooks`、`allowManagedHooksOnly`、`strictPluginOnlyCustomization` 與 Claude Code 版本。
+- 設定正確：警告尚未確認會執行。設定檔證明不了這件事，因為伺服器或裝置管理下發的政策，以及外掛的 hook，都不在這些檔案裡。
+
+`--live` 才能證明。Doctor 會用你的設定啟動你的 Claude Code（`claude -p`），但把請求導向 doctor 內的替身，並使用合成金鑰。替身要求執行一次 `echo`，內容是沒有任何 session 認得的 placeholder；只有收到執行中 proxy 的拒絕訊息才算通過。過程不呼叫模型，也不儲存 session。請注意：
+
+- 你的其他 hook 也會執行，而且 `claude -p` 不會詢問是否信任該目錄。只在你信任的目錄使用。
+- 受管理的設定若指定 `ANTHROPIC_BASE_URL`，會優先於替身：這時簡短的測試提示會帶著合成金鑰送往該處，結果為「尚未確認」。
+- 只測試一次 `Bash` 呼叫。其他工具是否涵蓋由 matcher 推得；改寫同一個呼叫的其他 hook 仍可能抵銷還原。
+
+`claude-code-mcp` 列出 `.mcp.json` 與 `.claude.json` 裡的 MCP server，並說明含 placeholder 的呼叫是否會被拒絕。外掛或帳號提供的 server 不會列出。
 
 ## 不涵蓋的部分
 

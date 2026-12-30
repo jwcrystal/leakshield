@@ -51,7 +51,13 @@ Status: experimental. Verified with Claude Code 2.1.358 against a loopback stub 
    }
    ```
 
-   `leakshield` must be on the `PATH` Claude Code runs hooks with; otherwise give the full path. With another proxy port, add the same `--port <n>` to the hook command. Keep `"matcher": "*"` and `"onFailure": "block"`: without the second, Claude Code runs the tool when the hook crashes or times out. The doctor does not check this hook yet, so test it once yourself. See [Tool calls](#tool-calls).
+   `leakshield` must be on the `PATH` Claude Code runs hooks with; otherwise give the full path. With another proxy port, add the same `--port <n>` to the hook command. Keep `"matcher": "*"` and `"onFailure": "block"`: without the second, Claude Code runs the tool when the hook crashes or times out. Then check that it runs, with the proxy running, in a directory you trust:
+
+   ```bash
+   leakshield --doctor claude-code --live
+   ```
+
+   See [Tool calls](#tool-calls) and [Checking the hook](#checking-the-hook).
 
 If the proxy is not running while `ANTHROPIC_BASE_URL` points at it, Claude Code's requests fail instead of going to Anthropic directly, and the doctor exits 1.
 
@@ -88,6 +94,22 @@ The proxy writes a new random key to `~/.leakshield/claude-code-proxy-<port>.key
 `Edit` cannot use a placeholder in `old_string` when the file holds the original: Claude Code looks for the text before it runs the hook. Restored values are stored in Claude Code's local transcripts.
 
 The proxy keeps mappings in memory only. After a restart, assistant text in Claude Code's history (restored originals) is masked again under new placeholders. Thinking text and `tool_use` input are never restored, so placeholders from before the restart stay in the history: they pass through unchanged, the model may see two placeholders for one value, and the old ones can no longer be restored. Nothing leaks, but keep the proxy running for the length of a session.
+
+## Checking the hook
+
+`leakshield --doctor claude-code` reads the settings files and starts nothing except `claude --version`. `claude-code-tool-hook` then says one of these:
+
+- No hook found: a warning that tool restoration and refusal are not active. The exit code does not change, because the hook is optional.
+- A hook that is disabled or set up so that a tool could run without it: a failure, exit code 1. It checks the matcher, `onFailure`, `timeout`, the port, `if`, `async`, `disableAllHooks`, `allowManagedHooksOnly`, `strictPluginOnlyCustomization` and the Claude Code version.
+- A correct entry: a warning that it is not verified to run. The files cannot prove it: policy from a server or device management, and hooks from plugins, are not in them.
+
+`--live` proves it. The doctor starts your Claude Code (`claude -p`) with your settings, but sends its requests to a stand-in inside the doctor, with a synthetic key. The stand-in asks for one `echo` of a placeholder that no session knows, and the check passes only when the refusal of the running proxy comes back. No model is called and no session is saved. Things to know:
+
+- Your other hooks run too, and `claude -p` does not ask whether you trust the directory. Use it only in a directory you trust.
+- If managed settings set `ANTHROPIC_BASE_URL`, they win over the stand-in: the short test prompt then goes there, with the synthetic key, and the result is "not verified".
+- It tests one `Bash` call. That the hook covers other tools follows from its matcher, and another hook that rewrites the same call can still undo a restoration.
+
+`claude-code-mcp` lists the MCP servers in `.mcp.json` and `.claude.json` and says whether calls to them with a placeholder are refused. Servers from plugins or your account are not listed.
 
 ## What it does not cover
 

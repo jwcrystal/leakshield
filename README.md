@@ -125,7 +125,7 @@ Then connect the host you use and check it with `leakshield --doctor <host>`. Ex
    leakshield --doctor claude-code
    ```
 
-Tool-call arguments are not restored yet, and traffic that bypasses the base URL is not covered; see [Claude Code](docs/claude-code.md).
+Tool-call arguments are restored only with an optional hook that is not in a release yet, and traffic that bypasses the base URL is not covered; see [Claude Code](docs/claude-code.md).
 
 ### CLI only
 

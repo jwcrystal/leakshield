@@ -4,7 +4,7 @@
 
 ## 方法
 
-腳本：[`scripts/e2e/claude-code/tools.mjs`](../../scripts/e2e/claude-code/tools.mjs)，先 `npm run build` 再執行，結果 **132 項全部通過**。CI 不執行它。
+腳本：[`scripts/e2e/claude-code/tools.mjs`](../../scripts/e2e/claude-code/tools.mjs)，先 `npm run build` 再執行，結果 **137 項全部通過**。CI 不執行它。
 
 真實的 `claude -p` 經過 `dist/cli.js --claude-code-proxy`，工具經過 `dist/cli.js --claude-code-hook`。上游是本機替身，依腳本要求每個工具，參數放它收到的 placeholder。金鑰與密鑰都是合成值，設定目錄獨立，網路只有 loopback。**沒有使用真實模型。** 每個情境都檢查：Claude Code 確實提供該工具、模型收到每個工具結果、送往上游的內容都不含原值。
 
@@ -37,6 +37,8 @@
 | `/etc/claude-code` 的受管理設定指定 `env` | 本次未測 | 警告「尚未確認」，結束碼 0，未啟動 Claude Code |
 
 `allowManagedHooksOnly` 與 `strictPluginOnlyCustomization` 另比對 6 種合併情況（含 `null`、`false` 與加引號的 `"false"`），doctor 的判定都與 hook 實際有無執行一致。
+
+`disableAllHooks` 以最後一個布林值為準，但專案層的 `false` 無法解除使用者設定的 `true`；本機與受管理設定的 `false` 可以。[官方文件](https://code.claude.com/docs/en/hooks#disable-or-remove-hooks)說專案層可以解除，與 2.1.358 的實測不符，doctor 依實測判定。Hook 所在的使用者、專案或本機設定檔若把它寫成非布林值，該檔的 hook 不會執行。腳本比對其中 5 種組合；另以一次性腳本實測 216 筆（含各層組合、資料夾信任狀態、git 儲存庫與子目錄，部分重複），靜態判定全部一致。互動模式未測。
 
 上表最後一項有對照組：同一份受管理設定下直接執行 `claude -p --settings …`，請求確實送往受管理的位址，而不是 `--settings` 指定的位址。
 

@@ -114,20 +114,20 @@ interface EnvSource {
 function readSettings(deps: ClaudeCodeDoctorDeps): { settings: SettingsFile[]; broken: string[] } {
   const configDir = deps.env.CLAUDE_CONFIG_DIR || path.join(deps.home, ".claude");
   const localDirs = new Set([deps.cwd, deps.localSettingsDir?.() ?? deps.cwd]);
-  const files = [
-    { file: path.join(configDir, "settings.json"), managed: false },
-    { file: path.join(deps.cwd, ".claude", "settings.json"), managed: false },
-    ...[...localDirs].map((dir) => ({ file: path.join(dir, ".claude", "settings.local.json"), managed: false })),
-    ...(deps.managedSettingsFiles?.() ?? []).map((file) => ({ file, managed: true })),
+  const files: Omit<SettingsFile, "value">[] = [
+    { file: path.join(configDir, "settings.json"), scope: "user" },
+    { file: path.join(deps.cwd, ".claude", "settings.json"), scope: "project" },
+    ...[...localDirs].map((dir) => ({ file: path.join(dir, ".claude", "settings.local.json"), scope: "local" as const })),
+    ...(deps.managedSettingsFiles?.() ?? []).map((file) => ({ file, scope: "managed" as const })),
   ];
   const settings: SettingsFile[] = [];
   const broken: string[] = [];
-  for (const { file, managed } of files) {
+  for (const { file, scope } of files) {
     const raw = deps.readIfExists(file);
     if (raw === null) continue;
     try {
       const value: unknown = JSON.parse(raw);
-      if (isRecord(value)) settings.push({ file, managed, value });
+      if (isRecord(value)) settings.push({ file, scope, value });
       else broken.push(file);
     } catch {
       broken.push(file);

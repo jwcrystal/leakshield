@@ -11,7 +11,7 @@ import { HOOK_FLAG, hookPort } from "./hook.js";
 /** One settings file. Lists are ordered lowest precedence first: user, project, local, managed. */
 export interface SettingsFile {
   file: string;
-  managed: boolean;
+  scope: "user" | "project" | "local" | "managed";
   value: Record<string, unknown>;
 }
 
@@ -68,19 +68,29 @@ function handlerProblems(handler: Record<string, unknown>, matcher: unknown, pro
 
 /** Why Claude Code would leave this file's hooks out, or null. */
 function disabledBy(files: readonly SettingsFile[], hook: SettingsFile): string | null {
-  const switched = [...files].reverse().find(({ value }) => typeof value.disableAllHooks === "boolean");
-  if (switched?.value.disableAllHooks === true && (switched.managed || !hook.managed)) {
-    return `disableAllHooks is set in ${switched.file}`;
+  const managedHook = hook.scope === "managed";
+  const own = hook.value.disableAllHooks;
+  if (!managedHook && own !== undefined && typeof own !== "boolean") {
+    return `disableAllHooks in ${hook.file} is not true or false, so Claude Code ignores the hooks in that file`;
   }
-  if (hook.managed) return null;
+  // The last Boolean wins, except that a project cannot lift the user's true;
+  // local and managed settings can (observed with 2.1.358).
+  let off: SettingsFile | null = null;
+  for (const settings of files) {
+    const value = settings.value.disableAllHooks;
+    if (value === true) off = settings;
+    else if (value === false && !(settings.scope === "project" && off?.scope === "user")) off = null;
+  }
+  if (off !== null && (off.scope === "managed" || !managedHook)) return `disableAllHooks is set in ${off.file}`;
+  if (managedHook) return null;
   // Managed files merge in order: a later value replaces, lists add up, and
   // null changes nothing. A value Claude Code cannot read is the restrictive
   // one; only allowManagedHooksOnly takes a quoted "false" (observed with 2.1.358).
   let only: { file: string; value: unknown } | null = null;
   let strictFile = "";
   let strict: unknown = false;
-  for (const { file, managed, value } of files) {
-    if (!managed) continue;
+  for (const { file, scope, value } of files) {
+    if (scope !== "managed") continue;
     if (value.allowManagedHooksOnly !== undefined && value.allowManagedHooksOnly !== null) only = { file, value: value.allowManagedHooksOnly };
     const next = value.strictPluginOnlyCustomization;
     if (next === undefined || next === null) continue;

@@ -368,6 +368,32 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const managed = await inPolicy(process.execPath, ...live);
     check("managed variables keep Claude Code from starting", managed.code === 0 && managed.out.includes("Claude Code was not started") && records.length === 0, managed.out);
 
+    // Runs the live check whatever the settings files say.
+    const probe = `import { runHookProbe } from ${JSON.stringify(path.join(path.dirname(cli), "adapters/claude-code/hook-probe.js"))};
+      console.log("OUTCOME", (await runHookProbe({ cwd: process.cwd(), env: process.env })).outcome);`;
+
+    // Which file may lift a disableAllHooks of another: the static verdict and
+    // whether the hook answers must agree.
+    for (const [user, project, local, off] of [
+      [true, false, undefined, true],
+      [undefined, false, undefined, false],
+      [true, undefined, false, false],
+      [undefined, true, false, false],
+      ["false", undefined, undefined, true],
+    ]) {
+      const name = `disableAllHooks user ${JSON.stringify(user)}, project ${project}, local ${local}`;
+      begin(`doctor-switch-${++switches}`, { ...on, disableAllHooks: user });
+      mkdirSync(path.join(work, ".claude"));
+      writeFileSync(path.join(work, ".claude", "settings.json"), JSON.stringify({ disableAllHooks: project }));
+      writeFileSync(path.join(work, ".claude", "settings.local.json"), JSON.stringify({ disableAllHooks: local }));
+      const [doctor, real] = await withProxy(async () => [
+        await run(process.execPath, live.slice(0, 3)),
+        await run(process.execPath, ["--input-type=module", "-e", probe]),
+      ]);
+      check(`${name}: hooks are ${off ? "off" : "on"}, and the doctor says so`,
+        real.out.includes(off ? "OUTCOME not-refused" : "OUTCOME active") && doctor.code === (off ? 1 : 0), `${real.out}\n${doctor.out.slice(-500)}`);
+    }
+
     // Managed switches as this Claude Code really reads them: the static
     // verdict and whether a user's hook answers must agree.
     for (const [base, dropIn, off] of [
@@ -385,8 +411,6 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       const place = `set -e; mkdir "$1/etc"; mount --rbind /etc "$1/etc"; mount -t tmpfs none /etc
         cp -a "$1/etc/." /etc/ 2>/dev/null || true; mkdir -p /etc/claude-code/managed-settings.d
         cp "$1/base.json" /etc/claude-code/managed-settings.json; cp "$1/90.json" /etc/claude-code/managed-settings.d/; shift; exec "$@"`;
-      const probe = `import { runHookProbe } from ${JSON.stringify(path.join(path.dirname(cli), "adapters/claude-code/hook-probe.js"))};
-        console.log("OUTCOME", (await runHookProbe({ cwd: process.cwd(), env: process.env })).outcome);`;
       const inPlace = (...command) => run("unshare", ["-rm", "sh", "-c", place, "sh", home, ...command]);
       const [doctor, real] = await withProxy(async () => {
         const first = await inPlace(process.execPath, ...live.slice(0, 3));

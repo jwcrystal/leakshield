@@ -109,6 +109,10 @@ describe("tool hook settings", () => {
     ["the default port behind a proxy on another", { baseUrl: "http://127.0.0.1:9000" }, "9000"],
     ["disableAllHooks beside it", { files: { [user]: { ...hooks(), disableAllHooks: true } } }, "disableAllHooks"],
     ["disableAllHooks in a more specific file", { files: { [user]: hooks(), [local]: { disableAllHooks: true } } }, "disableAllHooks"],
+    ["a user disableAllHooks that only the project sets to false", { files: { [user]: { ...hooks(), disableAllHooks: true }, [project]: { disableAllHooks: false } } }, `disableAllHooks is set in ${user}`],
+    ["the same with the hook in the project", { files: { [user]: { disableAllHooks: true }, [project]: { ...hooks(), disableAllHooks: false } } }, `disableAllHooks is set in ${user}`],
+    ["a disableAllHooks beside it that is not a Boolean", { files: { [user]: { ...hooks(), disableAllHooks: "false" } } }, "not true or false"],
+    ["a null disableAllHooks beside it", { files: { [project]: { ...hooks(), disableAllHooks: null } } }, "not true or false"],
     ["disableAllHooks in managed settings", { files: { [MANAGED]: { ...hooks(), disableAllHooks: true } } }, "disableAllHooks"],
     ["allowManagedHooksOnly", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: true } } }, "allowManagedHooksOnly"],
     ["allowManagedHooksOnly turned on by a later file", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: false }, [DROP_IN]: { allowManagedHooksOnly: true } } }, "allowManagedHooksOnly"],
@@ -132,7 +136,12 @@ describe("tool hook settings", () => {
   });
 
   it.each<[string, Setup]>([
-    ["a disableAllHooks that a more specific file turns back on", { files: { [user]: { ...hooks(), disableAllHooks: true }, [project]: { disableAllHooks: false } } }],
+    ["a user disableAllHooks that the local file turns back on", { files: { [user]: { ...hooks(), disableAllHooks: true }, [local]: { disableAllHooks: false } } }],
+    ["a project disableAllHooks that the local file turns back on", { files: { [user]: hooks(), [project]: { disableAllHooks: true }, [local]: { disableAllHooks: false } } }],
+    ["a user disableAllHooks that managed settings turn back on", { files: { [user]: { ...hooks(), disableAllHooks: true }, [MANAGED]: { disableAllHooks: false } } }],
+    ["a disableAllHooks of false in the project alone", { files: { [user]: hooks(), [project]: { disableAllHooks: false } } }],
+    ["a disableAllHooks in another file that is not a Boolean", { files: { [user]: hooks(), [local]: { disableAllHooks: "true" } } }],
+    ["a managed disableAllHooks that is not a Boolean", { files: { [MANAGED]: { ...hooks(), disableAllHooks: "true" } } }],
     ["a managed hook when only the user disables hooks", { files: { [MANAGED]: hooks(), [user]: { disableAllHooks: true } } }],
     ["a managed hook under allowManagedHooksOnly", { files: { [DROP_IN]: hooks(), [MANAGED]: { allowManagedHooksOnly: true } } }],
     ["allowManagedHooksOnly turned off by a later file", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: true }, [DROP_IN]: { allowManagedHooksOnly: false } } }],

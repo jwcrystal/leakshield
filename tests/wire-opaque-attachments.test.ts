@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import { inspectAttachment, type InspectedAttachment } from "../src/core/attachment-fields.js";
 import { withOpaqueAttachments } from "../src/core/wire.js";
 
-const checks = { isTransportSafe: () => true, isTransportSafeIgnoringCards: () => true, isTextSafe: () => true };
+const checks = { isTransportSafe: () => true, isTransportSafeIgnoringCards: () => true, isTextSafe: () => true, isNumberSafe: () => true };
 
 function inspected(part: Record<string, unknown>): InspectedAttachment {
   const result = inspectAttachment(part, checks);

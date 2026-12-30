@@ -8,7 +8,7 @@ import { Media } from "@opencode/ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPiGuard } from "../src/adapters/pi/guard.js";
 import { createTransparentSessionGuard } from "../src/adapters/opencode/transparent.js";
-import { inspectAttachment } from "../src/core/attachment-fields.js";
+import { createNumberCheck, inspectAttachment } from "../src/core/attachment-fields.js";
 import { loadConfig } from "../src/config/loader.js";
 import type { GuardConfig } from "../src/types.js";
 
@@ -93,6 +93,7 @@ describe("everyday attachments pass unchanged under allow", () => {
     // Snowflake ids pass the card checksum about one time in ten.
     "https://cdn.discordapp.com/attachments/1098765432109876543/1198765432109876543/image.png",
     "https://cdn.discordapp.com/emojis/1198765432109876541.png?size=96",
+    "https://cdn.discordapp.com/emojis/1198765432109876541.avif?animated=true",
   ])("clean URL %s", async (url) => {
     const withUrlRule: GuardConfig = { ...config, settings: { ...config.settings, rule_overrides: { ...config.settings.rule_overrides, url: true } } };
     for (const cfg of [config, withUrlRule]) {
@@ -198,7 +199,7 @@ it("keeps timestamps, sizes and Discord ids that pass the card checksum", async 
 });
 
 it("refuses before issuing a mapping when a payload field name is itself a keyword", () => {
-  const checks = { isTransportSafe: () => true, isTransportSafeIgnoringCards: () => true, isTextSafe: (text: string) => text !== "image_url" };
+  const checks = { isTransportSafe: () => true, isTransportSafeIgnoringCards: () => true, isTextSafe: (text: string) => text !== "image_url", isNumberSafe: () => true };
   expect(inspectAttachment({ type: "input_image", image_url: PNG, title: WORD }, checks)).toBe("attachment-field");
 });
 
@@ -208,17 +209,26 @@ it("still refuses a long numeric id that is itself a configured keyword", async 
   expect(sent).toBeUndefined();
 });
 
-it("refuses overly deep or number-heavy metadata without overflowing or stalling", async () => {
+it("refuses overly deep metadata without overflowing", () => {
   let deep: Json = {};
   for (let index = 0; index < 5000; index++) deep = { entry: deep };
   let containers: Json = { url: PNG };
   for (let index = 0; index < 5000; index++) containers = { file: containers };
-  const checks = { isTransportSafe: () => true, isTransportSafeIgnoringCards: () => true, isTextSafe: vi.fn(() => true) };
+  const checks = { isTransportSafe: () => true, isTransportSafeIgnoringCards: () => true, isTextSafe: () => true, isNumberSafe: () => true };
   const image = { type: "image_url", image_url: { url: PNG } };
   expect(inspectAttachment({ ...image, metadata: deep }, checks)).toBe("attachment-field");
   expect(inspectAttachment({ ...image, file: containers }, checks)).toBe("attachment-field");
-  expect(inspectAttachment({ ...image, metadata: Array.from({ length: 250_000 }, (_, index) => index / 7) }, checks)).toBe("attachment-field");
-  expect(checks.isTextSafe.mock.calls.length).toBeLessThan(60_000);
+});
+
+it("scans repeated numbers once and bounds distinct ones over the whole request", () => {
+  const scan = vi.fn(() => true);
+  const isNumberSafe = createNumberCheck(scan, scan);
+  for (let index = 0; index < 1000; index++) expect(isNumberSafe(0)).toBe(true);
+  expect(scan).toHaveBeenCalledTimes(1);
+  let refused = 0;
+  for (let index = 0; index < 250_000; index++) if (!isNumberSafe(index / 7)) refused++;
+  expect(refused).toBeGreaterThan(0);
+  expect(scan.mock.calls.length).toBeLessThanOrEqual(20_000);
 });
 
 describe("OpenCode session layer under allow", () => {

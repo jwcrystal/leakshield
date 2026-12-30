@@ -54,6 +54,7 @@ import { walkSchemaStrings } from "../decision/schema-strings.js";
 import { createRecoveringSseStream } from "./sse-recovery.js";
 import { walkContentNumbers } from "./numeric-content.js";
 import {
+  createNumberCheck,
   inspectAttachment,
   type AttachmentChecks,
   type AttachmentRefusalCode,
@@ -623,12 +624,16 @@ const ATTACHMENT_FIELD_HINTS: Record<AttachmentRefusalCode, string> = {
   "attachment-payload": "the attachment has no recognizable base64 content, link or file id; send it as base64 or remove it",
 };
 
-/** Attachment checks of one session; none of them issues a mapping. */
+/** Attachment checks of one request; none of them issues a mapping. */
 export function attachmentChecks(service: TransportMaskingService, sessionID: string): AttachmentChecks {
+  const isTextSafe = (text: string): boolean => service.isStructuralIdentifierSafe(sessionID, text);
+  const isTransportSafeIgnoringCards = (text: string): boolean =>
+    service.isTransportIdentifierSafeIgnoringCards(sessionID, text);
   return {
     isTransportSafe: (text) => service.isTransportIdentifierSafe(sessionID, text),
-    isTransportSafeIgnoringCards: (text) => service.isTransportIdentifierSafeIgnoringCards(sessionID, text),
-    isTextSafe: (text) => service.isStructuralIdentifierSafe(sessionID, text),
+    isTransportSafeIgnoringCards,
+    isTextSafe,
+    isNumberSafe: createNumberCheck(isTextSafe, isTransportSafeIgnoringCards),
   };
 }
 

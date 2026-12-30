@@ -47,6 +47,7 @@ import { decodeSegments, scanTextWithDecoding, type DecodedSegments, type Encode
 import { scanTextInternal, type ScanOptions } from "../scanner/engine.js";
 import type { Finding, FindingType, GuardConfig, ScanResult } from "../types.js";
 import { FINDING_TYPES } from "../types.js";
+import { SlugIndex } from "./slug-file-names.js";
 import { coveredByUnion, createValueSearch, type ValueSearch } from "./value-search.js";
 import {
   PSEUDONYM_TOKEN_PREFIX,
@@ -136,6 +137,12 @@ export interface PseudonymLimits {
    * bounding traversal and restored/output growth. Default 1 Mi units.
    */
   maxUnitsPerOperation: number;
+}
+
+/** Host-specific behaviour, off by default. */
+export interface PseudonymizerOptions {
+  /** Also mask detected values in file names the host derives from user text (see slug-file-names.ts). */
+  slugFileNames?: boolean;
 }
 
 /** Persisted-mapping seed for `seedSession` (W2/B3). */
@@ -367,6 +374,8 @@ interface Transaction {
   valuesSearch?: ValueSearch;
   originalsSearch?: ValueSearch;
   outputStrings: string[];
+  /** Present only when the host asked for `slugFileNames`. */
+  slugs?: { index: SlugIndex; detected: number };
   /**
    * A finding crossed an owned token in this pass. A JSON walk that meets
    * such a value after the string that detected it can leave an unmasked tail;
@@ -983,6 +992,39 @@ function repeatOccurrences(
   return spans;
 }
 
+/** Slugs of the session's and this operation's values in the file names of `text`. */
+function slugOccurrences(tx: Transaction, text: string): FindingSpan[] {
+  if (tx.slugs === undefined || !text.includes(".md")) return [];
+  const { index } = tx.slugs;
+  // `detectedValues` only grows and keeps insertion order: add the new tail.
+  if (tx.slugs.detected < tx.detectedValues.size) {
+    let position = 0;
+    for (const [value, { type }] of tx.detectedValues) {
+      if (position >= tx.slugs.detected) index.add(value, type);
+      position += 1;
+    }
+    tx.slugs.detected = position;
+  }
+  return index.matches(text).map(({ start, end, type }): FindingSpan => ({
+    start, end, value: text.slice(start, end), type, severity: "HIGH",
+  }));
+}
+
+/** An index over the values the session already knows: a later request may no longer hold them. */
+function sessionSlugs(live: SessionMaps | undefined): NonNullable<Transaction["slugs"]> {
+  const index = new SlugIndex();
+  for (const [value, token] of live?.forward ?? []) index.add(value, categoryOfToken(token));
+  return { index, detected: 0 };
+}
+
+/** The category in an issued token; version 1 tokens carry none. */
+function categoryOfToken(token: string): FindingType {
+  const label = token.startsWith(PSEUDONYM_TOKEN_PREFIX_V2)
+    ? token.slice(PSEUDONYM_TOKEN_PREFIX_V2.length, token.indexOf("-", PSEUDONYM_TOKEN_PREFIX_V2.length))
+    : "";
+  return FINDING_TYPES.find((type) => type === label) ?? "SECRET";
+}
+
 /**
  * The search for a set that only ever grows, reusing `current` while the set
  * has not changed: a request's later strings usually add no new value.
@@ -1111,6 +1153,7 @@ function protectStringTx(
       [
         ...actionable,
         ...repeats.map((repeat) => extendToPreservedMarkers(repeat, owned.preserved, text)),
+        ...slugOccurrences(tx, text).map((match) => extendToPreservedMarkers(match, owned.preserved, text)),
         ...extra,
       ],
       text,
@@ -1581,7 +1624,7 @@ interface RegistryState {
   totalUnits: number;
 }
 
-function buildService(config: GuardConfig, limits: PseudonymLimits): PseudonymizerService {
+function buildService(config: GuardConfig, limits: PseudonymLimits, options: PseudonymizerOptions): PseudonymizerService {
   // Disable the URL detector instead of removing URL text: a URL can also
   // contain a credential, private domain, keyword or configured exact value.
   // Both scopes use the same registry, so owned-marker exemptions stay local
@@ -1612,6 +1655,7 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
     crossTokenDetected: false,
     remaskDetected: false,
     remaskValues: new Set<string>(),
+    slugs: options.slugFileNames === true ? sessionSlugs(registry.sessions.get(sessionId)) : undefined,
   });
 
   const isTextSafe = (text: string, scope?: "transport"): boolean => {
@@ -1754,7 +1798,12 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
           );
           if (!tokenSpans.ok) return tokenSpans;
           tx.originalsSearch = searchOver(tx.originalsSearch, tx.detectedOriginals, tx.detectedOriginals.size);
-          if (!tx.originalsSearch.everyOccurrenceCoveredByUnion(outputString, tokenSpans.spans)) {
+          // A file name walked before the string that revealed its value is
+          // still unmasked here, exactly like an early repeat.
+          if (
+            !tx.originalsSearch.everyOccurrenceCoveredByUnion(outputString, tokenSpans.spans) ||
+            slugOccurrences(tx, outputString).length > 0
+          ) {
             residual = true;
             break;
           }
@@ -1915,6 +1964,7 @@ function buildService(config: GuardConfig, limits: PseudonymLimits): Pseudonymiz
 export function createPseudonymizer(
   config: GuardConfig,
   limits?: Partial<PseudonymLimits>,
+  options: PseudonymizerOptions = {},
 ): CreatePseudonymizerResult {
   if (!isValidConfigShape(config)) return { ok: false, reason: "STATIC_CODE" };
   // Snapshot the caller config so the trusted-caller boundary stays durable
@@ -1927,7 +1977,7 @@ export function createPseudonymizer(
   const resolved = resolveLimits(limits);
   if (resolved === null) return { ok: false, reason: "STATIC_CODE" };
   try {
-    return { ok: true as const, ...buildService(snapshot, resolved) };
+    return { ok: true as const, ...buildService(snapshot, resolved, { ...options }) };
   } catch {
     return { ok: false, reason: "STATIC_CODE" };
   }

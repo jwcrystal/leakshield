@@ -10,6 +10,7 @@ All notable changes are listed here.
 
 ### Fixed
 
+- Claude Code proxy: a value pasted into the first prompt of plan mode could reach the model in lower case. Claude Code names the plan file after the prompt and sends its path, and the masker did not recognise that spelling. Values detected in a session are now also masked in `.md` file names derived from them. Until you update, do not paste a secret into the first plan-mode prompt.
 - The Claude Code proxy no longer forwards a body-less request for an unknown path under `/__leakshield/` to the upstream.
 
 ## 0.5.19 — 2026-12-28

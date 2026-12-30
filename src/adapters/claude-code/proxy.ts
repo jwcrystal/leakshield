@@ -218,6 +218,7 @@ export function createClaudeCodeProxy(options: ClaudeCodeProxyOptions): ClaudeCo
     !boundary.ok || containsTokenPrefix(text) || !boundary.isTextSafe(text);
   const core: GuardCore | null = createGuardCore(options.config, options.attachments ?? "block", true, undefined, {
     anthropicThinking: "mask",
+    slugFileNames: true,
   }, claudeCodeToolPolicy);
 
   const targetOf = (incoming: URL, pathname = incoming.pathname): URL => {

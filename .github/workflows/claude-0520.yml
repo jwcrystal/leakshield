@@ -1,0 +1,52 @@
+name: Verify Claude Code 0.5.20
+on:
+  pull_request:
+    types: [opened]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.head_ref == 'test/cc-release-0520' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 40a6a538e24886a3d1eb9212b96951eee186d1ee
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.24.0
+      - name: Build and check plan file masking
+        run: |
+          git rev-parse HEAD
+          npm ci
+          npm run build
+          npx --no-install vitest run tests/claude-code-plan-file-name.test.ts tests/adapter-protection-matrix.test.ts
+          npm install --prefix "$RUNNER_TEMP/host" --no-audit --no-fund @anthropic-ai/claude-code@2.1.358
+      - name: Exercise the CLI in isolated network namespaces
+        run: |
+          export PATH="$RUNNER_TEMP/host/node_modules/.bin:$PATH"
+          test -x "$RUNNER_TEMP/host/node_modules/.bin/claude"
+          cd scripts/e2e/claude-code
+          rc=0
+          for suite in lifecycle mask refuse tools background; do
+            echo "::group::$suite"
+            sandbox=$(mktemp -d)
+            printf 'nameserver 127.0.0.1\n' > "$sandbox/dns"
+            sudo unshare --mount --net -- /bin/bash -ec '
+              ip link set lo up
+              case "$5" in
+                lifecycle) args=(run-lifecycle.mjs --inner) ;;
+                mask|refuse) args=(run.mjs --scenario "$5") ;;
+                tools) args=(tools.mjs --inner) ;;
+                background)
+                  mount --bind "$3/dns" /etc/resolv.conf
+                  sysctl -q -w net.ipv4.ip_unprivileged_port_start=0
+                  args=(background.mjs --inner --run-dir "$3") ;;
+              esac
+              exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" timeout 480 "$4" "${args[@]}"
+            ' sh "$(id -un)" "$PATH" "$sandbox" "$(command -v node)" "$suite" || rc=1
+            echo "::endgroup::"
+          done
+          exit "$rc"

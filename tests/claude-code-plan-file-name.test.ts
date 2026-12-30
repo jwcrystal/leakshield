@@ -145,6 +145,42 @@ describe("Claude Code proxy: review findings", () => {
     proxy.dispose();
   });
 
+  it("learns the word cuts of a value whose slug another spelling already has", async () => {
+    const { send, proxy } = harness(phrases("Fox9_Orange78", "Fox9 Orange78"));
+    await send(["about Fox9_Orange78"]);
+    expect(await send(["plans/draft-the-plan-fox9-cryptic-pine.md", "Draft the plan Fox9 Orange78"])).not.toContain("fox9");
+    proxy.dispose();
+  });
+
+  it("masks the first word of a phrase although a colon follows it", async () => {
+    const { send, proxy } = harness(phrases("Fox9: Orange78"));
+    const prompt = "Draft the plan Fox9: Orange78";
+    expect(slug(prompt)).toBe("draft-the-plan-fox9");
+    expect(await send([reminder(prompt), prompt])).not.toContain("fox9");
+    // The prompt is gone: only the session still knows the value.
+    expect(await send([reminder(prompt)])).not.toContain("fox9");
+    proxy.dispose();
+  });
+
+  it("compares a cut part once it is detected as a value of its own", async () => {
+    const { send, proxy } = harness({
+      ...phrases("Vexo9Q7vR2mX9pL4K"),
+      custom_rules: [{ description: "codename", pattern: "(?<=Project codename: )vexo9\\b", severity: "HIGH" }],
+    } as unknown as typeof config);
+    const cut = await send(["plans/abcdefghij-abcdefghij-abcdefghijklm-vexo9-cryptic-pine.md", "Vexo9Q7vR2mX9pL4K"]);
+    expect(cut).not.toContain("vexo9");
+    expect(await send(["Project codename: vexo9"])).not.toContain("vexo9");
+    expect(await send(["plans/draft-the-plan-vexo9-cryptic-pine.md"])).not.toContain("vexo9");
+    proxy.dispose();
+  });
+
+  it("masks a short remainder in the plan name of a subagent", async () => {
+    const { send, proxy } = harness();
+    const name = "plans/abcdefghij-abcdefghij-abcdefghijklm-akia-cryptic-pine-agent-a87177f.md";
+    expect(await send([`key ${AWS}`, name])).not.toContain("-akia-");
+    proxy.dispose();
+  });
+
   it("ignores names with a longer extension", async () => {
     const { send, proxy } = harness();
     const text = `docs/${AWS.toLowerCase()}.mdx`;

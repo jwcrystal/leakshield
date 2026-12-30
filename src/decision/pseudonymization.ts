@@ -1192,7 +1192,6 @@ function protectStringTx(
             slugMatches.some((match) => spansOverlap(match, fragment));
           if (slugOnly && !known) (tx.staged.slugParts ??= new Set()).add(fragment.value);
         }
-        if (tx.detectedValues.has(fragment.value)) tx.staged?.slugParts?.delete(fragment.value);
         stagedSpans.push({ start: fragment.start, end: fragment.end, token: staged.token });
       }
     }
@@ -1426,6 +1425,12 @@ function stageToken(
 
 function commitTransaction(tx: Transaction): void {
   const staged = tx.staged;
+  // A cut part that was now detected on its own is a value like any other, also
+  // when its token already existed and nothing new was staged.
+  const slugParts = (staged ?? tx.live)?.slugParts;
+  for (const part of slugParts ?? []) {
+    if (tx.detectedValues.has(part)) slugParts?.delete(part);
+  }
   if (staged === undefined) return; // safe plaintext never consumes a session
   tx.registry.sessions.set(tx.sessionId, staged);
   tx.registry.epochs.add(staged.epoch);

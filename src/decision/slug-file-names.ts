@@ -21,8 +21,14 @@ const MIN_CHARS = 4;
 const LONG_CHARS = 20;
 /** The cut by length is at 40 characters; a few less allow for a dropped "-". */
 const MIN_CUT_POSITION = 36;
-/** What follows the prompt in a plan file name. */
-const RANDOM_WORDS = /-[a-z]+-[a-z]+$/;
+/** What follows the prompt in a plan file name; a subagent's plan also has its id. */
+const RANDOM_WORDS = /-[a-z]+-[a-z]+(?:-agent-[a-f0-9]{6,})?$/;
+/**
+ * How the built-in rules' values begin when they hold more than the secret:
+ * cut right there, a value leaves nothing to protect.
+ */
+const LABEL = /^(?:(?:aws.?)?(?:secret|access)[a-z_]*|password|passwd|private_key|client_secret|bearer)\s*[:=]?$|^-----BEGIN/i;
+const LABELLED_TYPES: ReadonlySet<FindingType> = new Set<FindingType>(["SECRET", "TOKEN"]);
 
 export interface SlugMatch {
   start: number;
@@ -66,18 +72,21 @@ export class SlugIndex {
 
   add(value: string, type: FindingType): void {
     const slug = slugOf(value);
-    if (slug.length < MIN_CHARS || this.whole.has(slug)) return;
-    this.whole.set(slug, type);
-    this.starts.add(slug.slice(0, MIN_CHARS));
-    this.sorted.splice(this.lowerBound(slug, 0, slug.length), 0, slug);
+    if (slug.length < MIN_CHARS) return;
+    if (!this.whole.has(slug)) {
+      this.whole.set(slug, type);
+      this.starts.add(slug.slice(0, MIN_CHARS));
+      this.sorted.splice(this.lowerBound(slug, 0, slug.length), 0, slug);
+    }
+    // Another spelling with the same slug may have other gaps.
     // The name holds four words, so at most three gaps matter.
     const gaps = /\s+/g;
     for (let count = 0; count < 3; count += 1) {
       const gap = gaps.exec(value.slice(0, 1_024));
       if (gap === null) break;
-      // `password: x` cut after the label leaves no part of the secret.
-      if (/[:=]$/.test(value.slice(0, gap.index))) continue;
-      const part = slugOf(value.slice(0, gap.index));
+      const before = value.slice(0, gap.index);
+      if (LABELLED_TYPES.has(type) && LABEL.test(before)) continue;
+      const part = slugOf(before);
       if (part.length >= MIN_CHARS && part !== slug && !this.wordCuts.has(part)) this.wordCuts.set(part, type);
     }
   }

@@ -92,6 +92,7 @@ describe("everyday attachments pass unchanged under allow", () => {
     "https://cdn.discordapp.com/attachments/1098765432109876543/1198765432109876543/a.png?ex=67723d1a&is=6770eb9a&hm=9f2c4be1d07a63558e90ab14cd27f36b80e1954ac7d2360bfa1857e4c93d6021&",
     // Snowflake ids pass the card checksum about one time in ten.
     "https://cdn.discordapp.com/attachments/1098765432109876543/1198765432109876543/image.png",
+    "https://cdn.discordapp.com/emojis/1198765432109876541.png?size=96",
   ])("clean URL %s", async (url) => {
     const withUrlRule: GuardConfig = { ...config, settings: { ...config.settings, rule_overrides: { ...config.settings.rule_overrides, url: true } } };
     for (const cfg of [config, withUrlRule]) {
@@ -207,8 +208,21 @@ it("still refuses a long numeric id that is itself a configured keyword", async 
   expect(sent).toBeUndefined();
 });
 
+it("refuses overly deep or number-heavy metadata without overflowing or stalling", async () => {
+  let deep: Json = {};
+  for (let index = 0; index < 5000; index++) deep = { entry: deep };
+  let containers: Json = { url: PNG };
+  for (let index = 0; index < 5000; index++) containers = { file: containers };
+  const checks = { isTransportSafe: () => true, isTransportSafeIgnoringCards: () => true, isTextSafe: vi.fn(() => true) };
+  const image = { type: "image_url", image_url: { url: PNG } };
+  expect(inspectAttachment({ ...image, metadata: deep }, checks)).toBe("attachment-field");
+  expect(inspectAttachment({ ...image, file: containers }, checks)).toBe("attachment-field");
+  expect(inspectAttachment({ ...image, metadata: Array.from({ length: 250_000 }, (_, index) => index / 7) }, checks)).toBe("attachment-field");
+  expect(checks.isTextSafe.mock.calls.length).toBeLessThan(60_000);
+});
+
 describe("OpenCode session layer under allow", () => {
-  async function run(content: unknown[], options: { wire?: boolean; hook?: string; role?: string } = {}): Promise<Json> {
+  async function run(content: unknown[], options: { cfg?: GuardConfig; wire?: boolean; hook?: string; role?: string } = {}): Promise<Json> {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const hooks: Record<string, (event: unknown) => unknown> = {};
     const domain = (name: string) => ({
@@ -217,7 +231,7 @@ describe("OpenCode session layer under allow", () => {
         return { dispose: async () => {} };
       },
     });
-    const guard = createTransparentSessionGuard(config, "allow", options.wire ?? true);
+    const guard = createTransparentSessionGuard(options.cfg ?? config, "allow", options.wire ?? true);
     await guard.setup({ session: domain("session"), tool: domain("tool"), aisdk: domain("aisdk") } as never);
     const event: Json = {
       sessionID: "s1", agent: "a", kind: "primary", model: { providerID: "openai", id: "m" },
@@ -293,13 +307,20 @@ describe("OpenCode session layer under allow", () => {
     expect(event.messages[0].content).toEqual([{ type: "text", text: expect.stringContaining("attachment omitted") }]);
   });
 
-  it("issues no mapping for omitted attachments", async () => {
+  it.each<[string, (index: number) => string, Partial<GuardConfig>]>([
+    ["name", (index) => `person-${index}@corp-example.com.png`, {}],
+    // Only the stem matches, so the full name looks clean.
+    ["stem", (index) => `staff-${String(index).padStart(5, "0")}.png`, {
+      custom_rules: [{ id: "staff", pattern: "staff-[0-9]{5}$", severity: "HIGH", description: "staff id" }] as GuardConfig["custom_rules"],
+    }],
+  ])("issues no mapping for omitted attachments (%s)", async (_name, filename, extra) => {
     // More distinct values than a session can hold (4096): the later text is
     // masked only if the omitted names took no capacity.
     const media = Media.base64(BYTES, "image/png");
     const frozen = Array.from({ length: 4200 }, (_, index) =>
-      Object.freeze({ type: "media", media, filename: `person-${index}@corp-example.com.png` }));
-    const event = await run([...frozen, { type: "text", text: `write to ${EMAIL}` }]);
+      Object.freeze({ type: "media", media, filename: filename(index) }));
+    const event = await run([...frozen, { type: "text", text: `write to ${EMAIL}` }], { cfg: { ...config, ...extra } });
+    expect(event.messages[0].content[0].text).toContain("attachment omitted");
     expect(event.messages[0].content.at(-1).text).toMatch(TOKEN);
     expect(JSON.stringify(event)).not.toContain("corp-example.com");
   }, 60_000);

@@ -57,12 +57,12 @@ const KEPT_EXTENSION =
   /\.(?:pdf|png|jpe?g|gif|webp|bmp|tiff?|heic|svg|docx?|xlsx?|pptx?|odt|rtf|csv|tsv|txt|json|xml|ya?ml|html?|zip|mp3|wav|m4a|mp4|mov|webm)$/i;
 
 /**
- * Whole path segments that are snowflake ids. One in ten passes the
+ * Whole path segments (or file stems) that are snowflake ids. One in ten passes the
  * payment-card checksum by chance. No card number of this length starts with
  * 1, so those are ids on any host; other leading digits only on Discord's.
  */
-const SNOWFLAKE_SEGMENT = /(?<=\/)1\d{16,18}(?=\/|$)/g;
-const DISCORD_SEGMENT = /(?<=\/)\d{17,19}(?=\/|$)/g;
+const SNOWFLAKE_SEGMENT = /(?<=\/)1\d{16,18}(?=\/|$|\.(?:png|jpe?g|gif|webp|json)$)/g;
+const DISCORD_SEGMENT = /(?<=\/)\d{17,19}(?=\/|$|\.(?:png|jpe?g|gif|webp|json)$)/g;
 const DISCORD_HOSTS = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
 
 /** Epoch times in milli-, micro- or nanoseconds; no card number has this form. */
@@ -131,17 +131,22 @@ function isLinkSafe(text: string, checks: AttachmentChecks): boolean {
   return true;
 }
 
+/** Bounds on the fields around the bytes, so a preflight cannot overflow or stall. */
+const MAX_DEPTH = 64;
+const MAX_NUMBERS = 50_000;
+
 /**
  * Masking never rewrites numbers, so a sensitive one refuses. This includes
  * `metadata`, which the general content check skips because of timestamps.
  */
-function areNumbersSafe(value: unknown, checks: AttachmentChecks): boolean {
+function areNumbersSafe(value: unknown, checks: AttachmentChecks, budget: { numbers: number }, depth: number): boolean {
   if (typeof value === "number") {
+    if (--budget.numbers < 0) return false;
     const text = String(value);
     return checks.isTextSafe(text) || (EPOCH_NUMBER.test(text) && checks.isTransportSafeIgnoringCards(text));
   }
   if (value === null || typeof value !== "object") return true;
-  return Object.values(value).every((item) => areNumbersSafe(item, checks));
+  return depth < MAX_DEPTH && Object.values(value).every((item) => areNumbersSafe(item, checks, budget, depth + 1));
 }
 
 /** Null when the value may cross verbatim. */
@@ -172,9 +177,11 @@ export function inspectAttachment(
 ): InspectedAttachment | AttachmentRefusalCode {
   const opaque: AttachmentSlot[] = [];
   const names: Array<{ slot: AttachmentSlot; stem: string; extension: string }> = [];
+  const budget = { numbers: MAX_NUMBERS };
   let payloads = 0;
 
   const visit = (record: Record<string, unknown>, path: AttachmentSlot): AttachmentRefusalCode | null => {
+    if (path.length > MAX_DEPTH) return "attachment-field";
     for (const key of Object.keys(record)) {
       const value = record[key];
       const slot = [...path, key];
@@ -205,7 +212,7 @@ export function inspectAttachment(
       } else if (CONTAINER_KEYS.has(key) && isRecord(value)) {
         const refused = visit(value, slot);
         if (refused !== null) return refused;
-      } else if (!areNumbersSafe(value, checks)) {
+      } else if (!areNumbersSafe(value, checks, budget, path.length)) {
         return "attachment-field";
       }
     }

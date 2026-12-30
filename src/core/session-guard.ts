@@ -855,6 +855,8 @@ export function createGuardCore(
    */
   const canPublishAttachment = (live: unknown, plain: RecordLike, inspected: InspectedAttachment, checks: AttachmentChecks): boolean => {
     const skipped = new Set(inspected.opaque.map((slot) => JSON.stringify(slot)));
+    // The stem of these is masked even when the full name looks clean.
+    const rewritten = new Set(inspected.names.map((name) => JSON.stringify(name.slot)));
     const writable = (record: unknown, key: string): boolean => {
       if (record === null || typeof record !== "object") return false;
       const descriptor = Object.getOwnPropertyDescriptor(record, key);
@@ -875,7 +877,9 @@ export function createGuardCore(
           // A renamed inner key replaces the whole top-level field.
           if (hasUnsafeKey(value)) return key !== "media" && writable(live, key);
         }
-        if (typeof value === "string") return checks.isTextSafe(value) || writable(liveRecord, key);
+        if (typeof value === "string") {
+          return (!rewritten.has(JSON.stringify(slot)) && checks.isTextSafe(value)) || writable(liveRecord, key);
+        }
         if (value === null || typeof value !== "object") return true;
         const child = liveRecord !== null && typeof liveRecord === "object" ? (liveRecord as RecordLike)[key] : undefined;
         return check(child, value as RecordLike, slot);

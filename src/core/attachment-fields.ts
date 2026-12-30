@@ -5,8 +5,8 @@
  *
  * - opaque slots: inline bytes, plus links, ids and protocol values that were
  *   checked and found clean. They cross verbatim — rewriting one would break
- *   the request — so a sensitive one refuses the attachment instead. A file
- *   name whose only finding is a time read as a card number crosses too;
+ *   the request — so a sensitive one refuses the attachment instead. A
+ *   file name without a real finding crosses too (see isEverydayName);
  * - everything else (file name, title, metadata, unknown fields and object
  *   keys), which stays in the body and is masked like ordinary text.
  *
@@ -143,14 +143,22 @@ function isLinkSafe(text: string, checks: AttachmentChecks): boolean {
   return true;
 }
 
-/** A file name whose only finding is a time read as a card number. */
-function isTimestampedName(text: string, checks: AttachmentChecks): boolean {
-  const withoutTimes = text.replace(TIME_TEXT, "time");
-  return withoutTimes !== text && checks.isTextSafe(withoutTimes) && checks.isTransportSafeIgnoringCards(text);
-}
+/** `@` of a scale suffix before a build hash, at the end of a file stem. */
+const RETINA_HASH_AT = /@(?=\d(?:\.\d{1,2})?x\.[0-9a-f]{8,32}$)/i;
 
-/** Build hash after a scale suffix, at the end of a file stem. */
-const RETINA_HASH = /(@\d(?:\.\d{1,2})?x)\.[0-9a-f]{8,32}$/i;
+/**
+ * True when every finding in a file name is a time read as a card number or a
+ * scale suffix read as an email address. The stem is checked as well: a rule
+ * may match only without the extension. Everything but the `@` stays in the
+ * stem, so its other findings still count.
+ */
+function isEverydayName(name: string, stem: string, checks: AttachmentChecks): boolean {
+  return [name, stem.replace(RETINA_HASH_AT, "-")].every((text) => {
+    if (text === "" || checks.isTextSafe(text)) return true;
+    const withoutTimes = text.replace(TIME_TEXT, "time");
+    return withoutTimes !== text && checks.isTextSafe(withoutTimes) && checks.isTransportSafeIgnoringCards(text);
+  });
+}
 
 /** Bounds of the preflight, so hostile or odd metadata cannot overflow or stall it. */
 const MAX_DEPTH = 64;
@@ -233,16 +241,14 @@ export function inspectAttachment(
           opaque.push(slot);
           if (key === "file_id" || key === "id") payloads++;
         } else if (NAME_KEYS.has(key)) {
-          if (!checks.isTextSafe(value) && isTimestampedName(value, checks)) {
-            opaque.push(slot);
-            continue;
+          const extension = KEPT_EXTENSION.exec(value)?.[0] ?? "";
+          const stem = value.slice(0, value.length - extension.length);
+          if (isEverydayName(value, stem, checks)) {
+            // A clean name needs no protection from the masker.
+            if (!checks.isTextSafe(value)) opaque.push(slot);
+          } else if (extension !== "" && stem !== "" && !checks.isTextSafe(stem)) {
+            names.push({ slot, stem, extension });
           }
-          const extension = KEPT_EXTENSION.exec(value)?.[0];
-          if (extension === undefined) continue;
-          const stem = value.slice(0, -extension.length);
-          // Without its extension, `logo@2x.deadbeef` reads as an email address.
-          const plain = stem.replace(RETINA_HASH, "$1");
-          if (stem !== "" && !checks.isTextSafe(checks.isTextSafe(value) ? plain : stem)) names.push({ slot, stem, extension });
         }
         continue;
       }

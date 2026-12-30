@@ -244,6 +244,19 @@ describe("everyday names that resemble a card number or an email address", () =>
     expect((await send("responses", part)).sent).toEqual(part);
   });
 
+  it.each([
+    ["logo@2x.ab123456.png", "ab[0-9]{6}$", "ab123456"],
+    [`Screenshot ${EPOCH_MS} staff-12345.png`, "staff-[0-9]{5}$", "staff-12345"],
+    [`${EPOCH_MS}-staff-12345@2x.png`, "staff-[0-9]{5}(?=@2x$)", "staff-12345"],
+    [`Screenshot ${EPOCH_MS} logo@2x.ab123456.png`, "ab[0-9]{6}$", "ab123456"],
+    [`shot-${EPOCH_MS}.png`, "[0-9]{13}$", EPOCH_MS],
+  ])("still applies a rule that matches only the stem of %s", async (filename, pattern, secret) => {
+    const cfg = { ...config, custom_rules: [{ id: "code", pattern, severity: "HIGH", description: "code" }] as GuardConfig["custom_rules"] };
+    const { sent } = await send("responses", { type: "input_file", filename, file_data: PNG }, cfg);
+    expect(sent!.filename).toMatch(TOKEN);
+    expect(sent!.filename).not.toContain(secret);
+  });
+
   it("still catches real values next to them", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     for (const tail of [`${CARD_16}/${EPOCH_MS}.png`, `${EMAIL}/logo@2x.png`, `logo@2x.png-${EMAIL}`, `${AWS_ID}-${SPLIT_TIME}.png`, `${["bob", "2x.com"].join("@")}.png`]) {

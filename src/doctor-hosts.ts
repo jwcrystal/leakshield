@@ -165,7 +165,7 @@ export async function runDoctorCommand(args: readonly string[]): Promise<number>
     return report.status === "PROTECTED" || report.status === "PARTIAL" ? 0 : 1;
   }
   if (target === "claude-code") {
-    if (live) console.error("leakshield: starting Claude Code in this directory with your settings and hooks; no model is called.");
+    if (live) console.error("leakshield: the live check starts Claude Code in this directory with your settings and hooks; no model is called.");
     const checks = await runClaudeCodeDoctor(createClaudeCodeDoctorDeps(), { live });
     const capabilities = claudeCodeCapabilities(checks);
     const { exit, verdict } = claudeCodeVerdict(checks, capabilities);

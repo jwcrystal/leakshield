@@ -8,7 +8,7 @@
  */
 import { HOOK_FLAG, hookPort } from "./hook.js";
 
-/** Settings files, lowest precedence first: user, project, local, then managed. */
+/** One settings file. Lists are ordered lowest precedence first: user, project, local, managed. */
 export interface SettingsFile {
   file: string;
   managed: boolean;
@@ -73,13 +73,22 @@ function disabledBy(files: readonly SettingsFile[], hook: SettingsFile): string 
     return `disableAllHooks is set in ${switched.file}`;
   }
   if (hook.managed) return null;
+  // Managed files merge in order: a later value replaces, and lists add up.
+  let only: { file: string; value: unknown } | null = null;
+  let strictFile = "";
+  let strict: unknown = false;
   for (const { file, managed, value } of files) {
     if (!managed) continue;
-    if (value.allowManagedHooksOnly === true) return `allowManagedHooksOnly is set in ${file}`;
-    const strict = value.strictPluginOnlyCustomization;
-    if (strict === true || (Array.isArray(strict) && strict.includes("hooks"))) {
-      return `strictPluginOnlyCustomization covers hooks in ${file}`;
-    }
+    if (value.allowManagedHooksOnly !== undefined) only = { file, value: value.allowManagedHooksOnly };
+    const next = value.strictPluginOnlyCustomization;
+    if (next === undefined) continue;
+    strict = Array.isArray(next) && Array.isArray(strict) ? [...(strict as unknown[]), ...(next as unknown[])] : next;
+    strictFile = file;
+  }
+  // Claude Code reads a value it does not understand as the restrictive one.
+  if (only !== null && only.value !== false) return `allowManagedHooksOnly is set in ${only.file}`;
+  if (strict !== false && !(Array.isArray(strict) && !strict.includes("hooks"))) {
+    return `strictPluginOnlyCustomization covers hooks in ${strictFile}`;
   }
   return null;
 }

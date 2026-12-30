@@ -103,11 +103,11 @@ The proxy keeps mappings in memory only. After a restart, assistant text in Clau
 - A hook that is disabled or set up so that a tool could run without it: a failure, exit code 1. It checks the matcher, `onFailure`, `timeout`, the port, `if`, `async`, `disableAllHooks`, `allowManagedHooksOnly`, `strictPluginOnlyCustomization` and the Claude Code version.
 - A correct entry: a warning that it is not verified to run. The files cannot prove it: policy from a server or device management, and hooks from plugins, are not in them.
 
-`--live` proves it. The doctor starts your Claude Code (`claude -p`) with your settings, but sends its requests to a stand-in inside the doctor, with a synthetic key. The stand-in asks for one `echo` of a placeholder that no session knows, and the check passes only when the refusal of the running proxy comes back. No model is called and no session is saved. Things to know:
+`--live` proves it. The doctor starts your Claude Code (`claude -p`) with your settings, but sends its requests to a stand-in inside the doctor, with a synthetic key. The stand-in asks for one `echo` of a placeholder that no session knows, then for a call to a test MCP tool with a random name that the doctor serves itself. The check passes only when LeakShield refuses both. No model is called and no session is saved. Things to know:
 
 - Your other hooks run too, and `claude -p` does not ask whether you trust the directory. Use it only in a directory you trust.
-- If managed settings set `ANTHROPIC_BASE_URL`, they win over the stand-in: the short test prompt then goes there, with the synthetic key, and the result is "not verified".
-- It tests one `Bash` call. That the hook covers other tools follows from its matcher, and another hook that rewrites the same call can still undo a restoration.
+- Managed settings win over the address of the stand-in and could send the test request, with your `CLAUDE.md` and a managed key, to another server. So Claude Code is not started, and the result stays "not verified", when a managed file sets `env`, `policyHelper` or `wslInheritsWindowsSettings` or cannot be read, and when policy exists that the doctor does not read: the server cache `remote-settings.json`, a macOS configuration profile, or the Windows registry (also under WSL).
+- It tests `Bash` and one MCP tool. That the hook covers other tools follows from its matcher, and another hook that rewrites the same call can still undo a restoration.
 
 `claude-code-mcp` lists the MCP servers in `.mcp.json` and `.claude.json` and says whether calls to them with a placeholder are refused. Servers from plugins or your account are not listed.
 

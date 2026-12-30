@@ -3,7 +3,7 @@
 // what the doctor and its verdict make of both. The live check runs here
 // against a small stand-in for Claude Code; the real one is driven by
 // scripts/e2e/claude-code/tools.mjs.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -12,6 +12,7 @@ import { claudeCodeCapabilities, CLAUDE_CODE_CAPABILITIES } from "../src/adapter
 import { runClaudeCodeDoctor, type ClaudeCodeDoctorDeps } from "../src/adapters/claude-code/doctor.js";
 import { runHookProbe, type HookProbeResult } from "../src/adapters/claude-code/hook-probe.js";
 import { startClaudeCodeProxy } from "../src/adapters/claude-code/proxy.js";
+import { hiddenPolicySources, localSettingsDir, managedSettingsFiles } from "../src/adapters/claude-code/settings-sources.js";
 import { claudeCodeVerdict, runDoctorCommand } from "../src/doctor-hosts.js";
 import { doctorExitCode, type DoctorReport } from "../src/doctor-report.js";
 import { assertCapabilities } from "../src/types/capabilities.js";
@@ -36,6 +37,8 @@ interface Setup {
   env?: Record<string, string>;
   probe?: HookProbeResult["outcome"];
   live?: boolean;
+  hiddenPolicy?: string[];
+  localDir?: string;
 }
 async function doctor(setup: Setup = {}) {
   let probes = 0;
@@ -46,6 +49,8 @@ async function doctor(setup: Setup = {}) {
     readIfExists: (file) => files[file] ?? null,
     probeProxy: async () => (setup.proxy === false ? { ok: false, reason: "unreachable" } : { ok: true, upstream: null }),
     managedSettingsFiles: () => [MANAGED, DROP_IN],
+    hiddenPolicySources: () => setup.hiddenPolicy ?? [],
+    localSettingsDir: () => setup.localDir ?? CWD,
     probeHook: async () => { probes += 1; return { outcome: setup.probe ?? "active" }; },
     env: { ANTHROPIC_BASE_URL: setup.baseUrl ?? "http://127.0.0.1:8787", ...setup.env },
     cwd: CWD,
@@ -106,8 +111,10 @@ describe("tool hook settings", () => {
     ["disableAllHooks in a more specific file", { files: { [user]: hooks(), [local]: { disableAllHooks: true } } }, "disableAllHooks"],
     ["disableAllHooks in managed settings", { files: { [MANAGED]: { ...hooks(), disableAllHooks: true } } }, "disableAllHooks"],
     ["allowManagedHooksOnly", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: true } } }, "allowManagedHooksOnly"],
-    ["allowManagedHooksOnly loosened by a later file", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: true }, [DROP_IN]: { allowManagedHooksOnly: false } } }, "allowManagedHooksOnly"],
+    ["allowManagedHooksOnly turned on by a later file", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: false }, [DROP_IN]: { allowManagedHooksOnly: true } } }, "allowManagedHooksOnly"],
+    ["disableAllHooks in the repository root's local settings", { localDir: "/work", files: { [user]: hooks(), "/work/.claude/settings.local.json": { disableAllHooks: true } } }, "disableAllHooks"],
     ["strictPluginOnlyCustomization", { files: { [user]: hooks(), [DROP_IN]: { strictPluginOnlyCustomization: ["hooks"] } } }, "strictPluginOnlyCustomization"],
+    ["strictPluginOnlyCustomization lists that add up", { files: { [user]: hooks(), [MANAGED]: { strictPluginOnlyCustomization: ["hooks"] }, [DROP_IN]: { strictPluginOnlyCustomization: ["skills"] } } }, "strictPluginOnlyCustomization"],
     ["a Claude Code without onFailure", { version: "2.1.294 (Claude Code)" }, "2.1.295"],
     ["an unreadable version", { version: "dev" }, "2.1.295"],
   ])("fails on %s and does not start Claude Code", async (_name, setup, reason) => {
@@ -123,6 +130,7 @@ describe("tool hook settings", () => {
     ["a disableAllHooks that a more specific file turns back on", { files: { [user]: { ...hooks(), disableAllHooks: true }, [project]: { disableAllHooks: false } } }],
     ["a managed hook when only the user disables hooks", { files: { [MANAGED]: hooks(), [user]: { disableAllHooks: true } } }],
     ["a managed hook under allowManagedHooksOnly", { files: { [DROP_IN]: hooks(), [MANAGED]: { allowManagedHooksOnly: true } } }],
+    ["allowManagedHooksOnly turned off by a later file", { files: { [user]: hooks(), [MANAGED]: { allowManagedHooksOnly: true }, [DROP_IN]: { allowManagedHooksOnly: false } } }],
     ["allowManagedHooksOnly where it has no effect", { files: { [user]: { ...hooks(), allowManagedHooksOnly: true } } }],
     ["one correct registration beside a broken one", { files: { [user]: hooks({ ...HOOK, onFailure: undefined }), [project]: hooks() } }],
     ["the first version with onFailure", { version: "2.1.295 (Claude Code)" }],
@@ -148,7 +156,7 @@ describe("live hook check in the doctor", () => {
   });
 
   it.each<[HookProbeResult["outcome"], "fail" | "warn"]>([
-    ["no-answer", "fail"], ["hook-failed", "fail"], ["not-refused", "fail"], ["no-tool-call", "warn"], ["timeout", "warn"],
+    ["no-answer", "fail"], ["hook-failed", "fail"], ["not-refused", "fail"], ["not-every-tool", "fail"], ["bash-only", "warn"], ["no-tool-call", "warn"], ["timeout", "warn"],
   ])("never reports %s as working", async (probe, state) => {
     const { hook, checks } = await doctor({ live: true, probe });
     expect(hook?.state).toBe(state);
@@ -165,12 +173,26 @@ describe("live hook check in the doctor", () => {
   });
 
   it("does not start Claude Code when requests do not go through the proxy", async () => {
-    for (const setup of [{ proxy: false }, { env: { CLAUDE_CODE_USE_BEDROCK: "1" } }, { env: { CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: "1" } }]) {
+    for (const setup of [{ proxy: false }, { env: { CLAUDE_CODE_USE_BEDROCK: "1" } }, { env: { CLAUDE_CODE_USE_MANTLE: "1" } }, { env: { CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: "1" } }]) {
       const { hook, probes } = await doctor({ ...setup, live: true });
       expect(probes()).toBe(0);
       expect(hook?.state).toBe("warn");
       expect(hook?.detail).toContain("not verified");
     }
+  });
+
+  it.each<[string, Setup]>([
+    ["a policy it cannot read", { hiddenPolicy: ["/c/remote-settings.json"] }],
+    ["managed variables", { files: { [user]: hooks(), [MANAGED]: { env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:8787" } } } }],
+    ["a managed policy helper", { files: { [user]: hooks(), [DROP_IN]: { policyHelper: { path: "/x" } } } }],
+    ["a managed file that is not JSON", { files: { [user]: hooks(), [MANAGED]: "{" } }],
+  ])("does not start Claude Code under %s, which could send the test elsewhere", async (_name, setup) => {
+    const { hook, checks, probes } = await doctor({ ...setup, live: true });
+    expect(probes()).toBe(0);
+    expect(hook?.state).toBe("warn");
+    expect(hook?.detail).toContain("not verified");
+    expect(hook?.detail).toContain("managed");
+    expect(claudeCodeCapabilities(checks).surfaces.toolArgs.state).toBe("unknown");
   });
 
   it("names the missing hook in the verdict instead of a general partial coverage", async () => {
@@ -200,6 +222,54 @@ describe("live hook check in the doctor", () => {
   it("refuses --live for a host that has no live check", async () => {
     expect(await runDoctorCommand(["--doctor", "pi", "--live"])).toBe(2);
     expect(await runDoctorCommand(["--doctor=opencode", "--live"])).toBe(2);
+  });
+});
+
+describe("local settings location", () => {
+  it("uses the repository root, and the main checkout for a worktree", () => {
+    const base = mkdtempSync(path.join(tmpdir(), "leakshield-local-"));
+    try {
+      const repo = path.join(base, "repo");
+      const child = path.join(repo, "a", "b");
+      mkdirSync(child, { recursive: true });
+      expect(localSettingsDir(child, "/home/u")).toBe(child);
+      mkdirSync(path.join(repo, ".git", "worktrees", "w"), { recursive: true });
+      const root = process.platform === "win32" ? child : repo;
+      expect(localSettingsDir(child, "/home/u")).toBe(root);
+      expect(localSettingsDir(child, repo)).toBe(child);
+      const tree = path.join(base, "w", "sub");
+      mkdirSync(tree, { recursive: true });
+      writeFileSync(path.join(repo, ".git", "worktrees", "w", "commondir"), "../..\n");
+      writeFileSync(path.join(base, "w", ".git"), `gitdir: ${path.join(repo, ".git", "worktrees", "w")}\n`);
+      expect(localSettingsDir(tree, "/home/u")).toBe(process.platform === "win32" ? tree : repo);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("policy the doctor cannot read", () => {
+  it.skipIf(process.platform !== "linux")("reports a server cache and an unreadable policy, and nothing on a clean machine", () => {
+    const base = mkdtempSync(path.join(tmpdir(), "leakshield-policy-"));
+    try {
+      const configDir = path.join(base, "config");
+      const dir = path.join(base, "managed");
+      mkdirSync(configDir);
+      expect(hiddenPolicySources(configDir, dir)).toEqual([]);
+      const cache = path.join(configDir, "remote-settings.json");
+      writeFileSync(cache, "{}");
+      expect(hiddenPolicySources(configDir, dir)).toEqual([cache]);
+      rmSync(cache);
+      mkdirSync(path.join(dir, "managed-settings.d"), { recursive: true });
+      for (const name of ["20-b.json", "10-a.json", ".hidden.json", "x.txt"]) writeFileSync(path.join(dir, "managed-settings.d", name), "{}");
+      expect(managedSettingsFiles(dir).map((file) => path.basename(file))).toEqual(["managed-settings.json", "10-a.json", "20-b.json"]);
+      expect(hiddenPolicySources(configDir, dir)).toEqual([]);
+      // A link that leads nowhere exists but cannot be read, for root as well.
+      symlinkSync(path.join(base, "gone"), path.join(dir, "managed-settings.json"));
+      expect(hiddenPolicySources(configDir, dir)).toEqual([path.join(dir, "managed-settings.json")]);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });
 
@@ -248,7 +318,11 @@ if (fake.mode === "exit") process.exit(3);
 if (fake.mode === "hang") { setInterval(() => {}, 1000); await new Promise(() => {}); }
 const base = settings.env.ANTHROPIC_BASE_URL;
 const messages = [{ role: "user", content: "x" }];
-const tools = [{ name: "Bash" }];
+const [server, mcp] = Object.entries(JSON.parse(at("--mcp-config")).mcpServers)[0];
+const rpc = async (method, params) => (await (await fetch(mcp.url, { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) })).json()).result;
+await rpc("initialize", { protocolVersion: "2025-06-18" });
+const listed = (await rpc("tools/list", {})).tools.map((t) => ({ name: "mcp__" + server + "__" + t.name }));
+const tools = [{ name: "Bash" }, ...(fake.mcp === false ? [] : listed)];
 const ask = async (body) => {
   const text = await (await fetch(base + "/v1/messages?beta=true", { method: "POST", body: JSON.stringify(body) })).text();
   if (!body.stream) return JSON.parse(text).content[0];
@@ -259,14 +333,16 @@ const ask = async (body) => {
 };
 const title = await ask({ messages, stream: false });
 if (title.type !== "text") throw new Error("a request without tools got a tool call");
+for (;;) {
 const call = await ask({ messages, tools, stream: fake.stream });
-const hook = fake.hook && spawnSync(fake.hook[0], fake.hook.slice(1), {
+if (call.type === "text") break;
+const hook = fake.hook && (call.name === "Bash" || !fake.bashOnly) && spawnSync(fake.hook[0], fake.hook.slice(1), {
   input: JSON.stringify({ hook_event_name: "PreToolUse", session_id: "s-1", tool_name: call.name, tool_input: call.input }), encoding: "utf8",
 });
-let content = fake.result ?? "echoed " + call.input.command;
+let content = fake.result ?? "echoed " + JSON.stringify(call.input);
 if (hook) content = hook.status === 2 ? hook.stderr : JSON.parse(hook.stdout).hookSpecificOutput.permissionDecisionReason;
-messages.push({ role: "assistant", content: [call] }, { role: "user", content: [{ type: "tool_result", tool_use_id: call.id, content: fake.blocks ? [{ type: "text", text: content }] : content }] });
-await ask({ messages, tools, stream: fake.stream });
+messages.push({ role: "assistant", content: [call] }, { role: "user", content: [{ type: "tool_result", tool_use_id: call.id, is_error: fake.hook !== undefined || fake.result !== undefined, content: fake.blocks ? [{ type: "text", text: content }] : content }] });
+}
 `;
 
 describe("live hook check", () => {
@@ -300,6 +376,10 @@ describe("live hook check", () => {
     cleanups.push(() => proxy.close());
     const port = String((proxy.server.address() as AddressInfo).port);
     expect((await run({ hook: hook("--port", port), home, stream, blocks })).result).toEqual({ outcome: "active" });
+    // A hook that answers for Bash alone, or an MCP tool that was not offered,
+    // does not show that every tool is covered.
+    expect((await run({ hook: hook("--port", port), home, stream, bashOnly: true })).result).toEqual({ outcome: "not-every-tool" });
+    expect((await run({ hook: hook("--port", port), home, stream, mcp: false })).result).toEqual({ outcome: "bash-only" });
     expect(upstream).toBe(0);
   }, 20_000);
 

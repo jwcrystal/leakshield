@@ -9,6 +9,7 @@ import {
   loadConfig,
   type EncodingDepthSummary,
 } from "../../config/loader.js";
+import { hiddenPolicySources, localSettingsDir, managedSettingsFiles } from "./settings-sources.js";
 import { runHookProbe, type HookProbeOutcome, type HookProbeResult } from "./hook-probe.js";
 import { checkHookRegistration, isRecord, type SettingsFile } from "./hook-settings.js";
 import { DEFAULT_PROXY_HOST, DEFAULT_PROXY_PORT, HEALTH_PATH, HEALTH_SERVICE } from "./proxy.js";
@@ -21,6 +22,10 @@ export interface ClaudeCodeDoctorDeps {
   probeProxy(baseUrl: string): Promise<ProxyProbe>;
   /** Policy files in the order Claude Code applies them. */
   managedSettingsFiles?(): string[];
+  /** Policy that is or may be in force and whose content the doctor cannot read. */
+  hiddenPolicySources?(): string[];
+  /** Where Claude Code keeps the local settings of `cwd`, besides `cwd` itself. */
+  localSettingsDir?(): string;
   /** Starts Claude Code; called only for a live check. */
   probeHook?(): Promise<HookProbeResult>;
   env: Readonly<Record<string, string | undefined>>;
@@ -32,6 +37,8 @@ export interface ClaudeCodeDoctorDeps {
 
 const PROXY_URL = `http://${DEFAULT_PROXY_HOST}:${DEFAULT_PROXY_PORT}`;
 const ALTERNATE_PROVIDERS = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
+/** Other switches in Claude Code 2.1.358 whose routing is not tested; they keep the live check from starting. */
+const UNTESTED_PROVIDERS = ["CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_GATEWAY"];
 
 /**
  * Depth of the config the proxy uses when it is started without --config.
@@ -45,18 +52,6 @@ export function claudeCodeEncodingDepth(cwd: string): EncodingDepthSummary | nul
   } catch {
     return null;
   }
-}
-
-function managedSettingsFiles(): string[] {
-  const dir = process.platform === "darwin" ? "/Library/Application Support/ClaudeCode"
-    : process.platform === "win32" ? "C:\\Program Files\\ClaudeCode"
-      : "/etc/claude-code";
-  const dropIns = path.join(dir, "managed-settings.d");
-  let names: string[] = [];
-  try {
-    names = fs.readdirSync(dropIns).filter((name) => name.endsWith(".json") && !name.startsWith(".")).sort();
-  } catch { /* no drop-in directory */ }
-  return [path.join(dir, "managed-settings.json"), ...names.map((name) => path.join(dropIns, name))];
 }
 
 export function createClaudeCodeDoctorDeps(): ClaudeCodeDoctorDeps {
@@ -91,6 +86,8 @@ export function createClaudeCodeDoctorDeps(): ClaudeCodeDoctorDeps {
       }
     },
     managedSettingsFiles,
+    hiddenPolicySources: () => hiddenPolicySources(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude")),
+    localSettingsDir: () => localSettingsDir(process.cwd(), os.homedir()),
     probeHook: () => runHookProbe({ cwd: process.cwd(), env: process.env }),
     env: process.env,
     cwd: process.cwd(),
@@ -109,13 +106,18 @@ interface EnvSource {
   env: Record<string, unknown>;
 }
 
-/** Every settings file that exists, lowest precedence first: user, project, local, managed. */
+/**
+ * Every settings file that exists, lowest precedence first: user, project,
+ * local, managed. Local settings at the repository root win over those in a
+ * subdirectory (observed with Claude Code 2.1.358).
+ */
 function readSettings(deps: ClaudeCodeDoctorDeps): { settings: SettingsFile[]; broken: string[] } {
   const configDir = deps.env.CLAUDE_CONFIG_DIR || path.join(deps.home, ".claude");
+  const localDirs = new Set([deps.cwd, deps.localSettingsDir?.() ?? deps.cwd]);
   const files = [
     { file: path.join(configDir, "settings.json"), managed: false },
     { file: path.join(deps.cwd, ".claude", "settings.json"), managed: false },
-    { file: path.join(deps.cwd, ".claude", "settings.local.json"), managed: false },
+    ...[...localDirs].map((dir) => ({ file: path.join(dir, ".claude", "settings.local.json"), managed: false })),
     ...(deps.managedSettingsFiles?.() ?? []).map((file) => ({ file, managed: true })),
   ];
   const settings: SettingsFile[] = [];
@@ -126,11 +128,26 @@ function readSettings(deps: ClaudeCodeDoctorDeps): { settings: SettingsFile[]; b
     try {
       const value: unknown = JSON.parse(raw);
       if (isRecord(value)) settings.push({ file, managed, value });
+      else broken.push(file);
     } catch {
       broken.push(file);
     }
   }
   return { settings, broken };
+}
+
+/**
+ * Managed settings that could send the live check's requests elsewhere: their
+ * `env` wins over the stand-in address the check passes to Claude Code.
+ */
+function redirectingPolicy(deps: ClaudeCodeDoctorDeps, settings: readonly SettingsFile[], broken: readonly string[]): string[] {
+  const managed = new Set(deps.managedSettingsFiles?.() ?? []);
+  return [
+    ...settings.filter(({ file, value }) => managed.has(file)
+      && ["env", "policyHelper", "wslInheritsWindowsSettings"].some((key) => value[key] !== undefined)).map(({ file }) => file),
+    ...broken.filter((file) => managed.has(file)),
+    ...(deps.hiddenPolicySources?.() ?? []),
+  ];
 }
 
 /** Claude Code applies settings `env` over the shell. Highest precedence first. */
@@ -188,6 +205,16 @@ const PROBE_FINDINGS: Readonly<Record<Exclude<HookProbeOutcome, "active">, { sta
     text: "a test call with an unknown placeholder was not refused by LeakShield, so the hook did not run.",
     fix: `Run /hooks inside Claude Code to see which hooks are on, and compare the entry with ${HOOK_GUIDE}.`,
   },
+  "not-every-tool": {
+    state: "fail",
+    text: "the hook refused a Bash call but not a call to a test MCP tool, so it does not run for every tool.",
+    fix: `Run /hooks inside Claude Code to see which entry answers, and compare it with ${HOOK_GUIDE}.`,
+  },
+  "bash-only": {
+    state: "warn",
+    text: "a Bash call was refused, but Claude Code did not make the test call to an MCP tool.",
+    fix: "Check that no policy or setting blocks MCP servers, then try again.",
+  },
   "no-tool-call": {
     state: "warn",
     text: "Claude Code ended without making the test call.",
@@ -206,6 +233,7 @@ async function toolHookCheck(
   version: string,
   proxyPort: number | null,
   live: "off" | "on" | "no-proxy",
+  policy: readonly string[],
 ): Promise<DoctorCheck> {
   const id = TOOL_HOOK_CHECK;
   const found = checkHookRegistration(settings, version, proxyPort);
@@ -217,11 +245,19 @@ async function toolHookCheck(
       fix: `Correct the hook entry as shown in ${HOOK_GUIDE}.`,
     };
   }
-  if (live === "on" && deps.probeHook !== undefined) {
+  if (live === "on" && policy.length > 0 && found.state === "registered") {
+    return {
+      id,
+      state: "warn",
+      detail: `The hook is registered in ${found.file} but not verified to run; Claude Code was not started, because managed settings could send the test request elsewhere: ${policy.join(", ")}.`,
+      fix: "Test the hook by hand with a synthetic value, or ask whoever manages this machine.",
+    };
+  }
+  if (live === "on" && policy.length === 0 && deps.probeHook !== undefined) {
     const { outcome } = await deps.probeHook();
-    if (outcome === "active") {
+    if (outcome === "active" || (found.state === "absent" && (outcome === "not-every-tool" || outcome === "bash-only"))) {
       if (found.state === "registered") {
-        return { id, state: "ok", detail: `Claude Code ran the hook from ${found.file}, and the proxy refused a Bash call with an unknown placeholder.` };
+        return { id, state: "ok", detail: `Claude Code ran the hook from ${found.file}, and LeakShield refused a Bash call and an MCP call with an unknown placeholder.` };
       }
       return {
         id,
@@ -309,7 +345,7 @@ export async function runClaudeCodeDoctor(
     checks.push({
       id: "claude-code-settings",
       state: "warn",
-      detail: `${file} is not valid JSON; its settings were not read.`,
+      detail: `${file} is not a valid JSON object; its settings were not read.`,
       fix: "Fix the syntax, then rerun this doctor.",
     });
   }
@@ -333,10 +369,11 @@ export async function runClaudeCodeDoctor(
     });
   }
 
-  const bypassed = checks.some((check) => check.id === "claude-code-provider" || check.id === "claude-code-host-managed");
+  const bypassed = checks.some((check) => check.id === "claude-code-provider" || check.id === "claude-code-host-managed")
+    || UNTESTED_PROVIDERS.some((key) => effective(sources, key) !== null);
   const addHookChecks = async (proxyPort: number | null, proxied: boolean): Promise<void> => {
     const live = !options.live ? "off" : proxied && !bypassed ? "on" : "no-proxy";
-    const hook = await toolHookCheck(deps, settings, version, proxyPort, live);
+    const hook = await toolHookCheck(deps, settings, version, proxyPort, live, live === "on" ? redirectingPolicy(deps, settings, broken) : []);
     checks.push(hook);
     const mcp = mcpCheck(deps, hook.state === "ok");
     if (mcp !== null) checks.push(mcp);

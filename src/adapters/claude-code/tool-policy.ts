@@ -13,6 +13,10 @@ import { types } from "node:util";
 import type { HostToolPolicy, RecordLike } from "../../core/session-guard.js";
 import { isShellTool, keyPolicy } from "../../core/tool-restore-policy.js";
 
+/** Refusal of a tool that has no restore rule, which includes every MCP tool. */
+export const TOOL_NOT_ELIGIBLE =
+  "this tool is not one LeakShield can pass protected values to, and its arguments contain a placeholder.";
+
 /** Tools that run locally, with the fields that may be restored. */
 const RESTORED_FIELDS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["Read", new Set(["file_path"])],
@@ -89,6 +93,6 @@ export const claudeCodeToolPolicy: HostToolPolicy = {
       throw refusal(`a placeholder is outside the arguments of \`${tool}\` that may hold one (${[...allowed].join(", ")}).`);
     }
     // The name of an unlisted tool is not repeated: it can hold sensitive text.
-    throw refusal("this tool is not one LeakShield can pass protected values to, and its arguments contain a placeholder.");
+    throw refusal(TOOL_NOT_ELIGIBLE);
   },
 };

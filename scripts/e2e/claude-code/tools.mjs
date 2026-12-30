@@ -14,7 +14,7 @@
 // Run `npm run build` first.
 // Usage: node scripts/e2e/claude-code/tools.mjs [--only a,b] [--allow-network]
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -311,7 +311,36 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       check("the API key and the canary are not printed, and nothing went upstream", !result.out.includes(API_KEY) && records.length === 0, records.map((r) => r.url));
       check("no session is saved", transcript().length === 0);
     }
-    // Only a live run can tell this one: the settings are correct, but another
+    const live = [cli, "--doctor", "claude-code", "--live"];
+    // Local settings of a subdirectory come from the repository root.
+    begin("doctor-repository-root", on);
+    const top = work;
+    mkdirSync(path.join(top, ".claude"), { recursive: true });
+    writeFileSync(path.join(top, ".claude", "settings.local.json"), '{"disableAllHooks":true}');
+    execFileSync("git", ["init", "-q", top]);
+    work = path.join(top, "sub");
+    mkdirSync(work);
+    const nested = await withProxy(() => run(process.execPath, live));
+    work = top;
+    check("hooks turned off at the repository root fail from a subdirectory", nested.code === 1 && nested.out.includes("disableAllHooks is set in"), nested.out);
+
+    // Managed variables win over the stand-in address, so nothing may start.
+    // Their address is the proxy here: a started Claude Code would show up as a
+    // request at the stub.
+    begin("doctor-managed-env", on);
+    const policy = path.join(home, "managed-settings.json");
+    writeFileSync(policy, JSON.stringify({ env: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${PROXY_PORT}`, ANTHROPIC_API_KEY: API_KEY } }));
+    const mounted = `set -e; mkdir "$1/etc"; mount --rbind /etc "$1/etc"; mount -t tmpfs none /etc
+      cp -a "$1/etc/." /etc/ 2>/dev/null || true; mkdir -p /etc/claude-code; cp "$2" /etc/claude-code/managed-settings.json; shift 2; exec "$@"`;
+    const inPolicy = (...command) => withProxy(() => run("unshare", ["-rm", "sh", "-c", mounted, "sh", home, policy, ...command]));
+    const direct = await inPolicy("claude", "-p", "hi", "--settings", JSON.stringify({ env: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${DEAD_PORT}` } }));
+    check("control: managed variables do win over --settings", records.some((r) => r.url.startsWith("/v1/messages")), direct.out);
+    rmdirSync(path.join(home, "etc"));
+    records = [];
+    const managed = await inPolicy(process.execPath, ...live);
+    check("managed variables keep Claude Code from starting", managed.code === 0 && managed.out.includes("Claude Code was not started") && records.length === 0, managed.out);
+
+    // Only a live run can tell these: the settings are correct, but another
     // setting source that the doctor does not read turns hooks off.
     begin("doctor-hidden", on);
     const bin = path.join(home, "bin");
@@ -320,9 +349,18 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     writeFileSync(path.join(bin, "claude"), `#!/bin/sh\nCLAUDE_CODE_SIMPLE=1 exec "${real}" "$@"\n`, { mode: 0o755 });
     const before = process.env.PATH;
     process.env.PATH = `${bin}:${before}`;
-    const hidden = await withProxy(() => run(process.execPath, [cli, "--doctor", "claude-code", "--live"]));
-    process.env.PATH = before;
+    const hidden = await withProxy(() => run(process.execPath, live));
     check("correct settings with hooks off elsewhere fail", hidden.code === 1 && hidden.out.includes("was not refused by LeakShield"), hidden.out);
+    // The visible entry covers every tool, but the one in force covers Bash.
+    const other = path.join(home, "other-config");
+    mkdirSync(other);
+    const narrow = hookEntry();
+    narrow.hooks.PreToolUse[0].matcher = "Bash";
+    writeFileSync(path.join(other, "settings.json"), JSON.stringify(narrow));
+    writeFileSync(path.join(bin, "claude"), `#!/bin/sh\nCLAUDE_CONFIG_DIR="${other}" exec "${real}" "$@"\n`, { mode: 0o755 });
+    const partial = await withProxy(() => run(process.execPath, live));
+    process.env.PATH = before;
+    check("a hook that covers only Bash fails", partial.code === 1 && partial.out.includes("does not run for every tool"), partial.out);
   },
 };
 

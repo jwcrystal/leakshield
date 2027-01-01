@@ -54,8 +54,10 @@ import { walkSchemaStrings } from "../decision/schema-strings.js";
 import { createRecoveringSseStream } from "./sse-recovery.js";
 import { walkContentNumbers } from "./numeric-content.js";
 import {
+  areNumbersSafe,
   createNumberCheck,
   inspectAttachment,
+  isBase64Text,
   type AttachmentChecks,
   type AttachmentRefusalCode,
   type AttachmentSlot,
@@ -575,18 +577,97 @@ function chatCompletionsAttachmentParts(body: Record<string, unknown>): Array<Re
   return out;
 }
 
+/**
+ * The records inside an Anthropic `document` block that hold bytes, a link or
+ * a file id, or null when its source is not a supported shape. Only these are
+ * treated as attachments; the title, context and any document text stay in the
+ * body and are masked. Source keys are matched exactly and each value must have
+ * the form its type names, so nothing else can travel as opaque data.
+ */
+function anthropicDocumentPayloads(block: Record<string, unknown>): Array<Record<string, unknown>> | null {
+  const source = block.source;
+  if (!isRecord(source)) return null;
+  const has = (...keys: string[]): boolean =>
+    Object.keys(source).length === keys.length + 1 && keys.every((key) => typeof source[key] === "string");
+  switch (source.type) {
+    case "base64":
+      return has("media_type", "data") && source.media_type === "application/pdf" && isBase64Text(source.data as string)
+        ? [source]
+        : null;
+    case "url":
+      return has("url") && /^https?:\/\//i.test(source.url as string) && URL.canParse(source.url as string) ? [source] : null;
+    case "file":
+      return has("file_id") ? [source] : null;
+    case "text":
+      return has("media_type", "data") && source.media_type === "text/plain" ? [] : null;
+    case "content": {
+      if (has("content")) return [];
+      if (Object.keys(source).length !== 2 || !Array.isArray(source.content)) return null;
+      const images: Array<Record<string, unknown>> = [];
+      for (const part of source.content) {
+        if (!isRecord(part)) return null;
+        if (part.type === "image") images.push(part);
+        else if (part.type !== "text" || typeof part.text !== "string") return null;
+      }
+      return images;
+    }
+    default:
+      return null;
+  }
+}
+
+const DOCUMENT_SOURCE_HINT =
+  "the document source is not supported; send a PDF as base64, a link or a file id, or send plain text";
+
+/** Refuses a `document` block under "block", and an unsupported source under "allow". */
+function validateAnthropicDocument(block: Record<string, unknown>, allowAttachments: boolean, code: string): void {
+  if (!allowAttachments) throw new Error(refusal(code, ATTACHMENT_BLOCK_REFUSAL));
+  if (anthropicDocumentPayloads(block) === null) {
+    throw new Error(refusal("anthropic-document-source", DOCUMENT_SOURCE_HINT));
+  }
+}
+
 /** Anthropic Messages: content blocks, plus the parts inside a tool_result. */
-function anthropicAttachmentParts(body: Record<string, unknown>): Array<Record<string, unknown>> {
+function anthropicContentParts(body: Record<string, unknown>): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = [];
   if (!Array.isArray(body.messages)) return out;
   for (const message of body.messages) {
     if (!isRecord(message) || !Array.isArray(message.content)) continue;
-    out.push(...attachmentPartsIn(message.content));
     for (const block of message.content) {
-      if (isRecord(block) && block.type === "tool_result") out.push(...attachmentPartsIn(block.content));
+      if (!isRecord(block)) continue;
+      out.push(block);
+      if (block.type === "tool_result" && Array.isArray(block.content)) out.push(...block.content.filter(isRecord));
     }
   }
   return out;
+}
+
+/** Attachment records of a request, including those inside document blocks. */
+function anthropicAttachmentParts(body: Record<string, unknown>): Array<Record<string, unknown>> {
+  return anthropicContentParts(body).flatMap((part) =>
+    part.type === "document" ? (anthropicDocumentPayloads(part) ?? []) : attachmentPartsIn([part]),
+  );
+}
+
+/**
+ * Masking never rewrites numbers, and the general content check skips
+ * `metadata` and similar keys. A document is inspected by its source alone, so
+ * the numbers of the whole block are checked here, as for any attachment. A
+ * file id that an earlier layer masked no longer names a file, so it refuses too.
+ */
+function refuseUnsafeDocumentFields(
+  service: TransportMaskingService,
+  sessionID: string,
+  body: Record<string, unknown>,
+): void {
+  const documents = anthropicContentParts(body).filter((part) => part.type === "document");
+  if (documents.length === 0) return;
+  const checks = attachmentChecks(service, sessionID);
+  const maskedFileId = ({ source }: Record<string, unknown>): boolean =>
+    isRecord(source) && typeof source.file_id === "string" && containsTokenPrefix(source.file_id);
+  if (documents.some((block) => maskedFileId(block) || !areNumbersSafe(block, checks))) {
+    throw new Error(refusal("attachment-field", ATTACHMENT_FIELD_HINTS["attachment-field"]));
+  }
 }
 
 /** Roles a type-less Responses input item may carry as a message. */
@@ -1115,10 +1196,10 @@ export async function remaskChatCompletionsRequest(
 /**
  * Validates an Anthropic Messages request body: top-level `system` (string or
  * text blocks), `messages` with content blocks (text | tool_use |
- * tool_result, whose parts are text or a bare tool_reference), flat `tools` ({name, description?, input_schema}). Images,
- * documents, thinking blocks (unless the service sets anthropicThinking
- * "mask"), and any unknown block type refuse — never pass
- * tokenized or unscanned content through the wire boundary.
+ * tool_result, whose parts are text or a bare tool_reference), flat `tools` ({name, description?, input_schema}). Images
+ * and documents (unless attachments are allowed), thinking blocks (unless the
+ * service sets anthropicThinking "mask"), and any unknown block type refuse —
+ * never pass tokenized or unscanned content through the wire boundary.
  */
 function validateAnthropicSystem(system: unknown): void {
   if (system === undefined || system === null || typeof system === "string") return;
@@ -1146,6 +1227,10 @@ function validateAnthropicContent(content: unknown, allowAttachments: boolean, a
   for (const block of content) {
     if (!isRecord(block)) throw new Error(refusal("anthropic-content-block"));
     if (allowAttachments && isAttachmentRecord(block)) continue;
+    if (block.type === "document") {
+      validateAnthropicDocument(block, allowAttachments, "anthropic-content-block-type");
+      continue;
+    }
     if (allowThinking && block.type === "thinking") {
       if (typeof block.thinking !== "string" || (block.signature !== undefined && typeof block.signature !== "string")) {
         throw new Error(refusal("anthropic-thinking-block"));
@@ -1178,6 +1263,10 @@ function validateAnthropicContent(content: unknown, allowAttachments: boolean, a
           // Images/documents inside tool results refuse like top-level ones,
           // unless the user explicitly chose the "allow" policy.
           if (allowAttachments && isAttachmentRecord(part)) {
+            continue;
+          }
+          if (isRecord(part) && part.type === "document") {
+            validateAnthropicDocument(part, allowAttachments, "anthropic-tool-result-part");
             continue;
           }
           if (isToolReferencePart(part)) continue;
@@ -1346,6 +1435,7 @@ export async function remaskAnthropicMessagesRequest(
   if (hasSensitiveContentNumber([body.system, body.messages], service.detectSensitive)) {
     throw new Error(refusal("number-sensitive"));
   }
+  refuseUnsafeDocumentFields(service, sessionID, body);
 
   const protect = (input: Record<string, unknown>): Record<string, unknown> => {
     const masked = service.protectJsonForModel(sessionID, input);

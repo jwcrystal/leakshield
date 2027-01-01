@@ -90,7 +90,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
 /** Linear, non-backtracking: payloads can be tens of megabytes. */
-function isBase64Text(text: string): boolean {
+export function isBase64Text(text: string): boolean {
   return !/[^A-Za-z0-9+/_=\r\n-]/.test(text);
 }
 
@@ -188,7 +188,7 @@ export function createNumberCheck(
 }
 
 /** Includes `metadata`, which the general content check skips because of timestamps. */
-function areNumbersSafe(value: unknown, checks: AttachmentChecks, depth: number): boolean {
+export function areNumbersSafe(value: unknown, checks: Pick<AttachmentChecks, "isNumberSafe">, depth = 0): boolean {
   if (typeof value === "number") return checks.isNumberSafe(value);
   if (value === null || typeof value !== "object") return true;
   return depth < MAX_DEPTH && Object.values(value).every((item) => areNumbersSafe(item, checks, depth + 1));

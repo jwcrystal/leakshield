@@ -4,6 +4,10 @@ All notable changes are listed here.
 
 ## Unreleased
 
+### Added
+
+- PDFs can now be sent to Anthropic models with `attachments: "allow"` (Claude Code proxy and OpenCode). Anthropic `document` blocks used to be refused under both policies, so a conversation in which Claude Code had read a PDF could not continue. A PDF's bytes are sent **unscanned**, like an image's; its title and context are masked, and a link or file id that contains a sensitive value refuses the request. Documents that contain plain text are masked like other text. Any other document source is refused. The default `block` policy still refuses documents, and its message now says how to allow them (#215).
+
 ### Fixed
 
 - `js-yaml` is now 4.3.3 or later. With 4.3.2 and earlier, a crafted guard config of about 1 MB, for example one committed to a project you open, could exhaust memory and crash LeakShield while it loads the config. The Claude Code proxy crashes before it starts listening, so it forwards nothing. To update an existing install without waiting for a release, run `npm update js-yaml` in the project that has LeakShield installed, or `npm install -g leakshield@latest` for a global install (GHSA-2xrw-5p2q-h55j).

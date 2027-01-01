@@ -575,15 +575,70 @@ function chatCompletionsAttachmentParts(body: Record<string, unknown>): Array<Re
   return out;
 }
 
+/**
+ * The records inside an Anthropic `document` block that hold bytes, a link or
+ * a file id, or null when its source is not a supported shape. Only these are
+ * treated as attachments; the title, context and any document text stay in the
+ * body and are masked. Source keys are matched exactly, so no other field can
+ * travel as opaque data.
+ */
+function anthropicDocumentPayloads(block: Record<string, unknown>): Array<Record<string, unknown>> | null {
+  const source = block.source;
+  if (!isRecord(source)) return null;
+  const has = (...keys: string[]): boolean =>
+    Object.keys(source).length === keys.length + 1 && keys.every((key) => typeof source[key] === "string");
+  switch (source.type) {
+    case "base64":
+      return has("media_type", "data") && source.media_type === "application/pdf" ? [source] : null;
+    case "url":
+      return has("url") ? [source] : null;
+    case "file":
+      return has("file_id") ? [source] : null;
+    case "text":
+      return has("media_type", "data") && source.media_type === "text/plain" ? [] : null;
+    case "content": {
+      if (has("content")) return [];
+      if (Object.keys(source).length !== 2 || !Array.isArray(source.content)) return null;
+      const images: Array<Record<string, unknown>> = [];
+      for (const part of source.content) {
+        if (!isRecord(part)) return null;
+        if (part.type === "image") images.push(part);
+        else if (part.type !== "text" || typeof part.text !== "string") return null;
+      }
+      return images;
+    }
+    default:
+      return null;
+  }
+}
+
+const DOCUMENT_SOURCE_HINT =
+  "the document source is not supported; send a PDF as base64, a link or a file id, or send plain text";
+
+/** Refuses a `document` block under "block", and an unsupported source under "allow". */
+function validateAnthropicDocument(block: Record<string, unknown>, allowAttachments: boolean, code: string): void {
+  if (!allowAttachments) throw new Error(refusal(code, ATTACHMENT_BLOCK_REFUSAL));
+  if (anthropicDocumentPayloads(block) === null) {
+    throw new Error(refusal("anthropic-document-source", DOCUMENT_SOURCE_HINT));
+  }
+}
+
 /** Anthropic Messages: content blocks, plus the parts inside a tool_result. */
 function anthropicAttachmentParts(body: Record<string, unknown>): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = [];
+  const collect = (parts: unknown): void => {
+    out.push(...attachmentPartsIn(parts));
+    if (!Array.isArray(parts)) return;
+    for (const part of parts) {
+      if (isRecord(part) && part.type === "document") out.push(...(anthropicDocumentPayloads(part) ?? []));
+    }
+  };
   if (!Array.isArray(body.messages)) return out;
   for (const message of body.messages) {
     if (!isRecord(message) || !Array.isArray(message.content)) continue;
-    out.push(...attachmentPartsIn(message.content));
+    collect(message.content);
     for (const block of message.content) {
-      if (isRecord(block) && block.type === "tool_result") out.push(...attachmentPartsIn(block.content));
+      if (isRecord(block) && block.type === "tool_result") collect(block.content);
     }
   }
   return out;
@@ -1115,10 +1170,10 @@ export async function remaskChatCompletionsRequest(
 /**
  * Validates an Anthropic Messages request body: top-level `system` (string or
  * text blocks), `messages` with content blocks (text | tool_use |
- * tool_result, whose parts are text or a bare tool_reference), flat `tools` ({name, description?, input_schema}). Images,
- * documents, thinking blocks (unless the service sets anthropicThinking
- * "mask"), and any unknown block type refuse — never pass
- * tokenized or unscanned content through the wire boundary.
+ * tool_result, whose parts are text or a bare tool_reference), flat `tools` ({name, description?, input_schema}). Images
+ * and documents (unless attachments are allowed), thinking blocks (unless the
+ * service sets anthropicThinking "mask"), and any unknown block type refuse —
+ * never pass tokenized or unscanned content through the wire boundary.
  */
 function validateAnthropicSystem(system: unknown): void {
   if (system === undefined || system === null || typeof system === "string") return;
@@ -1146,6 +1201,10 @@ function validateAnthropicContent(content: unknown, allowAttachments: boolean, a
   for (const block of content) {
     if (!isRecord(block)) throw new Error(refusal("anthropic-content-block"));
     if (allowAttachments && isAttachmentRecord(block)) continue;
+    if (block.type === "document") {
+      validateAnthropicDocument(block, allowAttachments, "anthropic-content-block-type");
+      continue;
+    }
     if (allowThinking && block.type === "thinking") {
       if (typeof block.thinking !== "string" || (block.signature !== undefined && typeof block.signature !== "string")) {
         throw new Error(refusal("anthropic-thinking-block"));
@@ -1178,6 +1237,10 @@ function validateAnthropicContent(content: unknown, allowAttachments: boolean, a
           // Images/documents inside tool results refuse like top-level ones,
           // unless the user explicitly chose the "allow" policy.
           if (allowAttachments && isAttachmentRecord(part)) {
+            continue;
+          }
+          if (isRecord(part) && part.type === "document") {
+            validateAnthropicDocument(part, allowAttachments, "anthropic-tool-result-part");
             continue;
           }
           if (isToolReferencePart(part)) continue;

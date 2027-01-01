@@ -54,8 +54,10 @@ import { walkSchemaStrings } from "../decision/schema-strings.js";
 import { createRecoveringSseStream } from "./sse-recovery.js";
 import { walkContentNumbers } from "./numeric-content.js";
 import {
+  areNumbersSafe,
   createNumberCheck,
   inspectAttachment,
+  isBase64Text,
   type AttachmentChecks,
   type AttachmentRefusalCode,
   type AttachmentSlot,
@@ -579,8 +581,8 @@ function chatCompletionsAttachmentParts(body: Record<string, unknown>): Array<Re
  * The records inside an Anthropic `document` block that hold bytes, a link or
  * a file id, or null when its source is not a supported shape. Only these are
  * treated as attachments; the title, context and any document text stay in the
- * body and are masked. Source keys are matched exactly, so no other field can
- * travel as opaque data.
+ * body and are masked. Source keys are matched exactly and each value must have
+ * the form its type names, so nothing else can travel as opaque data.
  */
 function anthropicDocumentPayloads(block: Record<string, unknown>): Array<Record<string, unknown>> | null {
   const source = block.source;
@@ -589,9 +591,11 @@ function anthropicDocumentPayloads(block: Record<string, unknown>): Array<Record
     Object.keys(source).length === keys.length + 1 && keys.every((key) => typeof source[key] === "string");
   switch (source.type) {
     case "base64":
-      return has("media_type", "data") && source.media_type === "application/pdf" ? [source] : null;
+      return has("media_type", "data") && source.media_type === "application/pdf" && isBase64Text(source.data as string)
+        ? [source]
+        : null;
     case "url":
-      return has("url") ? [source] : null;
+      return has("url") && /^https?:\/\//i.test(source.url as string) && URL.canParse(source.url as string) ? [source] : null;
     case "file":
       return has("file_id") ? [source] : null;
     case "text":
@@ -624,24 +628,46 @@ function validateAnthropicDocument(block: Record<string, unknown>, allowAttachme
 }
 
 /** Anthropic Messages: content blocks, plus the parts inside a tool_result. */
-function anthropicAttachmentParts(body: Record<string, unknown>): Array<Record<string, unknown>> {
+function anthropicContentParts(body: Record<string, unknown>): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = [];
-  const collect = (parts: unknown): void => {
-    out.push(...attachmentPartsIn(parts));
-    if (!Array.isArray(parts)) return;
-    for (const part of parts) {
-      if (isRecord(part) && part.type === "document") out.push(...(anthropicDocumentPayloads(part) ?? []));
-    }
-  };
   if (!Array.isArray(body.messages)) return out;
   for (const message of body.messages) {
     if (!isRecord(message) || !Array.isArray(message.content)) continue;
-    collect(message.content);
     for (const block of message.content) {
-      if (isRecord(block) && block.type === "tool_result") collect(block.content);
+      if (!isRecord(block)) continue;
+      out.push(block);
+      if (block.type === "tool_result" && Array.isArray(block.content)) out.push(...block.content.filter(isRecord));
     }
   }
   return out;
+}
+
+/** Attachment records of a request, including those inside document blocks. */
+function anthropicAttachmentParts(body: Record<string, unknown>): Array<Record<string, unknown>> {
+  return anthropicContentParts(body).flatMap((part) =>
+    part.type === "document" ? (anthropicDocumentPayloads(part) ?? []) : attachmentPartsIn([part]),
+  );
+}
+
+/**
+ * Masking never rewrites numbers, and the general content check skips
+ * `metadata` and similar keys. A document is inspected by its source alone, so
+ * the numbers of the whole block are checked here, as for any attachment. A
+ * file id that an earlier layer masked no longer names a file, so it refuses too.
+ */
+function refuseUnsafeDocumentFields(
+  service: TransportMaskingService,
+  sessionID: string,
+  body: Record<string, unknown>,
+): void {
+  const documents = anthropicContentParts(body).filter((part) => part.type === "document");
+  if (documents.length === 0) return;
+  const checks = attachmentChecks(service, sessionID);
+  const maskedFileId = ({ source }: Record<string, unknown>): boolean =>
+    isRecord(source) && typeof source.file_id === "string" && containsTokenPrefix(source.file_id);
+  if (documents.some((block) => maskedFileId(block) || !areNumbersSafe(block, checks))) {
+    throw new Error(refusal("attachment-field", ATTACHMENT_FIELD_HINTS["attachment-field"]));
+  }
 }
 
 /** Roles a type-less Responses input item may carry as a message. */
@@ -1409,6 +1435,7 @@ export async function remaskAnthropicMessagesRequest(
   if (hasSensitiveContentNumber([body.system, body.messages], service.detectSensitive)) {
     throw new Error(refusal("number-sensitive"));
   }
+  refuseUnsafeDocumentFields(service, sessionID, body);
 
   const protect = (input: Record<string, unknown>): Record<string, unknown> => {
     const masked = service.protectJsonForModel(sessionID, input);

@@ -6,7 +6,7 @@ All notable changes are listed here.
 
 ### Added
 
-- PDFs can now be sent to Anthropic models with `attachments: "allow"` (Claude Code proxy and OpenCode). Anthropic `document` blocks used to be refused under both policies, so a conversation in which Claude Code had read a PDF could not continue. A PDF's bytes are sent **unscanned**, like an image's; its title and context are masked, and a link or file id that contains a sensitive value refuses the request. Documents that contain plain text are masked like other text. Any other document source is refused. The default `block` policy still refuses documents, and its message now says how to allow them (#215).
+- PDFs can now be sent to Anthropic models with `attachments: "allow"` (Claude Code proxy and OpenCode). Anthropic `document` blocks used to be refused under both policies, so a conversation in which Claude Code had read a PDF could not continue. A PDF's bytes are sent **unscanned**, like an image's; its title and context are masked, and a link, file id or number that contains a sensitive value refuses the request. Documents with inline plain text are masked like other text. Any other document source is refused. The default `block` policy still refuses documents, and its message now says how to allow them (#215).
 
 ### Fixed
 

@@ -29,6 +29,7 @@ const config: GuardConfig = {
   custom_rules: [],
 };
 
+const CARD = Number(["41111111", "11111111"].join(""));
 const PDF = { type: "base64", media_type: "application/pdf", data: BYTES };
 const IMAGE = { type: "image", source: { type: "base64", media_type: "image/png", data: PNG_BYTES } };
 const document = (source: unknown, rest: Json = {}): Json => ({ type: "document", source, ...rest });
@@ -118,10 +119,39 @@ describe.each(positions)("document blocks in a %s under allow", (position) => {
     const { sent, status, reply } = await send(part, position);
     expect(sent).toBeUndefined();
     expect(status).toBe(400);
+    expect(reply).toMatch(/\[attachment-(url|field)/);
     expect(reply).not.toContain(WORD);
   });
 
+  it.each<[string, Json]>([
+    ["PDF metadata", document(PDF, { metadata: { title: WORD, nested: [{ card: CARD }] } })],
+    ["PDF provider metadata", document(PDF, { providerMetadata: { card: CARD } })],
+    ["text document snapshot", document(text("hello"), { snapshot: { card: CARD } })],
+    ["content document usage", document({ type: "content", content: "hello" }, { usage: { card: CARD } })],
+    ["content text part metadata", document({ type: "content", content: [{ type: "text", text: "hello", metadata: { card: CARD } }] })],
+    ["unknown field", document(PDF, { extra: CARD })],
+  ])("refuses a card number in %s", async (_name, part) => {
+    const { sent, status, reply } = await send(part, position);
+    expect(sent).toBeUndefined();
+    expect(status).toBe(400);
+    expect(reply).toMatch(/\[(attachment-field|number-sensitive)/);
+    expect(reply).not.toContain(String(CARD));
+  });
+
+  it("keeps timestamps and sizes in document metadata", async () => {
+    // The time passes the payment-card checksum by chance.
+    const part = document(PDF, { metadata: { time: 1767052800003, size: 204800 } });
+    expect((await send(part, position)).sent).toEqual(part);
+  });
+
   it.each<[string, unknown]>([
+    ["text behind a data link", { type: "url", url: `data:text/plain;base64,${Buffer.from(WORD).toString("base64")}` }],
+    ["bare base64 as a link", { type: "url", url: BYTES }],
+    ["text as a link", { type: "url", url: "not actually a URL" }],
+    ["link that does not parse", { type: "url", url: "https://" }],
+    ["link with another scheme", { type: "url", url: "file:///work/report.pdf" }],
+    ["link as PDF data", { ...PDF, data: "https://files.example/report.pdf" }],
+    ["data link as PDF data", { ...PDF, data: `data:application/pdf;base64,${BYTES}` }],
     ["text labelled as base64", { type: "base64", media_type: "text/plain", data: WORD }],
     ["base64 without a media type", { type: "base64", data: BYTES }],
     ["PDF data that is not base64", { type: "base64", media_type: "application/pdf", data: `the ${WORD} plan` }],
@@ -141,7 +171,7 @@ describe.each(positions)("document blocks in a %s under allow", (position) => {
     const { sent, status, reply } = await send(document(source), position);
     expect(sent).toBeUndefined();
     expect(status).toBe(400);
-    expect(reply).not.toContain("policy=block");
+    expect(reply).toContain("[anthropic-document-source");
     expect(reply).not.toContain(WORD);
   });
 
@@ -187,7 +217,7 @@ it.each(["/v1/messages", "/v1/messages/count_tokens"])("the Claude Code proxy fo
   expect(sent[0].text).toMatch(TOKEN);
 });
 
-it("OpenCode attachments pass both layers through its own Anthropic serializer", async () => {
+async function throughOpenCode(content: unknown[]): Promise<Json[]> {
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const Effect = await import(createRequire(new URL("../node_modules/@opencode/ai/package.json", import.meta.url)).resolve("effect/Effect"));
   const hooks: Record<string, (event: unknown) => unknown> = {};
@@ -199,17 +229,12 @@ it("OpenCode attachments pass both layers through its own Anthropic serializer",
   });
   const guard = createTransparentSessionGuard(config, "allow", true);
   await guard.setup({ session: domain("session"), tool: domain("tool"), aisdk: domain("aisdk") } as never);
-  const media = (data: string, mime: string, filename: string) => ({ type: "media", media: Media.base64(data, mime), filename });
   const event: Json = {
     sessionID: "s1", agent: "a", kind: "primary", model: { providerID: "anthropic", id: "m" }, system: [], options: {}, tools: {},
     messages: [{
       id: "m1",
       role: "user",
-      content: [
-        media(BYTES, "application/pdf", `${WORD}.pdf`),
-        media(Buffer.from(`the ${WORD} plan`).toString("base64"), "text/plain", "notes.txt"),
-        { type: "text", text: "hi" },
-      ],
+      content: [...content, { type: "text", text: "hi" }],
     }],
   };
   await hooks["session:context"]!(event);
@@ -227,11 +252,26 @@ it("OpenCode attachments pass both layers through its own Anthropic serializer",
     }),
   };
   await hooks["session:http.request"]!(outbound);
-  const [pdf, notes] = JSON.parse(await outbound.request.text()).messages[0].content;
+  return JSON.parse(await outbound.request.text()).messages[0].content;
+}
+
+const media = (data: string, mime: string, rest: Json): Json => ({ type: "media", media: Media.base64(data, mime), ...rest });
+
+it("OpenCode attachments pass both layers through its own Anthropic serializer", async () => {
+  const [pdf, notes] = (await throughOpenCode([
+    media(BYTES, "application/pdf", { filename: `${WORD}.pdf` }),
+    media(Buffer.from(`the ${WORD} plan`).toString("base64"), "text/plain", { filename: "notes.txt" }),
+  ])) as [Json, Json];
   expect(pdf.type).toBe("document");
   expect(pdf.source).toEqual(PDF);
   expect(pdf.title).toMatch(/\[SGP2:[^\]]+\]\.pdf$/);
   expect(notes.type).toBe("document");
   expect(notes.source.data).toMatch(TOKEN);
   expect(JSON.stringify([pdf, notes])).not.toContain(WORD);
+});
+
+it("an OpenCode file id passes when clean and refuses once it was masked", async () => {
+  const withId = (fileId: string) => [media(BYTES, "application/pdf", { metadata: { fileId } })];
+  expect((await throughOpenCode(withId("file_011CNha8iCJcU1wXNR6q4V8w")))[0]!.source).toEqual({ type: "file", file_id: "file_011CNha8iCJcU1wXNR6q4V8w" });
+  await expect(throughOpenCode(withId(`file-${WORD}`))).rejects.toThrow("attachment-field");
 });
